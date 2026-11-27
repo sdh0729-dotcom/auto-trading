@@ -896,20 +896,28 @@ def screen(pocket: str, market: str, family: str = "all") -> pd.DataFrame:
     universe), logged as screen trials; sorted by mean_net_r. `family`: a name, `all` (the
     non-event families) or `events` (registry.EVENT_FAMILIES). Event families need a finished
     filing collection (`_refuse_incomplete_events`) and log `events_table` (the event-table
-    hash) with every row."""
+    hash) with every row. A family whose `markets` attribute (day-trade rules; None or absent
+    = every market) excludes `market` is skipped by `all` / `events` and refused by name."""
     _check_market(market)
     fams = _families(pocket)
     event_fams = [n for n in fams if n in EVENT_FAMILIES]
+
+    def applies(n: str) -> bool:
+        m = getattr(fams[n], "markets", None)
+        return m is None or market in m
+
     if family == "all":                    # the price families only (R11)
-        names = [n for n in fams if n not in EVENT_FAMILIES]
+        names = [n for n in fams if n not in EVENT_FAMILIES and applies(n)]
     elif family == "events" and event_fams:
-        names = event_fams
+        names = [n for n in event_fams if applies(n)]
     else:
         names = [family]
     for n in names:
         if n not in fams:
             raise LabError(f"unknown family {n!r} (choose from all, "
                            f"{'events, ' if event_fams else ''}{', '.join(fams)})")
+        if not applies(n):
+            raise LabError(f"{n} is not available for {market}")
     if pocket == "daytrade":
         _check_market(market)
         _refuse_incomplete_minutes(market)
@@ -930,9 +938,10 @@ def screen(pocket: str, market: str, family: str = "all") -> pd.DataFrame:
         rules = _session_rules(s.market)
         syms = _minute_universe(market)
         for n in names:
+            extra = {"events_table": table} if n in EVENT_FAMILIES else None
             df = screen_intraday(n, market, syms, t0, t1, panel, elig, cm, rules, log, pocket,
                                  sealed_start=s.periods.sealed[0],
-                                 cost_r_max=s.lab.criteria.cost_r_max)
+                                 cost_r_max=s.lab.criteria.cost_r_max, extra_metrics=extra)
             frames.append(df.assign(family=n))
         return _screen_table(frames)
     for n in names:

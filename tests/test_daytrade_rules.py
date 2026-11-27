@@ -698,3 +698,47 @@ def test_intraday_grid_and_markets():
     grid = DiscIntraday.grid()
     assert len(grid) == 12 and len({DiscIntraday(g).rule_id for g in grid}) == 12
     assert DiscIntraday.markets == ("us",)
+
+
+# ---------------------------------------------------------------- _negf variants (Task 4)
+def test_intraday_negf_drops_blocked_pairs():
+    from autotrade.rules.daytrade.negf import with_negative_filter_intraday
+    from dataclasses import replace
+    from autotrade.disclosure import events as E
+    daily = _disc_panel(["A", "B"], [])
+    neg = pd.DataFrame([{"symbol": "A", "signal_date": DAYS[1], "event": "e", "direction": -1,
+                         "size": np.nan, "size_ok": True, "bundle_a": False,
+                         "bundle_b": False, "positive": False, "filing_id": "n0",
+                         "accepted_at": pd.NaT}], columns=E.EVENT_COLUMNS)
+    neg["accepted_at"] = pd.to_datetime(neg["accepted_at"], utc=True)
+    daily = replace(daily, events=neg)
+    elig = pd.DataFrame(False, index=DAYS, columns=["A", "B"])
+    elig.loc[DAYS[1:4], :] = True
+    params = Orb.grid()[0]
+    base = Orb(params).select(pd.DataFrame(), daily, elig)
+    assert len(base) == 6
+    OrbNegf = with_negative_filter_intraday(Orb)
+    got = set(OrbNegf(params).select(pd.DataFrame(), daily, elig))
+    assert got == set(base) - {(DAYS[2], "A"), (DAYS[3], "A")}
+    assert (DAYS[1], "A") in got and {(d, "B") for d in DAYS[1:4]} <= got
+    with pytest.raises(ValueError):
+        OrbNegf(params).select(pd.DataFrame(), replace(daily, events=None), elig)
+
+
+def test_intraday_negf_family_names_and_ids():
+    from autotrade.rules.daytrade.gap import OpenReversal
+    from autotrade.rules.daytrade.disclosure import DiscIntraday
+    from autotrade.rules.registry import EVENT_FAMILIES
+    neg = DAYTRADE_FAMILIES["orb_negf"]
+    assert neg.family == "orb_negf" and len(neg.grid()) == 18 and neg.PARAM_KEYS == Orb.PARAM_KEYS
+    assert not {neg(g).rule_id for g in neg.grid()} & {Orb(g).rule_id for g in Orb.grid()}
+    assert "close_mom_negf" not in DAYTRADE_FAMILIES
+    new = {"disc_open", "disc_intraday", "orb_sip_negf", "orb_negf", "intraday_mom_negf",
+           "gap_go_negf", "gap_fade_negf", "kr_open_rev_negf"}
+    assert new <= set(DAYTRADE_FAMILIES) and new <= EVENT_FAMILIES
+    assert DAYTRADE_FAMILIES["disc_intraday"] is DiscIntraday
+    assert OpenReversal.markets == ("kr",) and DAYTRADE_FAMILIES["kr_open_rev_negf"].markets == ("kr",)
+    assert DAYTRADE_FAMILIES["orb_sip_negf"].needs_features()
+    assert DAYTRADE_FAMILIES["kr_open_rev_negf"].needs_features()
+    assert not DAYTRADE_FAMILIES["orb_negf"].needs_features()
+    assert Orb.markets is None

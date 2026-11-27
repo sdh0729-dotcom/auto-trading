@@ -61,7 +61,7 @@ def test_registry_has_all_families():
                                    "reversal", "overnight", "tom", "etf_rotation",
                                    "disclosure", "breakout_negf", "ma_trend_negf",
                                    "momentum_negf", "reversal_negf"}
-    assert EVENT_FAMILIES == {"disclosure", "breakout_negf", "ma_trend_negf",
+    assert EVENT_FAMILIES & set(SWING_FAMILIES) == {"disclosure", "breakout_negf", "ma_trend_negf",
                               "momentum_negf", "reversal_negf"}
 
 

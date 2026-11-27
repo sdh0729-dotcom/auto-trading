@@ -276,8 +276,9 @@ def test_unknown_family_lists_events(cli_env):
 def test_screen_events_logs_the_table_hash(event_env):
     run(SCREEN + ["--family", "events"])
     rows = log_rows(event_env)
-    assert set(rows["family"]) == EVENT_FAMILIES
-    assert len(rows) == sum(len(SWING_FAMILIES[f].grid()) for f in EVENT_FAMILIES)
+    swing_events = EVENT_FAMILIES & set(SWING_FAMILIES)
+    assert set(rows["family"]) == swing_events
+    assert len(rows) == sum(len(SWING_FAMILIES[f].grid()) for f in swing_events)
     assert (rows["family"] == "disclosure").sum() == 108
     h = E.events_table_hash("kr")
     assert all(m["events_table"] == h for m in rows["metrics"])

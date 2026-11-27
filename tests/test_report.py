@@ -158,3 +158,13 @@ def test_daytrade_limitations_listed():
     assert "NBBO" in "\n".join(limitations(load_market_raw("us"), pocket="daytrade"))
     swing = limitations(load_market_raw("kr"))
     assert not any("1분봉" in x for x in swing)
+
+
+def test_report_limitations_daytrade_disclosure():
+    kr = limitations(load_market_raw("kr"), family="disc_open", pocket="daytrade")
+    us = limitations(load_market_raw("us"), family="disc_intraday", pocket="daytrade")
+    assert "국내 공시 시각 없음 → 공시 다음 거래일 시초 돌파만 시험" in kr
+    assert "미국 접수 시각 기준: 접수 1분 뒤 봉부터" in us
+    plain = limitations(load_market_raw("kr"), family="orb", pocket="daytrade")
+    assert "국내 공시 시각 없음 → 공시 다음 거래일 시초 돌파만 시험" not in plain
+    assert limitations(load_market_raw("kr"), pocket="daytrade") == plain

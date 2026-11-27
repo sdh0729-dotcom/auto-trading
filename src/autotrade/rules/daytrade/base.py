@@ -18,7 +18,10 @@ class IntradayRule(BaseRule):
     """Subclasses set `family`, `PARAM_KEYS` and implement `grid()` and `candidates()`.
     `day_features` (params-independent, one frame per symbol) and `select` (may depend on
     params) are optional: by default no features exist and every eligible symbol-day trades.
+    `markets` names the markets the family applies to (None = every market): `lab screen`
+    skips the family elsewhere under `all` / `events` and refuses it by name.
     """
+    markets: tuple[str, ...] | None = None
 
     def day_features(self, symbol: str, bars: pd.DataFrame) -> pd.DataFrame:
         """Per-day features of one symbol (index: tz-naive local day) from its bars. Used

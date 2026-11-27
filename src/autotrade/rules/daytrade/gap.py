@@ -125,6 +125,7 @@ class OpenReversal(IntradayRule):
     volume: long at the next bar, exit `hold` minutes after the signal (or session end)."""
     family = "kr_open_rev"
     PARAM_KEYS = ("drop", "hold", "stop_pct")
+    markets = ("kr",)
 
     @classmethod
     def grid(cls) -> list[dict]:

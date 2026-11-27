@@ -35,13 +35,18 @@ def _overlay_line() -> str:
             "대체하지 못한 종목은 토스 KRX+NXT 통합 시세(NXT 시간대 체결 포함)로 남아 있다.")
 
 
-def _event_lines(market: str) -> list[str]:
-    """Event families: KR filings carry no time (entry at the open after the filing date),
-    classification by title / form (the rule table), and the delisted-target corp-code
-    mapping rate recorded in targets.json."""
+def _event_lines(market: str, daytrade: bool = False, family: str | None = None) -> list[str]:
+    """Event families: KR filings carry no time (swing: entry at the open after the filing
+    date; daytrade: only the next day's opening breakout is tested), US in-session filings
+    (`disc_intraday`) are timed by their acceptance (signals from the bar after the accepted
+    minute), classification by title / form (the rule table), and the delisted-target
+    corp-code mapping rate recorded in targets.json."""
     out = []
     if market == "kr":
-        out.append("국내 공시 시각 없음 → 공시일 다음 거래일 시가 가정")
+        out.append("국내 공시 시각 없음 → 공시 다음 거래일 시초 돌파만 시험" if daytrade
+                   else "국내 공시 시각 없음 → 공시일 다음 거래일 시가 가정")
+    elif daytrade and family == "disc_intraday":
+        out.append("미국 접수 시각 기준: 접수 1분 뒤 봉부터")
     out.append("공시 제목·양식 기반 분류(규칙 표)")
     try:
         t = read_json(targets_path(market), {})
@@ -91,7 +96,10 @@ def limitations(market: MarketConfig, family: str | None = None,
     (`_event_lines`)."""
     out = []
     if pocket == "daytrade":
-        return _daytrade_lines(market.market)
+        out = _daytrade_lines(market.market)
+        if family in EVENT_FAMILIES:
+            out += _event_lines(market.market, daytrade=True, family=family)
+        return out
     if market.delisted_supplement:
         out.append(_supplement_line(market.market))
     else:

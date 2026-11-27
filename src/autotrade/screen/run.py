@@ -139,9 +139,11 @@ def intraday_trades(grid: list, market: str, symbols: list[str], start: date, en
 def screen_intraday(family: str, market: str, symbols: list[str], start: date, end: date,
                     daily: Panel, eligible: pd.DataFrame, cost_model: CostModel,
                     rules: SessionRules, log: ExperimentLog, pocket: str,
-                    sealed_start: date, cost_r_max: float) -> pd.DataFrame:
-    """One row per grid params (as `screen_family`). Minute bars are loaded per symbol only
-    through `end`. Pass 1 builds the family's day features, then `select` picks the
+                    sealed_start: date, cost_r_max: float,
+                    extra_metrics: dict | None = None) -> pd.DataFrame:
+    """One row per grid params (as `screen_family`, whose `extra_metrics` it shares: merged
+    into every logged screen row, e.g. the event-table hash of an event family). Minute bars
+    are loaded per symbol only through `end`. Pass 1 builds the family's day features, then `select` picks the
     symbol-days per grid point and every symbol's bars are loaded once more to build and
     execute the candidates of all grid points. A grid point whose median round-trip cost
     exceeds `cost_r_max` (lab.criteria) of its median stop is logged as stage "precheck" and skipped."""
@@ -166,6 +168,7 @@ def screen_intraday(family: str, market: str, symbols: list[str], start: date, e
         parts = trades[rule.rule_id]
         tr = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=TRADE_COLUMNS)
         metrics = trade_metrics(cost_model.net_returns(tr))
-        log.record(pocket, market, family, rule.rule_id, rule.params, "screen", period, metrics)
+        log.record(pocket, market, family, rule.rule_id, rule.params, "screen", period,
+                   {**metrics, **(extra_metrics or {})})
         out.append({"rule_id": rule.rule_id, "params": rule.params, **metrics})
     return pd.DataFrame(out, columns=SCREEN_COLUMNS)

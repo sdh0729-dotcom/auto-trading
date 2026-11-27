@@ -376,3 +376,68 @@ def test_session_rules_cut_entries_at_each_days_auction_start():
     us = pipeline._session_rules(load_market_raw("us"))
     assert kr.last_entry_lead == 10 and kr.vi is not None and kr.exit_lead_minutes == 0
     assert us.last_entry_lead is None and us.exit_lead_minutes == 0
+
+
+# ---------------------------------------------------------------- event families (Task 4)
+EVENT_STOCKS = ["A01", "A02", "A03"]
+
+
+@pytest.fixture
+def event_env(env):
+    """env + buyback filings every 3 minute days on the stocks + a complete collection."""
+    from tests.test_disclosure_rule import complete, fill_sizes
+    from tests.test_events import BUYBACK, kr_filings
+    rows = [(f"{s}-{i}", s, MINUTE_DAYS[i].date().isoformat(), BUYBACK)
+            for s in EVENT_STOCKS for i in range(1, len(MINUTE_DAYS) - 1, 3)]
+    kr_filings(*rows)
+    fill_sizes()
+    complete(EVENT_STOCKS)
+    return env
+
+
+def _rows():
+    return ExperimentLog(pipeline.experiments_path()).rows("daytrade", "kr")
+
+
+def test_daytrade_all_excludes_event_families(env, monkeypatch):
+    from autotrade.rules.registry import EVENT_FAMILIES
+    pipeline.screen("daytrade", "kr", "all")
+    fams = set(_rows()["family"])
+    assert fams and not fams & EVENT_FAMILIES
+    assert not any("events_table" in m for m in _rows()["metrics"])
+
+
+def test_daytrade_events_screen_logs_events_table(event_env):
+    from autotrade.disclosure.events import events_table_hash
+    from autotrade.rules.registry import EVENT_FAMILIES
+    pipeline.screen("daytrade", "kr", "events")
+    rows = _rows()
+    fams = set(rows["family"])
+    want = {n for n in EVENT_FAMILIES if n in DAYTRADE_FAMILIES} - {"disc_intraday"}
+    assert fams == want and "disc_intraday" not in fams
+    h = events_table_hash("kr")
+    scr = rows[rows["stage"] == "screen"]
+    assert len(scr) and all(m["events_table"] == h for m in scr["metrics"])
+    with pytest.raises(pipeline.LabError, match="disc_intraday is not available for kr"):
+        pipeline.screen("daytrade", "kr", "disc_intraday")
+
+
+def test_daytrade_event_validate_refuses_changed_table(event_env):
+    pipeline.screen("daytrade", "kr", "orb_negf")
+    rows = _rows()
+    assert max(m.get("n_trades", 0) for m in rows["metrics"]) >= screen_run.MIN_TRAIN_TRADES
+    p = event_env / "config" / "events" / "kr.yaml"
+    p.write_text(p.read_text(encoding="utf-8") + "# edited after the screen\n",
+                 encoding="utf-8")
+    with pytest.raises(pipeline.LabError, match="events table changed"):
+        pipeline.validate("daytrade", "kr", 3)
+    assert not _rows()["stage"].eq("validate").any()
+
+
+def test_daytrade_events_screen_refuses_incomplete_events(event_env):
+    from tests.test_disclosure_rule import complete
+    complete(EVENT_STOCKS, done=EVENT_STOCKS[:1])
+    with pytest.raises(pipeline.LabError, match="event target"):
+        pipeline.screen("daytrade", "kr", "events")
+    assert not pipeline.periods_path("daytrade", "kr").exists()
+    assert not pipeline.experiments_path().exists()

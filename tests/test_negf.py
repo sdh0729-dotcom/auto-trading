@@ -58,7 +58,7 @@ def test_registry_and_ids():
         assert f"{f}_negf" in EVENT_FAMILIES
         assert cls(base.grid()[0]).rule_id.startswith(f"{f}_negf:")
         assert cls(base.grid()[0]).rule_id != base(base.grid()[0]).rule_id
-    assert len(EVENT_FAMILIES) == 5
+    assert len(EVENT_FAMILIES & set(SWING_FAMILIES)) == 5
 
 
 def test_negf_rule_ids_differ_from_base():

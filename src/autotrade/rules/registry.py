@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from autotrade.rules.base import Rule
 from autotrade.rules.daytrade.base import IntradayRule
+from autotrade.rules.daytrade.disclosure import DiscIntraday, DiscOpen
 from autotrade.rules.daytrade.gap import GapFade, GapGo, OpenReversal
 from autotrade.rules.daytrade.momentum import CloseMomentum, IntradayMomentum
+from autotrade.rules.daytrade.negf import with_negative_filter_intraday
 from autotrade.rules.daytrade.orb import Orb, OrbStocksInPlay
 from autotrade.rules.swing.breakout import Breakout
 from autotrade.rules.swing.disclosure import Disclosure
@@ -36,3 +38,13 @@ DAYTRADE_FAMILIES: dict[str, type[IntradayRule]] = {"orb_sip": OrbStocksInPlay, 
                                                    "intraday_mom": IntradayMomentum,
                                                    "close_mom": CloseMomentum, "gap_go": GapGo,
                                                    "gap_fade": GapFade, "kr_open_rev": OpenReversal}
+
+# disclosure day-trade families (plan 2026-11-27-daytrade-disclosure): event families too, so
+# `all` never screens them and the event gates / table hash guard them as in the swing pocket
+DAYTRADE_FAMILIES["disc_open"] = DiscOpen
+DAYTRADE_FAMILIES["disc_intraday"] = DiscIntraday
+EVENT_FAMILIES |= {"disc_open", "disc_intraday"}
+for _base in (OrbStocksInPlay, Orb, IntradayMomentum, GapGo, GapFade, OpenReversal):
+    _neg = with_negative_filter_intraday(_base)
+    DAYTRADE_FAMILIES[_neg.family] = _neg
+    EVENT_FAMILIES.add(_neg.family)

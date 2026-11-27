@@ -576,3 +576,101 @@ def test_disc_open_candidate_is_range_breakout():
     from autotrade.rules.daytrade.orb import _prior_atr
     assert row["stop_pct"] == pytest.approx(0.5 * _prior_atr(daily, "A")[d] / 101.0)
     assert np.isnan(row["target_pct"])
+
+
+def _intraday_panel(day, times, symbol="A", start="2023-11-01"):
+    """ATR-ready daily panel whose events are filings accepted at `times` (NY wall clock),
+    all keyed (signal_date) to `day`."""
+    from dataclasses import replace
+    from autotrade.disclosure import events as E
+    p = make_panel(120, [symbol], seed=2, start=start)
+    for f, v in (("close", 50.0), ("open", 50.0), ("high", 52.0), ("low", 48.0),
+                 ("volume", 2_000_000.0)):
+        getattr(p, f)[symbol] = v
+    assert pd.Timestamp(day) in p.close.index
+    recs = [{"symbol": symbol, "signal_date": day, "event": "e", "direction": 1, "size": np.nan,
+             "size_ok": True, "bundle_a": True, "bundle_b": False, "positive": True,
+             "filing_id": f"x{n}", "accepted_at": pd.Timestamp(t, tz=TZ).tz_convert("UTC")}
+            for n, t in enumerate(times)]
+    return replace(p, events=pd.DataFrame(recs, columns=E.EVENT_COLUMNS))
+
+
+def _intraday_rule(window=5, stop=0.5):
+    from autotrade.rules.daytrade.disclosure import DiscIntraday
+    return DiscIntraday({"bundle": "positive", "window": window, "stop": stop})
+
+
+def _set_high(bars, day, hhmm, high):
+    bars = bars.copy()
+    bars.loc[pd.Timestamp(f"{day:%Y-%m-%d} {hhmm}", tz=TZ), "high"] = high
+    return bars
+
+
+def test_intraday_signal_after_the_filing():
+    from autotrade.rules.daytrade.orb import _prior_atr
+    d = DAYS[4]
+    daily = _intraday_panel(d, [f"{d:%Y-%m-%d} 10:03:20"])
+    days = pd.DatetimeIndex([d])
+    bars = day_bars(d, breakout_at="10:20")
+    bars = _set_high(bars, d, "10:02", 100.8)           # level: max high of bars ending 10:00..10:04
+    c = _intraday_rule().candidates("A", bars, days, daily)
+    assert len(c) == 1
+    row = c.iloc[0]
+    assert row["signal_ts"] == pd.Timestamp(f"{d:%Y-%m-%d} 10:20", tz=TZ)
+    assert row["stop_pct"] == pytest.approx(0.5 * _prior_atr(daily, "A")[d] / 100.8)
+    assert np.isnan(row["target_pct"]) and pd.isna(row["exit_ts"])
+    # a spike on the filing's own bar (ending 10:04) is no signal: it only raises the level
+    own = _set_high(day_bars(d, breakout_at="10:04"), d, "10:04", 103.0)
+    assert _intraday_rule().candidates("A", own, days, daily).empty
+
+
+def test_intraday_ignores_filings_outside_the_session():
+    from autotrade.data.sessions import sessions
+    d = DAYS[4]
+    days = pd.DatetimeIndex([d])
+    bars = day_bars(d, breakout_at="10:20")
+    for t in (f"{d:%Y-%m-%d} 16:05", f"{d:%Y-%m-%d} 08:00"):
+        assert _intraday_rule().candidates("A", bars, days, _intraday_panel(d, [t])).empty
+    # a PRE-OPEN filing on the next day is keyed to d (signal date d-1 rule) but was accepted
+    # after d's close in absolute time
+    nxt = pd.Timestamp(d) + pd.Timedelta(days=1)
+    assert _intraday_rule().candidates(
+        "A", bars, days, _intraday_panel(d, [f"{nxt:%Y-%m-%d} 08:00"])).empty
+    # US half-day: closes 13:00, a 13:30 filing is outside
+    tab = sessions("us", "2024-11-01", "2024-12-31")
+    half = tab.index[tab["close"].dt.strftime("%H:%M") == "13:00"][0]
+    hb = day_bars(half, breakout_at="10:20")
+    hdaily = _intraday_panel(half, [f"{half:%Y-%m-%d} 13:30"], start="2024-08-01")
+    assert _intraday_rule().candidates("A", hb, pd.DatetimeIndex([half]), hdaily).empty
+
+
+def test_intraday_uses_the_earliest_filing():
+    d = DAYS[4]
+    daily = _intraday_panel(d, [f"{d:%Y-%m-%d} 11:00", f"{d:%Y-%m-%d} 10:00"])
+    bars = day_bars(d, breakout_at="10:20")
+    c = _intraday_rule().candidates("A", bars, pd.DatetimeIndex([d]), daily)
+    assert len(c) == 1 and c.iloc[0]["signal_ts"] == pd.Timestamp(f"{d:%Y-%m-%d} 10:20", tz=TZ)
+    late = day_bars(d, breakout_at="10:20")           # a 11:00-only filing sees no later spike
+    assert _intraday_rule().candidates(
+        "A", late, pd.DatetimeIndex([d]), _intraday_panel(d, [f"{d:%Y-%m-%d} 11:00"])).empty
+
+
+def test_intraday_no_bar_after_filing_no_candidate():
+    d = DAYS[4]
+    days = pd.DatetimeIndex([d])
+    ends = pd.date_range(f"{d:%Y-%m-%d} 09:31", f"{d:%Y-%m-%d} 16:00", freq="min", tz=TZ)
+    full = pd.DataFrame({"open": 100.0, "high": 100.5, "low": 99.5, "close": 100.0,
+                         "volume": 100.0}, index=pd.DatetimeIndex(ends, name="ts"))
+    # filing 15:59:30 -> its bar ends 16:00; no bar lies wholly after it
+    daily = _intraday_panel(d, [f"{d:%Y-%m-%d} 15:59:30"])
+    assert _intraday_rule().candidates("A", full, days, daily).empty
+    # no breakout above the level -> none
+    daily = _intraday_panel(d, [f"{d:%Y-%m-%d} 10:03:20"])
+    assert _intraday_rule().candidates("A", full, days, daily).empty
+
+
+def test_intraday_grid_and_markets():
+    from autotrade.rules.daytrade.disclosure import DiscIntraday
+    grid = DiscIntraday.grid()
+    assert len(grid) == 12 and len({DiscIntraday(g).rule_id for g in grid}) == 12
+    assert DiscIntraday.markets == ("us",)

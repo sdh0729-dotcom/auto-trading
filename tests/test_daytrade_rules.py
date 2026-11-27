@@ -624,24 +624,48 @@ def test_intraday_signal_after_the_filing():
     assert _intraday_rule().candidates("A", own, days, daily).empty
 
 
+def _wide_bars(day, spike, start="04:01", end="19:59"):
+    """Flat bars over a wide clock range (pre/post-market included) with one spike bar."""
+    ends = pd.date_range(f"{day:%Y-%m-%d} {start}", f"{day:%Y-%m-%d} {end}", freq="min", tz=TZ)
+    bars = pd.DataFrame({"open": 100.0, "high": 100.5, "low": 99.5, "close": 100.0,
+                         "volume": 100.0}, index=pd.DatetimeIndex(ends, name="ts"))
+    return _set_high(bars, day, spike, 105.0)
+
+
 def test_intraday_ignores_filings_outside_the_session():
     from autotrade.data.sessions import sessions
     d = DAYS[4]
     days = pd.DatetimeIndex([d])
-    bars = day_bars(d, breakout_at="10:20")
-    for t in (f"{d:%Y-%m-%d} 16:05", f"{d:%Y-%m-%d} 08:00"):
-        assert _intraday_rule().candidates("A", bars, days, _intraday_panel(d, [t])).empty
-    # a PRE-OPEN filing on the next day is keyed to d (signal date d-1 rule) but was accepted
-    # after d's close in absolute time
+    # bars exist around and after each acceptance with a later spike, so only the session
+    # guard can stop these (without it each would give a candidate)
+    cases = [(f"{d:%Y-%m-%d} 16:05", "16:20"), (f"{d:%Y-%m-%d} 08:00", "08:20")]
+    for t, spike in cases:
+        assert _intraday_rule().candidates(
+            "A", _wide_bars(d, spike), days, _intraday_panel(d, [t])).empty
+    # control: the same bars with an in-session filing do give a candidate
+    assert len(_intraday_rule().candidates(
+        "A", _wide_bars(d, "10:20"), days, _intraday_panel(d, [f"{d:%Y-%m-%d} 10:03:20"]))) == 1
+    # PRE-OPEN filing on the next day is keyed to d but accepted after d's session
     nxt = pd.Timestamp(d) + pd.Timedelta(days=1)
     assert _intraday_rule().candidates(
-        "A", bars, days, _intraday_panel(d, [f"{nxt:%Y-%m-%d} 08:00"])).empty
-    # US half-day: closes 13:00, a 13:30 filing is outside
+        "A", _wide_bars(d, "10:20"), days, _intraday_panel(d, [f"{nxt:%Y-%m-%d} 08:00"])).empty
+    # US half-day: closes 13:00, a 13:30 filing is outside (post-close bars with a spike exist)
     tab = sessions("us", "2024-11-01", "2024-12-31")
     half = tab.index[tab["close"].dt.strftime("%H:%M") == "13:00"][0]
-    hb = day_bars(half, breakout_at="10:20")
     hdaily = _intraday_panel(half, [f"{half:%Y-%m-%d} 13:30"], start="2024-08-01")
-    assert _intraday_rule().candidates("A", hb, pd.DatetimeIndex([half]), hdaily).empty
+    assert _intraday_rule().candidates(
+        "A", _wide_bars(half, "13:40"), pd.DatetimeIndex([half]), hdaily).empty
+    ok = _intraday_panel(half, [f"{half:%Y-%m-%d} 12:30"], start="2024-08-01")
+    assert len(_intraday_rule().candidates(
+        "A", _wide_bars(half, "12:40"), pd.DatetimeIndex([half]), ok)) == 1
+
+
+def test_intraday_window_lower_bound():
+    d = DAYS[4]
+    daily = _intraday_panel(d, [f"{d:%Y-%m-%d} 10:03:20"])
+    bars = _set_high(day_bars(d, breakout_at="10:20"), d, "09:59", 102.0)   # outside (09:59, 10:04]
+    c = _intraday_rule().candidates("A", bars, pd.DatetimeIndex([d]), daily)
+    assert len(c) == 1 and c.iloc[0]["signal_ts"] == pd.Timestamp(f"{d:%Y-%m-%d} 10:20", tz=TZ)
 
 
 def test_intraday_uses_the_earliest_filing():

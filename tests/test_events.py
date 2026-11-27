@@ -252,6 +252,22 @@ def test_buyback_size_is_amount_over_adv():
 
 
 # ---------------------------------------------------------------- frame contract
+def test_us_events_carry_accepted_at():
+    us_filings(("a1", "X1", "2024-02-01 08:30", "8-K", "1.01", np.nan))   # 13:30 UTC
+    ev = E.load_events("us", US_CAL)
+    assert list(ev.columns) == E.EVENT_COLUMNS and E.EVENT_COLUMNS[-1] == "accepted_at"
+    assert ev["accepted_at"].iloc[0] == pd.Timestamp("2024-02-01 13:30", tz="UTC")
+    assert str(ev["accepted_at"].dtype) == "datetime64[ns, UTC]"
+
+
+def test_kr_events_have_nat_accepted_at():
+    kr_filings(("f1", "A", "2024-03-08", BUYBACK))
+    ev = E.load_events("kr", KR_CAL)
+    assert list(ev.columns) == E.EVENT_COLUMNS
+    assert ev["accepted_at"].isna().all()
+    assert str(ev["accepted_at"].dtype) == "datetime64[ns, UTC]"
+
+
 def test_no_filings_means_none():
     assert E.load_events("kr", KR_CAL) is None
     assert E.load_events("us", US_CAL) is None

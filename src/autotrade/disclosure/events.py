@@ -31,6 +31,9 @@ with repeat_days 20, rows 10 / 15 / 29 / 30 keep 10 and 30. Direction -1 events 
 (each one extends the no-entry block of `recent_negative`); direction 0 rows (withdrawals,
 record-only events) are all kept as recorded.
 
+`accepted_at` (last column): the filing's acceptance time, tz-aware UTC; US only (KR filings
+carry no time -> NaT). Day-trade rules use it to place an event inside the session.
+
 Sizes: `size_ok` = size >= size_min; False when the size is NaN; True when the event has no
 size criterion (its size is NaN). KR buyback size = buyback_krw / adv at (signal date,
 symbol), adv = 20-row mean of close x volume over the panel rows ending at and including the
@@ -55,7 +58,7 @@ from autotrade.disclosure.store import load_filings, load_sizes, read_json, targ
 from autotrade.types import Panel
 
 EVENT_COLUMNS = ["symbol", "signal_date", "event", "direction", "size", "size_ok",
-                 "bundle_a", "bundle_b", "positive", "filing_id"]
+                 "bundle_a", "bundle_b", "positive", "filing_id", "accepted_at"]
 BUNDLES = ("bundle_a", "bundle_b")
 FRAME_COLUMNS = (*BUNDLES, "positive")
 ADV_DAYS = 20
@@ -228,7 +231,8 @@ def _empty() -> pd.DataFrame:
                          "size": pd.Series(dtype=float), "size_ok": pd.Series(dtype=bool),
                          "bundle_a": pd.Series(dtype=bool), "bundle_b": pd.Series(dtype=bool),
                          "positive": pd.Series(dtype=bool),
-                         "filing_id": pd.Series(dtype=object)})
+                         "filing_id": pd.Series(dtype=object),
+                         "accepted_at": pd.Series(dtype="datetime64[ns, UTC]")})
 
 
 def _drop_repeats(df: pd.DataFrame, repeat_days: int, direction: pd.Series) -> pd.DataFrame:
@@ -303,6 +307,9 @@ def load_events(market: str, calendar: pd.DatetimeIndex, adv: pd.DataFrame | Non
         size[i] = v
         ok[i] = bool(v >= d.size_min) if not np.isnan(v) else False
 
+    accepted = (pd.DatetimeIndex(pd.to_datetime(df["accepted_at"], utc=True)).as_unit("ns")
+                if market != "kr"
+                else pd.DatetimeIndex([pd.NaT] * len(df), tz="UTC").as_unit("ns"))
     out = pd.DataFrame({
         "symbol": df["symbol"].to_numpy(dtype=object),
         "signal_date": pd.DatetimeIndex(df["signal_date"]).astype("datetime64[ns]"),
@@ -313,6 +320,7 @@ def load_events(market: str, calendar: pd.DatetimeIndex, adv: pd.DataFrame | Non
         "bundle_b": df["event"].isin(table.bundles["bundle_b"]).to_numpy(dtype=bool),
         "positive": (df["event"].map(lambda n: defs[n].direction) == 1).to_numpy(dtype=bool),
         "filing_id": df["filing_id"].to_numpy(dtype=object),
+        "accepted_at": accepted,
     })
     return out.sort_values(["signal_date", "symbol", "filing_id"],
                            kind="mergesort").reset_index(drop=True)[EVENT_COLUMNS]

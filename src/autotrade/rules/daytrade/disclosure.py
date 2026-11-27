@@ -34,6 +34,23 @@ class DiscOpen(IntradayRule):
                               self.params["stop"], np.nan)
 
 
+_TIMES_CACHE: dict = {}
+
+
+def _times_cached(daily: Panel, bundle: str) -> pd.Series:
+    """`intraday_times` once per (events frame, bundle): `candidates` runs per symbol and grid
+    point, the groupby spans the whole event table. Keyed on the frame's identity and length
+    and holding the frame itself so its id cannot be reused while the entry lives."""
+    ev = daily.events
+    key = (id(ev), len(ev), bundle)
+    hit = _TIMES_CACHE.get(key)
+    if hit is None or hit[0] is not ev:
+        if len(_TIMES_CACHE) >= 8:
+            _TIMES_CACHE.clear()
+        hit = _TIMES_CACHE[key] = (ev, intraday_times(daily, bundle))
+    return hit[1]
+
+
 class DiscIntraday(IntradayRule):
     """Breakout after a positive filing accepted DURING the regular session: the level is the
     high of the last `window` minutes up to the filing's bar (end stamp = acceptance ceiled to
@@ -58,7 +75,7 @@ class DiscIntraday(IntradayRule):
                    daily: Panel) -> pd.DataFrame:
         if bars.empty or not len(days):
             return empty_candidates()
-        times = intraday_times(daily, self.params["bundle"])
+        times = _times_cached(daily, self.params["bundle"])
         atr_s = _prior_atr(daily, symbol)
         want = set(pd.DatetimeIndex(days))
         window = pd.Timedelta(minutes=self.params["window"])

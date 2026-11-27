@@ -661,11 +661,27 @@ def test_intraday_ignores_filings_outside_the_session():
 
 
 def test_intraday_window_lower_bound():
+    from autotrade.rules.daytrade.orb import _prior_atr
     d = DAYS[4]
     daily = _intraday_panel(d, [f"{d:%Y-%m-%d} 10:03:20"])
     bars = _set_high(day_bars(d, breakout_at="10:20"), d, "09:59", 102.0)   # outside (09:59, 10:04]
     c = _intraday_rule().candidates("A", bars, pd.DatetimeIndex([d]), daily)
     assert len(c) == 1 and c.iloc[0]["signal_ts"] == pd.Timestamp(f"{d:%Y-%m-%d} 10:20", tz=TZ)
+    # the level excludes the 09:59 spike (100.5, not 102); including it would change stop_pct
+    assert c.iloc[0]["stop_pct"] == pytest.approx(0.5 * _prior_atr(daily, "A")[d] / 100.5)
+    assert c.iloc[0]["stop_pct"] != pytest.approx(0.5 * _prior_atr(daily, "A")[d] / 102.0)
+
+
+def test_intraday_times_cache_is_per_event_frame():
+    d = DAYS[4]
+    bars = day_bars(d, breakout_at="10:20")
+    days = pd.DatetimeIndex([d])
+    early = _intraday_panel(d, [f"{d:%Y-%m-%d} 10:03:20"])
+    late = _intraday_panel(d, [f"{d:%Y-%m-%d} 11:00"])      # no later spike -> no candidate
+    rule = _intraday_rule()
+    assert len(rule.candidates("A", bars, days, early)) == 1
+    assert rule.candidates("A", bars, days, late).empty
+    assert len(rule.candidates("A", bars, days, early)) == 1
 
 
 def test_intraday_uses_the_earliest_filing():
@@ -723,6 +739,27 @@ def test_intraday_negf_drops_blocked_pairs():
     assert (DAYS[1], "A") in got and {(d, "B") for d in DAYS[1:4]} <= got
     with pytest.raises(ValueError):
         OrbNegf(params).select(pd.DataFrame(), replace(daily, events=None), elig)
+
+
+def test_negf_pre_open_us_filing_blocks_from_its_acceptance_day():
+    from autotrade.rules.daytrade.negf import with_negative_filter_intraday
+    from dataclasses import replace
+    from autotrade.disclosure import events as E
+    daily = _disc_panel(["A"], [])
+    # accepted pre-open on DAYS[3]: signal_date is the row before (signal_rows_us)
+    neg = pd.DataFrame([{"symbol": "A", "signal_date": DAYS[2], "event": "e", "direction": -1,
+                         "size": np.nan, "size_ok": True, "bundle_a": False,
+                         "bundle_b": False, "positive": False, "filing_id": "n0",
+                         "accepted_at": pd.Timestamp(f"{DAYS[3]:%Y-%m-%d} 08:00", tz=TZ)
+                         .tz_convert("UTC")}], columns=E.EVENT_COLUMNS)
+    daily = replace(daily, events=neg)
+    elig = pd.DataFrame(False, index=DAYS, columns=["A"])
+    elig.loc[DAYS[2:6], :] = True
+    params = Orb.grid()[0]
+    got = set(with_negative_filter_intraday(Orb)(params).select(pd.DataFrame(), daily, elig))
+    assert (DAYS[2], "A") in got                       # d-1 stays
+    assert (DAYS[3], "A") not in got and (DAYS[4], "A") not in got
+    assert (DAYS[5], "A") in got
 
 
 def test_intraday_negf_family_names_and_ids():

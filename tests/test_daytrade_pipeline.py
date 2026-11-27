@@ -137,6 +137,23 @@ def test_cost_r_precheck_logs_and_skips(env):
     assert scr["params"].tolist() == [{"stop": 0.02}]
 
 
+def test_precheck_rows_carry_extra_metrics_and_count_per_events_table(env, monkeypatch, tmp_path):
+    grid = [Toy(p) for p in Toy.grid()]
+    cost = {r.rule_id: ([0.5], [0.01]) for r in grid}        # cost_r = 50 > cost_r_max
+    monkeypatch.setattr(screen_run, "intraday_trades",
+                        lambda *a, **k: ({r.rule_id: [] for r in grid}, cost))
+    log = ExperimentLog(tmp_path / "exp.jsonl")
+    for h in ("h1", "h2"):
+        out = screen_run.screen_intraday("toy", "kr", [], date(2023, 1, 2), date(2023, 1, 20),
+                                         None, None, None, None, log, "daytrade", date(2023, 2, 1),
+                                         cost_r_max=0.15, extra_metrics={"events_table": h})
+        assert out.empty
+    pre = log.rows("daytrade", "kr")
+    assert set(pre["stage"]) == {"precheck"} and len(pre) == 4
+    assert sorted(m["events_table"] for m in pre["metrics"]) == ["h1", "h1", "h2", "h2"]
+    assert log.n_trials("daytrade", "kr") == 4               # 2 rules x 2 tables
+
+
 def test_screen_logs_one_trial_per_grid_point(env, monkeypatch):
     monkeypatch.setattr(Toy, "grid", classmethod(lambda cls: [{"stop": 0.02}, {"stop": 0.03},
                                                                 {"stop": 0.04}]))

@@ -163,7 +163,7 @@ def screen_intraday(family: str, market: str, symbols: list[str], start: date, e
         cost_r = float(np.median(pcts) / np.median(stops)) if pcts and stops else math.nan
         if cost_r > cost_r_max:
             log.record(pocket, market, family, rule.rule_id, rule.params, "precheck", period,
-                       {"cost_r": cost_r})
+                       {"cost_r": cost_r, **(extra_metrics or {})})
             continue
         parts = trades[rule.rule_id]
         tr = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=TRADE_COLUMNS)

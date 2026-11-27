@@ -2,7 +2,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from autotrade.rules.daytrade.orb import Orb, OrbStocksInPlay
+from autotrade.rules.daytrade.disclosure import DiscOpen
+from autotrade.rules.daytrade.orb import Orb, OrbStocksInPlay, orb_candidates
 from autotrade.rules.registry import DAYTRADE_FAMILIES
 from autotrade.types import Panel
 from tests.fixtures import make_panel
@@ -512,3 +513,66 @@ def test_kr_open_rev_zero_average_never_passes_the_volume_filter():
     panel = _special_panel(["005930"], first)
     elig = pd.DataFrame(True, index=panel.close.index, columns=["005930"])
     assert first not in {d for d, _ in rule.select(stacked, panel, elig)}
+
+
+def test_orb_refactor_keeps_candidates():
+    d = DAYS[10]
+    bars = day_bars(d)
+    days, daily = pd.DatetimeIndex([d]), daily_panel(["X"])
+    for p in ({"or_minutes": 5, "stop": "or_low", "target_r": np.nan},
+              {"or_minutes": 15, "stop": 0.5, "target_r": 2.0},
+              {"or_minutes": 30, "stop": 1.0, "target_r": np.nan}):
+        pd.testing.assert_frame_equal(
+            Orb(p).candidates("X", bars, days, daily),
+            orb_candidates("X", bars, days, daily, p["or_minutes"], p["stop"], p["target_r"]))
+
+
+def test_disc_open_grid():
+    grid = DiscOpen.grid()
+    assert len(grid) == 12
+    ids = {DiscOpen(g).rule_id for g in grid}
+    assert len(ids) == 12
+    assert not ids & {Orb(g).rule_id for g in Orb.grid()}
+
+
+def _disc_panel(symbols, events):
+    from dataclasses import replace
+    from autotrade.disclosure import events as E
+    p = make_panel(len(DAYS), symbols, seed=2, start="2023-11-01")
+    for s in symbols:
+        p.close[s] = 50.0
+        p.open[s] = 50.0
+        p.high[s] = 52.0
+        p.low[s] = 48.0
+        p.volume[s] = 2_000_000.0
+    for f in ("open", "high", "low", "close", "volume"):
+        getattr(p, f).index = DAYS
+    recs = [{"symbol": s, "signal_date": DAYS[r], "event": "e", "direction": 1, "size": np.nan,
+             "size_ok": True, "bundle_a": True, "bundle_b": False, "positive": True,
+             "filing_id": f"x{n}", "accepted_at": pd.NaT}
+            for n, (s, r) in enumerate(events)]
+    ev = pd.DataFrame(recs, columns=E.EVENT_COLUMNS)
+    ev["accepted_at"] = pd.to_datetime(ev["accepted_at"], utc=True)
+    return replace(p, events=ev)
+
+
+def test_disc_open_selects_only_the_day_after_the_event():
+    daily = _disc_panel(["A", "B"], [("A", 3), ("B", 3)])
+    rule = DiscOpen({"bundle": "positive", "or_minutes": 5, "stop": 0.5})
+    elig = pd.DataFrame(True, index=DAYS, columns=["A", "B"])
+    assert list(rule.select(pd.DataFrame(), daily, elig)) == [(DAYS[4], "A"), (DAYS[4], "B")]
+    elig.loc[DAYS[4], "B"] = False
+    assert list(rule.select(pd.DataFrame(), daily, elig)) == [(DAYS[4], "A")]
+
+
+def test_disc_open_candidate_is_range_breakout():
+    d = DAYS[4]
+    daily = daily_panel(["A"])        # enough history for a prior ATR14 on DAYS[4]
+    cands = DiscOpen({"bundle": "positive", "or_minutes": 5, "stop": 0.5}).candidates(
+        "A", day_bars(d, breakout_at="09:50"), pd.DatetimeIndex([d]), daily)
+    assert len(cands) == 1
+    row = cands.iloc[0]
+    assert row["signal_ts"] == pd.Timestamp(f"{d:%Y-%m-%d} 09:50", tz=TZ)
+    from autotrade.rules.daytrade.orb import _prior_atr
+    assert row["stop_pct"] == pytest.approx(0.5 * _prior_atr(daily, "A")[d] / 101.0)
+    assert np.isnan(row["target_pct"])

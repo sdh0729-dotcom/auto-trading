@@ -150,6 +150,44 @@ class OrbStocksInPlay(IntradayRule):
         return candidate_frame(rows)
 
 
+def orb_candidates(symbol: str, bars: pd.DataFrame, days: pd.DatetimeIndex, daily: Panel,
+                   or_minutes: int, stop, target_r: float) -> pd.DataFrame:
+    """Opening-range breakout candidates of one symbol on `days`: the first bar after the
+    range whose high exceeds the range high. `stop` is "or_low" (distance = range height) or
+    an ATR14 multiple; `target_r` NaN exits at the session exit."""
+    if bars.empty or not len(days):
+        return empty_candidates()
+    a = _prior_atr(daily, symbol)
+    want = set(pd.DatetimeIndex(days))
+    rows = []
+    for d, db, sess in _session_days(bars):
+        if d not in want:
+            continue
+        o = sess["open"]
+        end = o + pd.Timedelta(minutes=or_minutes)
+        r = _opening_range(db, o, or_minutes)
+        if r is None:
+            continue
+        hi, lo = r[0], r[1]
+        if stop == "or_low":
+            dist = hi - lo                   # stop at the range low, entry proxy = range high
+        else:
+            atr_d = a.get(d, np.nan)
+            if not np.isfinite(atr_d):
+                continue
+            dist = stop * atr_d
+        stop_pct = min(dist / hi, _MAX_STOP_PCT)
+        if not stop_pct > 0:
+            continue
+        ts = _breakout(db, end, hi)
+        if ts is None:
+            continue
+        tgt = np.nan if not np.isfinite(target_r) else target_r * stop_pct
+        rows.append({"day": d, "signal_ts": ts, "stop_pct": stop_pct, "target_pct": tgt,
+                     "exit_ts": pd.NaT, "confidence": 1.0})
+    return candidate_frame(rows)
+
+
 class Orb(IntradayRule):
     """General opening-range breakout on every eligible symbol-day."""
     family = "orb"
@@ -162,35 +200,5 @@ class Orb(IntradayRule):
 
     def candidates(self, symbol: str, bars: pd.DataFrame, days: pd.DatetimeIndex,
                    daily: Panel) -> pd.DataFrame:
-        if bars.empty or not len(days):
-            return empty_candidates()
-        a = _prior_atr(daily, symbol)
-        want = set(pd.DatetimeIndex(days))
-        stop_k, target_r = self.params["stop"], self.params["target_r"]
-        rows = []
-        for d, db, sess in _session_days(bars):
-            if d not in want:
-                continue
-            o = sess["open"]
-            end = o + pd.Timedelta(minutes=self.params["or_minutes"])
-            r = _opening_range(db, o, self.params["or_minutes"])
-            if r is None:
-                continue
-            hi, lo = r[0], r[1]
-            if stop_k == "or_low":
-                dist = hi - lo                   # stop at the range low, entry proxy = range high
-            else:
-                atr_d = a.get(d, np.nan)
-                if not np.isfinite(atr_d):
-                    continue
-                dist = stop_k * atr_d
-            stop = min(dist / hi, _MAX_STOP_PCT)
-            if not stop > 0:
-                continue
-            ts = _breakout(db, end, hi)
-            if ts is None:
-                continue
-            tgt = np.nan if not np.isfinite(target_r) else target_r * stop
-            rows.append({"day": d, "signal_ts": ts, "stop_pct": stop, "target_pct": tgt,
-                         "exit_ts": pd.NaT, "confidence": 1.0})
-        return candidate_frame(rows)
+        return orb_candidates(symbol, bars, days, daily, self.params["or_minutes"],
+                              self.params["stop"], self.params["target_r"])

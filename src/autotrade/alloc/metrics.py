@@ -69,10 +69,24 @@ def alloc_metrics(res: BacktestResult, cash_r: pd.Series, target_vol: float,
                 turnover=turn, cash_share=cash_share)
 
 
+def _nan(*xs) -> bool:
+    return any(x is None or (isinstance(x, float) and math.isnan(x)) for x in xs)
+
+
 def passes(m: dict, spy: dict, raw: dict | None, alpha: float) -> dict:
-    exceed = bool(m["exceed_rate"] <= 1 - alpha + 0.05 + EPS)
-    downside = bool(m["mdd"] < spy["mdd"] and m["cvar95"] < spy["cvar95"])
-    sharpe = bool(m["sharpe"] >= spy["sharpe"])
-    beats = None if raw is None else bool(m["exceed_rate"] < raw["exceed_rate"])
-    allp = exceed and downside and sharpe and (beats is None or beats)
-    return dict(exceed=exceed, downside=downside, sharpe=sharpe, beats_raw=beats, all=bool(allp))
+    """Each criterion is True/False, or None (unknown) when an input is NaN.
+    `all` is False if any criterion is False, else None if any non-skipped one is
+    None, else True. beats_raw is None (skipped for `all`) when raw is None; a NaN
+    input makes it None (unknown)."""
+    exceed = None if _nan(m["exceed_rate"]) else bool(m["exceed_rate"] <= 1 - alpha + 0.05 + EPS)
+    downside = (None if _nan(m["mdd"], m["cvar95"], spy["mdd"], spy["cvar95"])
+                else bool(m["mdd"] < spy["mdd"] and m["cvar95"] < spy["cvar95"]))
+    sharpe = None if _nan(m["sharpe"], spy["sharpe"]) else bool(m["sharpe"] >= spy["sharpe"])
+    if raw is None:
+        beats, vals = None, [exceed, downside, sharpe]
+    else:
+        beats = (None if _nan(m["exceed_rate"], raw["exceed_rate"])
+                 else bool(m["exceed_rate"] < raw["exceed_rate"]))
+        vals = [exceed, downside, sharpe, beats]
+    allp = False if any(v is False for v in vals) else (None if any(v is None for v in vals) else True)
+    return dict(exceed=exceed, downside=downside, sharpe=sharpe, beats_raw=beats, all=allp)

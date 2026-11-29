@@ -88,3 +88,38 @@ def test_passes_thresholds():
     assert p["downside"] is False and p["all"] is False
     p = passes({**base, "exceed_rate": 0.1}, spy, None, 0.9)
     assert p["beats_raw"] is None and p["all"] is True
+
+
+def _base():
+    return (dict(mdd=0.1, cvar95=0.02, sharpe=0.6, exceed_rate=0.1),
+            dict(mdd=0.3, cvar95=0.05, sharpe=0.5, exceed_rate=0.5), dict(exceed_rate=0.3))
+
+
+def test_passes_individual_failures():
+    m, spy, raw = _base()
+    p = passes({**m, "exceed_rate": 0.4}, spy, {"exceed_rate": 0.3}, 0.9)
+    assert p["beats_raw"] is False and p["exceed"] is False and p["all"] is False
+    p = passes({**m, "exceed_rate": 0.12}, spy, {"exceed_rate": 0.1}, 0.9)
+    assert p["beats_raw"] is False and p["exceed"] is True and p["all"] is False
+    p = passes({**m, "sharpe": 0.4}, spy, raw, 0.9)
+    assert p["sharpe"] is False and p["all"] is False
+    p = passes({**m, "cvar95": 0.06}, spy, raw, 0.9)
+    assert p["downside"] is False and p["all"] is False
+    p = passes({**m, "sharpe": 0.4}, spy, None, 0.9)
+    assert p["beats_raw"] is None and p["all"] is False
+
+
+def test_passes_nan_is_unknown():
+    nan = float("nan")
+    m, spy, raw = _base()
+    p = passes({**m, "exceed_rate": nan}, spy, raw, 0.9)
+    assert p["exceed"] is None and p["beats_raw"] is None and p["all"] is None
+    p = passes(m, spy, {"exceed_rate": nan}, 0.9)
+    assert p["beats_raw"] is None and p["all"] is None
+    assert passes({**m, "sharpe": nan}, spy, raw, 0.9)["sharpe"] is None
+    assert passes({**m, "mdd": nan}, spy, raw, 0.9)["downside"] is None
+    assert passes(m, {**spy, "cvar95": nan}, raw, 0.9)["downside"] is None
+    # False wins over unknown
+    assert passes({**m, "exceed_rate": nan, "sharpe": 0.1}, spy, raw, 0.9)["all"] is False
+    # raw None with NaN in another criterion
+    assert passes({**m, "sharpe": nan}, spy, None, 0.9)["all"] is None

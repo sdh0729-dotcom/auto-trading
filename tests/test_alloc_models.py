@@ -197,3 +197,38 @@ def test_quantiles_ordered():
     assert (out["point"] > 0).all()
     assert (out["point"] <= out["q90"]).all()
     assert (out["q90"] <= out["q95"]).all()
+
+
+def test_no_rows_after_delisting_or_on_halted_anchor():
+    r, feats, y, le, anchors = _inputs()
+    r = r.copy()
+    last = r.index[400]
+    r.loc[r.index > last, "A"] = np.nan  # A delists after day 400
+    halt = anchors[anchors < last][-10]
+    r.loc[halt, "A"] = np.nan  # A halted on one anchor day
+    out = walk_forward(r, feats, y, le, anchors, md.MODELS)
+    a = out[out.symbol == "A"]
+    assert len(a) > 0
+    assert (a.anchor <= last).all()
+    assert not (a.anchor == halt).any()
+    spy = out[out.symbol == "SPY"]
+    assert (spy.anchor > last).any() and (spy.anchor == halt).any()
+
+
+def test_har_ratio_pool_only_har_issued_points():
+    r, feats, y, le, anchors = _inputs(n_days=900)
+    p: dict = {}
+    out = walk_forward(r, feats, y, le, anchors, ("har",), params_out=p)
+    fitted = [d for d in _refits(anchors) if p[("har", "A", d)] is not None]
+    # first real fit: no HAR-issued point is realized yet -> the rule's ratio 1.0
+    assert p[("har", "A", fitted[0])]["ratio"] == (1.0, 1.0)
+    h = out[(out.symbol == "A") & (out.model == "har")]
+    checked = 0
+    for R in fitted:
+        own = h[~h.fallback & (h.label_end < R) & h.y.notna() & (h.point > md.HAR_FLOOR)]
+        ratios = (own.y / own.point).to_numpy()
+        exp = ((1.0, 1.0) if len(ratios) < 20
+               else tuple(np.quantile(ratios, al) for al in ALPHAS))
+        assert p[("har", "A", R)]["ratio"] == pytest.approx(exp)
+        checked += len(ratios) >= 20
+    assert checked > 0

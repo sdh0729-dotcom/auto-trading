@@ -6,7 +6,10 @@ label had already ended strictly before R (label_end < R). Until the next refit 
 parameters stay frozen; at each anchor only the inputs (returns through the anchor, that
 anchor's features) advance. A model that cannot fit at R (GARCH: < 250 returns, error or
 no convergence; HAR: < 52 realized samples or missing features) emits its stand-in's
-values (GARCH -> EWMA, HAR -> HV) with fallback=True.
+values (GARCH -> EWMA, HAR -> HV) with fallback=True. No row is emitted at an anchor where
+the symbol has no valid return (before listing, after delisting, or on a halt). Each
+model's y/point ratio pool holds only points that model issued itself (no fallbacks, no
+HAR points clipped at the floor).
 """
 from __future__ import annotations
 
@@ -67,13 +70,15 @@ def walk_forward(r: pd.DataFrame, feats: pd.DataFrame, y: pd.DataFrame, label_en
                 if params_out is not None and m in models:
                     params_out[(m, s, R)] = params[m]
             for a in block.index:
+                if a not in rs.index:  # delisted, not yet listed, or halted: no forecast
+                    continue
                 r_hist = rs.loc[:a]
                 fnow = fs.loc[a]
                 vals: dict[str, tuple[dict, bool]] = {}
                 for m in needed:  # MODELS order: stand-ins (hv, ewma) come first
                     out, fb = _forecast(m, params[m], r_hist, fnow, alphas, vals)
                     vals[m] = (out, fb)
-                    if np.isfinite(out["point"]):
+                    if _own_point(m, out["point"], fb):
                         issued[m][a] = out["point"]
                 for m in models:
                     out, fb = vals[m]
@@ -88,6 +93,14 @@ def walk_forward(r: pd.DataFrame, feats: pd.DataFrame, y: pd.DataFrame, label_en
     for c in ("point", "q90", "q95", "y"):
         df[c] = df[c].astype(float)
     return df
+
+
+def _own_point(m: str, point: float, fallback: bool) -> bool:
+    """Whether a point enters the model's own y/point ratio pool: never a stand-in's value
+    (fallback), never non-finite, and never a HAR point clipped at its floor."""
+    if fallback or not np.isfinite(point):
+        return False
+    return not (m == "har" and point <= md.HAR_FLOOR)
 
 
 def _forecast(m, params, r_hist, fnow, alphas, done: dict) -> tuple[dict, bool]:

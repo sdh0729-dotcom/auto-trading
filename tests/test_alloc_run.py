@@ -74,17 +74,29 @@ def train(tmp_path_factory):
     root = tmp_path_factory.mktemp("alloc-run")
     with pytest.MonkeyPatch.context() as mp:
         research = _write_env(root, mp)
-        ends = []
-        real = alloc_run.load_panel
+        ends, fm_calls, bt_keys = [], [], []
+        real, real_fm, real_bt = (alloc_run.load_panel, alloc_run.forecast_metrics,
+                                  alloc_run.run_backtest)
 
         def spy(market, symbols, start, end):
             ends.append(pd.Timestamp(end))
             return real(market, symbols, start, end)
+
+        def spy_fm(cal, alpha, hv):
+            fm_calls.append((cal, alpha))
+            return real_fm(cal, alpha, hv)
+
+        def spy_bt(weights, *a, **k):
+            bt_keys.append(sorted(weights))
+            return real_bt(weights, *a, **k)
         mp.setattr(alloc_run, "load_panel", spy)
+        mp.setattr(alloc_run, "forecast_metrics", spy_fm)
+        mp.setattr(alloc_run, "run_backtest", spy_bt)
         before = _listing(research)
         out = alloc_run.train_run("us")
         after = _listing(research)
-    return {"out": out, "ends": ends, "before": before, "after": after}
+    return {"out": out, "ends": ends, "before": before, "after": after,
+            "fm_calls": fm_calls, "bt_keys": bt_keys}
 
 
 def test_train_run_shapes(train):
@@ -94,13 +106,15 @@ def test_train_run_shapes(train):
     assert n_settings == 32
     assert len(fc) == n_settings
     assert fc["setting"].is_unique
-    assert set(fc["setting"]) == {f"{m}|{c}|{a}" for m in MODELS for c in CALIBRATIONS
+    assert set(fc["setting"]) == {f"{m}|{c}|{a:.2f}" for m in MODELS for c in CALIBRATIONS
                                   for a in CFG.alphas}
+    assert "hv|none|0.90" in set(fc["setting"])
     for col in ("coverage", "coverage_gap", "mean_width", "etf_coverage", "fallback"):
         assert col in fc.columns
     assert (fc["n"] > fc["etf_n"]).all()          # with_stocks pools more rows than ETFs
     reg = fc[fc["method"] == "regime"]
-    assert reg["regime_h"].notna().all() and reg["regime_twc_rows"].notna().all()
+    for col in ("regime_h", "regime_twc_rows", "etf_regime_h", "etf_regime_twc_rows"):
+        assert reg[col].notna().all(), col
 
     assert len(al) == n_settings * 2 + 3 * 2
     assert set(al["variant"]) == {"with_stocks", "etf_only"}
@@ -111,15 +125,24 @@ def test_train_run_shapes(train):
         assert col in al.columns
     assert al["pass_all"].map(lambda v: v in (True, False, None)).all()
     assert base["pass_beats_raw"].isna().all()       # baselines: raw=None
+    assert base["pass_exceed"].isna().all()          # baselines have no alpha
+    # spec 6.11: uncalibrated `none` rows and baselines are comparison rows, not candidates
+    comp = al[(al["kind"] == "baseline") | (al["method"] == "none")]
+    assert not comp["candidate"].any() and comp["pass_all"].isna().all()
+    assert al.loc[al["kind"] == "forecast", "method"].ne("none").eq(
+        al.loc[al["kind"] == "forecast", "candidate"]).all()
     # spy / 6040 do not depend on the variant
     for kind in ("spy", "6040"):
         rows = base[base["setting"] == kind].drop(columns="variant")
         assert rows.iloc[0].equals(rows.iloc[1])
     assert isinstance(out["fallbacks"], int) and out["fallbacks"] > 0   # HAR: < 52 samples
     assert out["missing_dividends"] == [NO_DIVS]
+    dup = base[base["setting"].isin(["spy", "6040"]) & (base["variant"] == "etf_only")]
+    assert out["closed_out_total"] == int(al["closed_out"].sum() - dup["closed_out"].sum())
     assert set(out["regime"]) == set(reg["setting"])
-    assert all({"regime_h", "regime_twc_rows", "regime_twc_rows_by_h"} <= set(v)
-               for v in out["regime"].values())
+    for v in out["regime"].values():
+        assert {"regime_h", "regime_twc_rows", "regime_twc_rows_by_h"} <= set(v)
+        assert set(v["regime_h"]) == {"with_stocks", "etf_only"}
 
 
 def test_train_run_never_reads_past_train_end(train):
@@ -158,3 +181,93 @@ def test_cli_alloc_forecast_missing_periods(tmp_path, monkeypatch):
     r = CliRunner().invoke(app, ["alloc", "forecast", "--market", "us"])
     assert r.exit_code == 1
     assert "error:" in r.output
+
+
+def test_warmup_anchors_are_history_only(train):
+    """Warm-up anchors (before the train start) feed fits and score history only: no
+    forecast-metric row and no backtest weight is dated before the train start, and the
+    calibrated upper already differs from the raw q-hat at the first train anchor."""
+    out, t0 = train["out"], pd.Timestamp(TRAIN[0])
+    assert out["n_warmup_anchors"] >= 40
+    assert train["fm_calls"] and train["bt_keys"]
+    assert all(cal.empty or cal["anchor"].min() >= t0 for cal, _ in train["fm_calls"])
+    assert all(min(keys) >= t0 for keys in train["bt_keys"] if keys)
+    first = min(cal["anchor"].min() for cal, _ in train["fm_calls"] if not cal.empty)
+    calibrated = 0
+    for cal, alpha in train["fm_calls"]:
+        if cal.attrs.get("method") in (None, "none"):
+            continue
+        rows = cal[cal["anchor"] == first]
+        q = rows["q90" if alpha == 0.90 else "q95"]
+        assert (rows["n_scores"] >= 20).all()       # warm-up scores already realized
+        assert (rows["upper"] != q).any()
+        calibrated += 1
+    assert calibrated >= 24                          # 4 models x 3 methods x 2 alphas
+
+
+def test_beats_raw_pairs_with_same_model_alpha_variant_none(train):
+    al = train["out"]["alloc"]
+    rows = al[al["method"] == "time"]
+    assert len(rows) == 16
+    for _, row in rows.iterrows():
+        raw = al[(al["model"] == row["model"]) & (al["method"] == "none")
+                 & (al["alpha"] == row["alpha"]) & (al["variant"] == row["variant"])]
+        assert len(raw) == 1
+        want = bool(row["exceed_rate"] < raw["exceed_rate"].iloc[0])
+        assert row["pass_beats_raw"] is want
+
+
+def test_etf_only_weights_hold_no_stocks(train):
+    held = train["out"]["weight_symbols"]
+    allowed = set(CFG.etfs) | {CFG.cash}
+    ws_stocks = set()
+    for (sid, variant), syms in held.items():
+        if variant == "etf_only":
+            assert set(syms) <= allowed, sid
+        else:
+            ws_stocks |= set(syms) - allowed
+    assert ws_stocks                                  # with_stocks does hold stocks
+
+
+def _toy_frame(seed: int = 3):
+    """One model's walk-forward rows: 2 ETFs + 2 stocks over 120 weekly anchors."""
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2016-01-04", periods=620)
+    anchors = days[4::5][:120]
+    syms = ["SPY", "QQQ", "S00", "S01"]
+    rows, feat = [], []
+    for s in syms:
+        for i, a in enumerate(anchors):
+            point = 0.15 + 0.02 * rng.standard_normal()
+            rows.append({"anchor": a, "symbol": s, "model": "hv", "point": point,
+                         "q90": point * 1.2, "q95": point * 1.35,
+                         "y": point * float(np.exp(0.3 * rng.standard_normal())),
+                         "label_end": days[4 + 5 * i + 5], "fallback": False})
+            feat.append({"anchor": a, "symbol": s, "rv22": rng.uniform(0.1, 0.3),
+                         "rv5": rng.uniform(0.1, 0.4)})
+    fm = pd.DataFrame(rows)
+    feats = pd.DataFrame(feat).set_index(["anchor", "symbol"])
+    return fm, feats, days
+
+
+def test_etf_only_regime_h_ignores_stock_rows():
+    """I-1: the etf_only regime h (and the ETF uppers) depend on ETF rows only."""
+    import numpy as np
+    fm, feats, days = _toy_frame()
+    etf = fm["symbol"].isin(["SPY", "QQQ"]).to_numpy()
+    sel = {"with_stocks": np.ones(len(fm), dtype=bool), "etf_only": etf}
+    fit_end = days[-1]
+    cals, info = alloc_run.calibrate_setting(fm, feats, "regime", 0.90, CFG, days, fit_end,
+                                             sel)
+    stock_y = fm["y"].where(etf, fm["y"] * np.where(np.arange(len(fm)) % 2, 3.0, 0.2))
+    cals2, info2 = alloc_run.calibrate_setting(fm.assign(y=stock_y), feats, "regime", 0.90,
+                                               CFG, days, fit_end, sel)
+    assert info["regime_h"]["etf_only"] == info2["regime_h"]["etf_only"]
+    assert info["regime_coverage"]["etf_only"] == info2["regime_coverage"]["etf_only"]
+    np.testing.assert_array_equal(cals["etf_only"].loc[etf, "upper"],
+                                  cals2["etf_only"].loc[etf, "upper"])
+    assert info["regime_coverage"]["with_stocks"] != info2["regime_coverage"]["with_stocks"]
+    # non-regime methods: one calibration serves both variants
+    c3, i3 = alloc_run.calibrate_setting(fm, feats, "time", 0.90, CFG, days, fit_end, sel)
+    assert i3 == {} and c3["etf_only"] is c3["with_stocks"]

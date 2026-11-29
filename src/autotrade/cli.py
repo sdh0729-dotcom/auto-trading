@@ -330,22 +330,28 @@ def alloc_forecast(market: str = typer.Option(..., help="us")):
     from autotrade.alloc.run import train_run
     out = train_run(market, progress=lambda m: typer.echo(m, err=True))
     t0, t1 = out["train"]
-    typer.echo(f"alloc {market}: train {t0} ~ {t1} | {out['n_anchors']} anchors | "
+    typer.echo(f"alloc {market}: train {t0} ~ {t1} | {out['n_anchors']} anchors "
+               f"(+{out['n_warmup_anchors']} warm-up anchors: fit / score history only) | "
                f"{out['n_symbols']} symbols")
-    typer.echo("forecast (unprefixed = with_stocks pool, etf_ = ETFs only):")
+    typer.echo("forecast (unprefixed = with_stocks pool, etf_ = ETFs only; train anchors):")
     _show3(out["forecast"])
     alloc = out["alloc"].copy()
     alloc[["model", "method"]] = alloc[["model", "method"]].fillna("-")
     for c in [c for c in alloc.columns if c.startswith("pass_")]:
         alloc[c] = alloc[c].map(_pass_text)
-    typer.echo("alloc (pass_* against SPY and the same model's raw `none`; "
-               "unknown = not decidable, not a pass):")
+    typer.echo("alloc (pass_* against SPY and the same model's raw `none`; unknown = not "
+               "decidable, not a pass; candidate = calibrated setting - the `none` rows and "
+               "the baselines are comparison rows only, so their pass_all is unknown):")
     _show3(alloc)
-    typer.echo(f"closed_out total over all runs: {int(out['alloc']['closed_out'].sum())}")
+    typer.echo(f"closed_out total over all runs (spy / 6040 counted once): "
+               f"{out['closed_out_total']}")
     by = ", ".join(f"{m} {n}" for m, n in out["fallbacks_by_model"].items())
-    typer.echo(f"fallbacks (stand-in rows): {out['fallbacks']} ({by})")
+    typer.echo(f"fallbacks (stand-in rows; all train-anchor forecast rows incl. out-of-set "
+               f"stocks): {out['fallbacks']} ({by})")
     miss = out["missing_dividends"]
     typer.echo(f"missing dividends ({len(miss)}): {', '.join(miss) or '-'}")
+    typer.echo("regime h is chosen in-sample on the train period (per variant, on that "
+               "variant's rows only):")
     for sid, attrs in out["regime"].items():
         typer.echo(f"{sid}: regime_h {attrs['regime_h']} | regime_twc_rows "
                    f"{attrs['regime_twc_rows']} | regime_twc_rows_by_h "

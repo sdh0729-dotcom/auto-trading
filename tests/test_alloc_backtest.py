@@ -253,6 +253,9 @@ def test_delisted_goes_to_cash():
     assert (res.weights.loc[DAYS[10]:, "X"] == 0.0).all()
     assert res.weights.loc[DAYS[10]:, "BIL"].to_numpy() == pytest.approx(1.0)
     assert res.costs[DAYS[13]] == 0.0          # closing into cash and the skipped re-entry are free
+    assert res.closed_out[DAYS[10]] == 1
+    assert res.closed_out.drop(DAYS[10]).eq(0).all()
+    assert res.closed_out.index.equals(res.equity.index)
 
 
 def test_nan_cash_return_earns_zero():
@@ -344,3 +347,39 @@ def test_6040_and_equal_baselines():
         baseline_weights("nope", anchors, p, CFG)
     res = run_backtest(weq, p, _logret(p.close), COSTLY, idx[0], idx[-1])
     assert not res.equity.isna().any()
+
+
+def test_band_does_not_block_exit_to_zero_target():
+    # reviewer repro: target 0 / absent (NaN) with a drifted weight < band must be sold
+    new = bt._rebalance(np.array([0.0, 0.5, np.nan]), np.array([0.008, 0.5, 0.492]),
+                        np.array([True, True, True]), 0.01, 2)
+    assert new[0] == 0.0
+    assert new[1] == pytest.approx(0.5)
+    assert new[2] == pytest.approx(0.5)
+    # absent from the anchor's weights (NaN after reindex) is also liquidated
+    new2 = bt._rebalance(np.array([np.nan, 0.5, 0.5]), np.array([0.008, 0.5, 0.492]),
+                         np.array([True, True, True]), 0.01, 2)
+    assert new2[0] == 0.0 and new2[2] == pytest.approx(0.5)
+    # an untradable symbol is still kept (no valid open)
+    new3 = bt._rebalance(np.array([0.0, 0.5, 0.5]), np.array([0.008, 0.5, 0.492]),
+                         np.array([False, True, True]), 0.01, 2)
+    assert new3[0] == pytest.approx(0.008)
+
+
+def test_small_holding_leaving_universe_is_sold():
+    # S drifts below the band (0.02 -> ~0.008 after a 60% fall), then leaves the universe
+    s_px = [100.0] * 5 + [40.0] * 25
+    p = _panel({"S": s_px, "A": 100.0, "BIL": 100.0})
+    r = _logret(p.close)
+    wb = {DAYS[1]: pd.Series({"S": 0.02, "A": 0.5, "BIL": 0.48}),
+          DAYS[7]: pd.Series({"A": 0.5, "BIL": 0.5})}                 # S absent
+    res = run_backtest(wb, p, r, COSTLY, DAYS[0], DAYS[-1])
+    held = res.weights.loc[DAYS[7], "S"]
+    assert 0 < held < 0.01
+    assert res.weights.loc[DAYS[8]:, "S"].eq(0.0).all()
+    assert res.weights.loc[DAYS[8], "BIL"] > res.weights.loc[DAYS[7], "BIL"]
+    a_w = res.weights.loc[DAYS[7], "A"]
+    sell = one_way_rate(COSTLY, "S", 40.0, "sell")
+    buy = one_way_rate(COSTLY, "BIL", 100.0, "buy")
+    assert abs(a_w - 0.5) < 0.01                                      # A banded: kept
+    assert res.costs[DAYS[8]] == pytest.approx(held * sell + held * buy)

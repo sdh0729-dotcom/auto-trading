@@ -18,7 +18,10 @@ Rebalance at the open of d, per risky symbol i, against the drifted weight wᵢ:
 - tradable i: open_d, close_d and R_d finite and the prices > 0. A non-tradable symbol keeps
   its drifted weight (0 if it was closed out), so a symbol is never (re-)entered without a
   valid open.
-- no-trade band: if |targetᵢ − wᵢ| < band, keep wᵢ; else move to targetᵢ.
+- no-trade band: if |targetᵢ − wᵢ| < band, keep wᵢ; else move to targetᵢ. Exception: a
+  symbol whose target is 0, or that is absent from that anchor's weights (left the universe,
+  unusable upper), bypasses the band and is fully sold - otherwise sub-band residuals would
+  never be sold, keep earning returns outside σ̂_p and push realized vol over target.
 - cash (the `cash` symbol) is the residual 1 − Σ risky; its target in the input is ignored.
   If the band leaves the residual negative, the band is dropped for that rebalance; if it is
   still negative (non-tradable holdings), the tradable risky weights are scaled down so cash
@@ -31,7 +34,11 @@ Rebalance at the open of d, per risky symbol i, against the drifted weight wᵢ:
 Missing data. A held risky symbol with NaN return on day t (halt, delisting) is closed at its
 last close (previous close) at the start of t: its weight moves to cash with no cost charged
 (conservative: neither the missing return nor a sell cost is modelled). Cash with NaN return
-earns 0 that day. Equity never carries NaN.
+earns 0 that day. Equity never carries NaN. `BacktestResult.closed_out` counts these
+close-outs per day.
+
+Consumers (metrics) must use `BacktestResult.returns`, not `equity.pct_change()`: the latter
+drops the first day, which carries the entry cost.
 """
 from __future__ import annotations
 
@@ -52,10 +59,12 @@ class BacktestResult:
     weights: pd.DataFrame    # daily post-close (drifted) held weights, risky symbols + cash
     turnover: pd.Series      # per fill day, one-way
     costs: pd.Series         # per fill day, fraction of equity
+    closed_out: pd.Series    # per day, number of held symbols closed into cash (NaN return)
 
     @property
     def returns(self) -> pd.Series:
-        """Daily simple returns of `equity`; the first is equity[0] − 1."""
+        """Daily simple returns of `equity`; the first is equity[0] − 1 (entry cost
+        included). Use this, not equity.pct_change()."""
         if self.equity.empty:
             return self.equity.copy()
         prev = self.equity.shift(1)
@@ -91,7 +100,8 @@ def _rebalance(target: np.ndarray, drifted: np.ndarray, tradable: np.ndarray, ba
         return new
 
     new = drifted.copy()
-    move = can & (np.abs(tgt - drifted) >= band)
+    exit_ = can & (tgt <= 0) & (drifted != 0)       # target 0 / absent: sell fully, no band
+    move = can & ((np.abs(tgt - drifted) >= band) | exit_)
     new[move] = tgt[move]
     new = residual(new)
     if new[cash_i] < -1e-12:                       # band would leverage: drop it
@@ -134,7 +144,8 @@ def run_backtest(weights_by_anchor: dict[pd.Timestamp, pd.Series], panel: Panel,
     if not fills:
         e = pd.Series(dtype=float, name="equity")
         return BacktestResult(e, empty_w, pd.Series(dtype=float, name="turnover"),
-                              pd.Series(dtype=float, name="costs"))
+                              pd.Series(dtype=float, name="costs"),
+                              pd.Series(dtype=int, name="closed_out"))
 
     rr = r_total.reindex(columns=cols).to_numpy(dtype=float)
     with np.errstate(invalid="ignore", over="ignore"):
@@ -146,7 +157,7 @@ def run_backtest(weights_by_anchor: dict[pd.Timestamp, pd.Series], panel: Panel,
     p_end = int(idx.searchsorted(end, side="right")) - 1
     w = np.zeros(n)
     unalloc, eq = 1.0, 1.0
-    eq_out, w_out, days = [], [], []
+    eq_out, w_out, days, closed = [], [], [], []
     t_out, c_out, f_days = [], [], []
 
     def grow(w, unalloc, eq, ret):
@@ -161,6 +172,7 @@ def run_backtest(weights_by_anchor: dict[pd.Timestamp, pd.Series], panel: Panel,
         if not np.isfinite(Rt[ci]):
             Rt[ci] = 0.0
         dead = ~np.isfinite(Rt) & (w != 0)
+        closed.append(int(dead.sum()))
         if dead.any():                               # closed at last close into cash, no cost
             w[ci] += float(w[dead].sum())
             w[dead] = 0.0
@@ -197,7 +209,8 @@ def run_backtest(weights_by_anchor: dict[pd.Timestamp, pd.Series], panel: Panel,
         equity=pd.Series(eq_out, index=di, name="equity", dtype=float),
         weights=pd.DataFrame(np.array(w_out).reshape(len(days), n), index=di, columns=cols),
         turnover=pd.Series(t_out, index=fi, name="turnover", dtype=float),
-        costs=pd.Series(c_out, index=fi, name="costs", dtype=float))
+        costs=pd.Series(c_out, index=fi, name="costs", dtype=float),
+        closed_out=pd.Series(closed, index=di, name="closed_out", dtype=int))
 
 
 def baseline_weights(kind: str, anchors, panel: Panel, cfg: AllocConfig,

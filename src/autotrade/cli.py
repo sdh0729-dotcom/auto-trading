@@ -301,3 +301,52 @@ def forward(pocket: str = typer.Option("swing"), market: str = typer.Option(...,
 def journal(memo: str = typer.Argument(..., help="note to append")):
     """Append a timestamped note to research/journal/YYYY-MM-DD.md."""
     typer.echo(f"journal: {pipeline.journal(memo, datetime.now())}")
+
+
+# ---------------------------------------------------------------- alloc pocket
+alloc_app = typer.Typer(no_args_is_help=True,
+                        help="Volatility-target asset allocation (train period only).")
+app.add_typer(alloc_app, name="alloc")
+
+
+def _pass_text(v) -> str:
+    """A pass criterion: None is unknown, never a pass."""
+    if v is None or (isinstance(v, float) and v != v):
+        return "unknown"
+    return "yes" if bool(v) else "no"
+
+
+def _show3(df: pd.DataFrame) -> None:
+    with pd.option_context("display.max_rows", None, "display.max_columns", None,
+                           "display.width", 400):
+        typer.echo(df.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
+
+
+@alloc_app.command("forecast")
+@_expected_errors
+def alloc_forecast(market: str = typer.Option(..., help="us")):
+    """Forecast, calibrate and backtest every setting on the swing train period (nothing is
+    written to research/)."""
+    from autotrade.alloc.run import train_run
+    out = train_run(market, progress=lambda m: typer.echo(m, err=True))
+    t0, t1 = out["train"]
+    typer.echo(f"alloc {market}: train {t0} ~ {t1} | {out['n_anchors']} anchors | "
+               f"{out['n_symbols']} symbols")
+    typer.echo("forecast (unprefixed = with_stocks pool, etf_ = ETFs only):")
+    _show3(out["forecast"])
+    alloc = out["alloc"].copy()
+    alloc[["model", "method"]] = alloc[["model", "method"]].fillna("-")
+    for c in [c for c in alloc.columns if c.startswith("pass_")]:
+        alloc[c] = alloc[c].map(_pass_text)
+    typer.echo("alloc (pass_* against SPY and the same model's raw `none`; "
+               "unknown = not decidable, not a pass):")
+    _show3(alloc)
+    typer.echo(f"closed_out total over all runs: {int(out['alloc']['closed_out'].sum())}")
+    by = ", ".join(f"{m} {n}" for m, n in out["fallbacks_by_model"].items())
+    typer.echo(f"fallbacks (stand-in rows): {out['fallbacks']} ({by})")
+    miss = out["missing_dividends"]
+    typer.echo(f"missing dividends ({len(miss)}): {', '.join(miss) or '-'}")
+    for sid, attrs in out["regime"].items():
+        typer.echo(f"{sid}: regime_h {attrs['regime_h']} | regime_twc_rows "
+                   f"{attrs['regime_twc_rows']} | regime_twc_rows_by_h "
+                   f"{attrs['regime_twc_rows_by_h']}")

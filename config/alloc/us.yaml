@@ -1,0 +1,13 @@
+market: us
+etfs: [SPY, QQQ, EFA, EEM, TLT, IEF, LQD, GLD, DBC, VNQ]
+cash: BIL
+n_stocks: 30
+adv_days: 60
+target_vol: 0.10
+asset_cap: 0.20
+corr_span: 126
+no_trade_band: 0.01
+alphas: [0.90, 0.95]
+rolling_w: 250
+halflife: 60
+horizon: 5

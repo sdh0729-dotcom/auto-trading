@@ -14,12 +14,14 @@ dependencies = [
     "nautilus_trader==1.231.*",
     "pykrx",
     "python-dotenv",
+    "arch",
     "setuptools<81",  # pykrx imports pkg_resources
     "exchange-calendars>=4.13.3",
 ]
 
 [project.optional-dependencies]
 kronos = ["torch", "huggingface_hub", "einops", "safetensors", "tqdm"]
+alloc = ["yfinance"]
 
 [dependency-groups]
 dev = ["pytest", "respx"]

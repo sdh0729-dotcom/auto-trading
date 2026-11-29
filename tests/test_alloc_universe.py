@@ -1,0 +1,54 @@
+import pandas as pd
+
+from autotrade.alloc.config import load_alloc_config
+from autotrade.alloc.universe import assets_on, stock_universe
+from tests.fixtures import make_panel
+
+ETFS = ["SPY", "QQQ", "EFA", "EEM", "TLT", "IEF", "LQD", "GLD", "DBC", "VNQ"]
+
+
+def test_load_alloc_config_us():
+    c = load_alloc_config("us")
+    assert c.etfs == ETFS and c.cash == "BIL"
+    assert c.n_stocks == 30 and c.adv_days == 60
+    assert c.target_vol == 0.10 and c.asset_cap == 0.20 and c.corr_span == 126
+    assert c.no_trade_band == 0.01 and c.alphas == (0.90, 0.95)
+    assert c.rolling_w == 250 and c.halflife == 60 and c.horizon == 5
+
+
+def _panel(extra=(), **over):
+    syms = [f"S{i}" for i in range(40)] + ["Z"] + list(extra)
+    return make_panel(200, syms, seed=1, **over)
+
+
+def test_stock_universe_point_in_time():
+    p = _panel()
+    q2 = pd.Timestamp("2016-04-01")
+    assert q2 in p.close.index
+    p.volume["Z"] = 1.0
+    p.volume.loc[p.volume.index >= q2, "Z"] = 1e12
+    u = stock_universe(p, p.meta, load_alloc_config("us"))
+    assert q2 in u.index
+    assert "Z" not in u.loc[q2, "symbols"]
+    q3 = pd.Timestamp("2016-07-01")
+    assert "Z" in u.loc[q3, "symbols"]
+    assert all(len(s) <= 30 for s in u["symbols"])
+
+
+def test_stock_universe_excludes_etf_and_non_common():
+    p = _panel(extra=["ETFX", "PREF"], products={"ETFX": "etf"},
+               is_common_share={"PREF": False})
+    p.volume[["ETFX", "PREF"]] = 1e12
+    u = stock_universe(p, p.meta, load_alloc_config("us"))
+    for s in u["symbols"]:
+        assert "ETFX" not in s and "PREF" not in s
+
+
+def test_assets_on_etf_only():
+    p = _panel()
+    cfg = load_alloc_config("us")
+    u = stock_universe(p, p.meta, cfg)
+    a = assets_on(pd.Timestamp("2016-08-01"), u, cfg, with_stocks=False)
+    assert a == ETFS and "BIL" not in a
+    b = assets_on(pd.Timestamp("2016-08-01"), u, cfg, with_stocks=True)
+    assert b[:10] == ETFS and len(b) == 40 and "BIL" not in b

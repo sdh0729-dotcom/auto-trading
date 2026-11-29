@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,10 @@ from autotrade.data.store import write_parquet_atomic
 # Symbols whose fetch failed in this process. Module-level; call reset_missing() to clear
 # (tests do this). Fetch failures are not cached, so a later call retries them.
 _MISSING: set[str] = set()
+# Symbols whose fetch succeeded but returned nothing (never paid, or yfinance gave an empty
+# Series on a bad / delisted ticker or a network error). Not cached, so every run retries.
+_NO_HISTORY: set[str] = set()
+log = logging.getLogger(__name__)
 
 
 def cache_dir() -> Path:
@@ -21,6 +26,7 @@ def cache_dir() -> Path:
 
 def reset_missing() -> None:
     _MISSING.clear()
+    _NO_HISTORY.clear()
 
 
 def missing_dividends() -> list[str]:
@@ -28,10 +34,24 @@ def missing_dividends() -> list[str]:
     return sorted(_MISSING)
 
 
-def _fetch_dividends(sym: str) -> pd.Series:
-    import yfinance  # lazy: optional `alloc` extra
+def no_dividend_history() -> list[str]:
+    """Symbols whose fetch returned an empty Series in this process (sorted): either they
+    never paid or yfinance failed silently. Not cached."""
+    return sorted(_NO_HISTORY)
 
-    return yfinance.Ticker(sym).dividends
+
+def yf_symbol(sym: str) -> str:
+    """Class-share notation: yfinance spells BRK.B as BRK-B."""
+    return sym.replace(".", "-")
+
+
+def _fetch_dividends(sym: str) -> pd.Series:
+    try:
+        import yfinance  # lazy: optional `alloc` extra
+    except ImportError as e:
+        raise ImportError("yfinance is not installed: install the alloc extra "
+                          "(`uv sync --extra alloc`)") from e
+    return yfinance.Ticker(yf_symbol(sym)).dividends
 
 
 def _normalize(s: pd.Series) -> pd.Series:
@@ -43,8 +63,10 @@ def _normalize(s: pd.Series) -> pd.Series:
 
 
 def load_dividends(symbols: list[str], refresh: bool = False) -> dict[str, pd.Series]:
-    """ex-date -> cash amount per symbol. Cached; failed fetches give an empty Series and are
-    recorded in missing_dividends(). A symbol that never paid (fetch OK, empty) is not missing."""
+    """ex-date -> cash amount per symbol. Non-empty results are cached. A raised fetch gives
+    an empty Series and is recorded in missing_dividends(); an empty-but-successful fetch is
+    NOT cached and is recorded in no_dividend_history() (yfinance returns an empty Series on
+    network errors and bad tickers too). A missing yfinance (ImportError) propagates."""
     out: dict[str, pd.Series] = {}
     for sym in symbols:
         path = cache_dir() / f"{sym}.parquet"
@@ -53,11 +75,20 @@ def load_dividends(symbols: list[str], refresh: bool = False) -> dict[str, pd.Se
             continue
         try:
             s = _normalize(_fetch_dividends(sym))
-        except Exception:
+        except ImportError:
+            raise
+        except Exception as e:
+            log.warning("dividend fetch failed for %s: %r", sym, e)
             _MISSING.add(sym)
+            _NO_HISTORY.discard(sym)
             out[sym] = pd.Series(dtype=float, name="dividend")
             continue
         _MISSING.discard(sym)
+        if s.empty:
+            _NO_HISTORY.add(sym)
+            out[sym] = s
+            continue
+        _NO_HISTORY.discard(sym)
         write_parquet_atomic(s.to_frame("dividend"), path)
         out[sym] = s
     return out

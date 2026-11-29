@@ -1,7 +1,7 @@
 """One train-period run of the alloc pocket: forecasts -> calibration -> allocation backtest.
 
 Data. The train period is read (never written) from research/periods-swing-{market}.json;
-prices of every stored symbol (the stock universe needs them all) are loaded from
+prices of every stored common stock plus the ETFs and cash (the stock universe's candidates) are loaded from
 `lab.history_start` (the swing warm-up, so the 22/63/126-day windows are warm at the train
 start) through the train end only - nothing after the train end is read.
 
@@ -63,7 +63,7 @@ from autotrade.alloc.targets import features, forward_rv, label_end, purge, week
 from autotrade.alloc.universe import assets_on, stock_universe
 from autotrade.alloc.walkforward import walk_forward
 from autotrade.config import load_lab, load_market
-from autotrade.data.store import load_panel
+from autotrade.data.store import load_meta, load_panel, stored_symbols
 from autotrade.validate import periods as period_store
 from autotrade.validate.periods import PeriodError
 
@@ -88,6 +88,18 @@ def _train_period(market: str):
         raise pipeline.LabError(f"{path} is missing: the alloc run takes its train period "
                                 "from the swing split (run `lab screen` first)")
     return rec.periods.train
+
+
+def _panel_symbols(market: str, need: list[str]) -> list[str] | None:
+    """Symbols the run can use: common stocks (the only stock-universe candidates) plus the
+    ETFs and cash. None (load every stored symbol) when there is no meta file."""
+    try:
+        meta = load_meta(market)
+    except FileNotFoundError:
+        return None
+    ok = meta.index[(meta["product"] == "stock") & (meta["is_common_share"].astype(bool))]
+    keep = set(ok) | set(need)
+    return [s for s in stored_symbols(market) if s in keep]
 
 
 def _choose_h(by_h: dict, sel: np.ndarray, alpha: float) -> tuple[float, dict]:
@@ -134,7 +146,7 @@ def calibrate_setting(fm: pd.DataFrame, feats: pd.DataFrame, method: str, alpha:
 
 def train_run(market: str, progress: Callable[[str], None] | None = None) -> dict:
     """See the module docstring. -> {forecast, alloc, fallbacks, fallbacks_by_model,
-    closed_out_total, missing_dividends, regime, weight_symbols, train, n_anchors,
+    closed_out_total, missing_dividends, no_dividend_history, regime, weight_symbols, train, n_anchors,
     n_warmup_anchors, n_symbols, last_anchor_label_end}."""
     say = progress or (lambda msg: None)
     pipeline._check_market(market)
@@ -143,8 +155,8 @@ def train_run(market: str, progress: Callable[[str], None] | None = None) -> dic
     t0, t1 = _train_period(market)
     lab, mc = load_lab(), load_market(market)
 
-    panel = load_panel(market, None, lab.history_start, t1)
     need = cfg.etfs + [cfg.cash]
+    panel = load_panel(market, _panel_symbols(market, need), lab.history_start, t1)
     lacking = [s for s in need
                if s not in panel.close.columns or panel.close[s].notna().sum() == 0]
     if lacking:
@@ -165,6 +177,12 @@ def train_run(market: str, progress: Callable[[str], None] | None = None) -> dic
     dv.reset_missing()
     divs = load_dividends(ever + [cfg.cash])
     missing_divs = dv.missing_dividends()
+    no_history = dv.no_dividend_history()
+    failed = [s for s in need if s in missing_divs and divs[s].empty]
+    if failed:
+        raise pipeline.LabError(
+            f"dividend fetch failed for {', '.join(failed)} and no cache exists: total "
+            "returns would silently exclude distributions; check the network and retry")
     r_all = total_log_returns(panel.close[ever + [cfg.cash]], divs)
     r = r_all[ever]
     feats = features(r, panel, all_anchors, market_symbol=MARKET_SYMBOL)
@@ -255,7 +273,8 @@ def train_run(market: str, progress: Callable[[str], None] | None = None) -> dic
             "fallbacks": int(sum(fallbacks_by_model.values())),
             "fallbacks_by_model": fallbacks_by_model,
             "closed_out_total": int(alloc.loc[~dup, "closed_out"].sum()),
-            "missing_dividends": missing_divs, "regime": regime, "weight_symbols": held,
+            "missing_dividends": missing_divs,
+            "no_dividend_history": no_history, "regime": regime, "weight_symbols": held,
             "train": (t0, t1), "n_anchors": len(anchors), "n_warmup_anchors": len(warmup),
             "n_symbols": len(ever), "last_anchor_label_end": pd.Timestamp(le.max())}
 

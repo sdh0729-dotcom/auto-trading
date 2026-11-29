@@ -350,8 +350,12 @@ def alloc_forecast(market: str = typer.Option(..., help="us")):
                f"stocks): {out['fallbacks']} ({by})")
     miss = out["missing_dividends"]
     typer.echo(f"missing dividends ({len(miss)}): {', '.join(miss) or '-'}")
+    nh = out["no_dividend_history"]
+    typer.echo(f"no dividend history ({len(nh)}; never paid or a silent yfinance failure, "
+               f"not cached): {', '.join(nh) or '-'}")
     typer.echo("regime h is chosen in-sample on the train period (per variant, on that "
-               "variant's rows only):")
+               "variant's rows only); the z standardization statistics are in-sample on the "
+               "train period too:")
     for sid, attrs in out["regime"].items():
         typer.echo(f"{sid}: regime_h {attrs['regime_h']} | regime_twc_rows "
                    f"{attrs['regime_twc_rows']} | regime_twc_rows_by_h "

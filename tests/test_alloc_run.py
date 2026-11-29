@@ -25,10 +25,10 @@ SYMBOLS = CFG.etfs + [CFG.cash] + STOCKS
 TRAIN = (date(2016, 1, 4), date(2016, 12, 30))
 VALID = (date(2017, 1, 2), date(2017, 3, 31))
 SEALED = (date(2017, 4, 3), date(2017, 6, 30))
-NO_DIVS = "DBC"          # its dividend fetch fails -> missing_dividends
+NO_DIVS = "S00"          # a stock whose dividend fetch fails -> missing_dividends
 
 
-def _write_env(root: Path, mp: pytest.MonkeyPatch) -> Path:
+def _write_env(root: Path, mp: pytest.MonkeyPatch, failing: tuple[str, ...] = ()) -> Path:
     """Synthetic US store (10 ETFs + BIL + 35 stocks, 2014-12-01 .. 2017-06-30), synced
     costs, a swing-us period record and a dividend fetch that pays nothing. -> research dir"""
     data, research = root / "data", root / "research"
@@ -55,7 +55,7 @@ def _write_env(root: Path, mp: pytest.MonkeyPatch) -> Path:
     period_store.save_record(pipeline.periods_path("swing", "us"), rec)
 
     def fetch(sym):
-        if sym == NO_DIVS:
+        if sym in (NO_DIVS, *(failing or ())):
             raise RuntimeError("no network in tests")
         return pd.Series(dtype=float)
     mp.setattr(dv, "_fetch_dividends", fetch)
@@ -74,12 +74,13 @@ def train(tmp_path_factory):
     root = tmp_path_factory.mktemp("alloc-run")
     with pytest.MonkeyPatch.context() as mp:
         research = _write_env(root, mp)
-        ends, fm_calls, bt_keys = [], [], []
+        ends, fm_calls, bt_keys, loaded = [], [], [], []
         real, real_fm, real_bt = (alloc_run.load_panel, alloc_run.forecast_metrics,
                                   alloc_run.run_backtest)
 
         def spy(market, symbols, start, end):
             ends.append(pd.Timestamp(end))
+            loaded.append(symbols)
             return real(market, symbols, start, end)
 
         def spy_fm(cal, alpha, hv):
@@ -96,7 +97,7 @@ def train(tmp_path_factory):
         out = alloc_run.train_run("us")
         after = _listing(research)
     return {"out": out, "ends": ends, "before": before, "after": after,
-            "fm_calls": fm_calls, "bt_keys": bt_keys}
+            "fm_calls": fm_calls, "bt_keys": bt_keys, "loaded": loaded}
 
 
 def test_train_run_shapes(train):
@@ -137,6 +138,7 @@ def test_train_run_shapes(train):
         assert rows.iloc[0].equals(rows.iloc[1])
     assert isinstance(out["fallbacks"], int) and out["fallbacks"] > 0   # HAR: < 52 samples
     assert out["missing_dividends"] == [NO_DIVS]
+    assert NO_DIVS not in out["no_dividend_history"] and "SPY" in out["no_dividend_history"]
     dup = base[base["setting"].isin(["spy", "6040"]) & (base["variant"] == "etf_only")]
     assert out["closed_out_total"] == int(al["closed_out"].sum() - dup["closed_out"].sum())
     assert set(out["regime"]) == set(reg["setting"])
@@ -171,6 +173,7 @@ def test_cli_alloc_forecast(tmp_path, monkeypatch):
     assert r.exit_code == 0, (r.output, r.exception)
     assert "exceed_rate" in r.output and "coverage" in r.output
     assert "fallbacks" in r.output and "missing dividends" in r.output
+    assert "no dividend history" in r.output and "in-sample" in r.output
     assert "closed_out" in r.output and "regime_h" in r.output
     assert _listing(research) == before
 
@@ -271,3 +274,31 @@ def test_etf_only_regime_h_ignores_stock_rows():
     # non-regime methods: one calibration serves both variants
     c3, i3 = alloc_run.calibrate_setting(fm, feats, "time", 0.90, CFG, days, fit_end, sel)
     assert i3 == {} and c3["etf_only"] is c3["with_stocks"]
+
+
+def test_loads_only_common_stocks_etfs_and_cash(train):
+    syms = train["loaded"][0]
+    assert syms is not None and set(syms) == set(SYMBOLS)    # every synthetic stock is common
+    assert CFG.cash in syms and set(CFG.etfs) <= set(syms)
+
+
+def test_loaded_symbols_exclude_non_common_stocks(tmp_path, monkeypatch):
+    _write_env(tmp_path, monkeypatch)
+    meta = store.load_meta("us")
+    meta.loc["S01", "is_common_share"] = False
+    meta.loc["S02", "product"] = "etf"
+    store.save_meta("us", meta)
+    got = alloc_run._panel_symbols("us", CFG.etfs + [CFG.cash])
+    assert "S01" not in got and "S02" not in got and "S03" in got and "SPY" in got
+
+
+def test_etf_dividend_fetch_failure_is_fatal(tmp_path, monkeypatch):
+    _write_env(tmp_path, monkeypatch, failing=("SPY",))
+    with pytest.raises(pipeline.LabError, match="SPY"):
+        alloc_run.train_run("us")
+
+
+def test_cash_dividend_fetch_failure_is_fatal(tmp_path, monkeypatch):
+    _write_env(tmp_path, monkeypatch, failing=(CFG.cash,))
+    with pytest.raises(pipeline.LabError, match=CFG.cash):
+        alloc_run.train_run("us")

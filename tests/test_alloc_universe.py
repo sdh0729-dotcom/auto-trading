@@ -1,6 +1,9 @@
 import pandas as pd
+import pytest
+import yaml
 
 from autotrade.alloc.config import load_alloc_config
+from autotrade.config import ConfigError, _config_root
 from autotrade.alloc.universe import assets_on, stock_universe
 from tests.fixtures import make_panel
 
@@ -52,3 +55,21 @@ def test_assets_on_etf_only():
     assert a == ETFS and "BIL" not in a
     b = assets_on(pd.Timestamp("2016-08-01"), u, cfg, with_stocks=True)
     assert b[:10] == ETFS and len(b) == 40 and "BIL" not in b
+
+
+def _bad_config(tmp_path, monkeypatch, **over):
+    d = yaml.safe_load((_config_root() / "alloc" / "us.yaml").read_text())
+    d.update(over)
+    root = tmp_path / "cfg"
+    (root / "alloc").mkdir(parents=True)
+    (root / "alloc" / "us.yaml").write_text(yaml.safe_dump(d))
+    monkeypatch.setattr("autotrade.alloc.config._config_root", lambda: root)
+
+
+@pytest.mark.parametrize("over", [{"n_stocks": "thirty"}, {"target_vol": "x"},
+                                  {"alphas": [0.9, 0.95, 0.99]}, {"alphas": [0.9]},
+                                  {"alphas": 0.9}])
+def test_bad_alloc_config_is_config_error(tmp_path, monkeypatch, over):
+    _bad_config(tmp_path, monkeypatch, **over)
+    with pytest.raises(ConfigError, match="invalid alloc config"):
+        load_alloc_config("us")

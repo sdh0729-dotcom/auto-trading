@@ -322,17 +322,43 @@ def _show3(df: pd.DataFrame) -> None:
         typer.echo(df.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
 
 
+def _upper_tol_option(v: str | None) -> float | None:
+    """--upper-tol: a number > 1 or "inf" (no check)."""
+    if v is None:
+        return None
+    try:
+        u = float(v)
+    except ValueError:
+        raise typer.BadParameter(f"expected a number > 1 or inf, got {v!r}") from None
+    if not u > 1:
+        raise typer.BadParameter(f"must be > 1 (or inf), got {v!r}")
+    return u
+
+
+def _upper_tol_text(u: float, source: str, market: str) -> str:
+    where = {"arg": "--upper-tol", "config": f"config/alloc/{market}.yaml",
+             "unset": "not chosen yet"}[source]
+    return f"upper_tol: {u:g} ({where})"
+
+
 @alloc_app.command("forecast")
 @_expected_errors
-def alloc_forecast(market: str = typer.Option(..., help="us")):
+def alloc_forecast(market: str = typer.Option(..., help="us"),
+                   upper_tol: str | None = typer.Option(
+                       None, "--upper-tol", callback=_upper_tol_option,
+                       help="rule A upper tolerance U to explore on train (> 1 or inf; "
+                            "default: config upper_tol, else inf = no check)")):
     """Forecast, calibrate and backtest every setting on the swing train period (nothing is
     written to research/)."""
     from autotrade.alloc.run import train_run
-    out = train_run(market, progress=lambda m: typer.echo(m, err=True))
+    out = train_run(market, progress=lambda m: typer.echo(m, err=True), upper_tol=upper_tol)
     t0, t1 = out["train"]
     typer.echo(f"alloc {market}: train {t0} ~ {t1} | {out['n_anchors']} anchors "
                f"(+{out['n_warmup_anchors']} warm-up anchors: fit / score history only) | "
                f"{out['n_symbols']} symbols")
+    typer.echo(_upper_tol_text(out["upper_tol"], out["upper_tol_source"], market)
+               + " | rule A: weights from the point forecast, calibrated upper as the check; "
+                 "check_bind_share = share of train anchors where the check cut the scale")
     typer.echo("forecast (unprefixed = with_stocks pool, etf_ = ETFs only; train anchors):")
     _show3(out["forecast"])
     alloc = out["alloc"].copy()

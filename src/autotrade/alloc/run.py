@@ -33,8 +33,12 @@ Settings. id = f"{model}|{method}|{alpha:.2f}", 4 models × 4 methods × 2 α = 
 - alloc table: one row per setting × variant (with_stocks, etf_only) plus the baselines
   spy / 6040 / equal × variant (spy and 6040 do not depend on the variant and are listed for
   both). At each train anchor the asset set is assets_on(anchor, ...) (etf_only: ETFs only);
-  weights use that setting's calibrated `upper` of the variant for those symbols (none
-  issued -> weight 0 / cash) and ewm_corr on returns <= the anchor.
+  weights are rule A (allocate.target_weights, spec 6.5a): the model's `point` sets the
+  weights and the setting's calibrated `upper` of the variant is the check, for those symbols
+  (point or upper not issued / unusable -> weight 0 / cash), with ewm_corr on returns <= the
+  anchor and the upper tolerance U (resolve_upper_tol: the argument, else the config's
+  upper_tol, else ∞ = no check). check_bind_share = share of train anchors at which the
+  check reduced the scale (NaN for baselines).
   pass_* = metrics.passes against the SPY baseline of the same variant and raw = the same
   model's `none` row of the same α and variant. `candidate` is True only for calibrated
   settings (rolling / time / regime): the `none` rows (uncalibrated, spec §6.11) and the
@@ -45,6 +49,7 @@ Nothing is written anywhere (no research/ file, no experiment log).
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 
 import numpy as np
@@ -76,6 +81,20 @@ MARKET_SYMBOL = "SPY"
 
 def setting_id(model: str, method: str, alpha: float) -> str:
     return f"{model}|{method}|{alpha:.2f}"
+
+
+def resolve_upper_tol(arg: float | None, configured: float | None) -> tuple[float, str]:
+    """U for rule A: `arg` if given ("arg"), else the config's upper_tol ("config"), else
+    math.inf ("unset": not chosen yet, no check). U must be > 1 (inf allowed)."""
+    if arg is not None:
+        u, src = float(arg), "arg"
+    elif configured is not None:
+        u, src = float(configured), "config"
+    else:
+        return math.inf, "unset"
+    if not u > 1:
+        raise pipeline.LabError(f"upper_tol must be > 1 (or inf), got {u!r}")
+    return u, src
 
 
 def _train_period(market: str):
@@ -144,14 +163,16 @@ def calibrate_setting(fm: pd.DataFrame, feats: pd.DataFrame, method: str, alpha:
     return out, info
 
 
-def train_run(market: str, progress: Callable[[str], None] | None = None) -> dict:
+def train_run(market: str, progress: Callable[[str], None] | None = None,
+              upper_tol: float | None = None) -> dict:
     """See the module docstring. -> {forecast, alloc, fallbacks, fallbacks_by_model,
     closed_out_total, missing_dividends, no_dividend_history, regime, weight_symbols, train, n_anchors,
-    n_warmup_anchors, n_symbols, last_anchor_label_end}."""
+    n_warmup_anchors, n_symbols, last_anchor_label_end, upper_tol, upper_tol_source}."""
     say = progress or (lambda msg: None)
     pipeline._check_market(market)
     pipeline._refuse_limited(market)
     cfg = load_alloc_config(market)
+    u_tol, u_src = resolve_upper_tol(upper_tol, cfg.upper_tol)
     t0, t1 = _train_period(market)
     lab, mc = load_lab(), load_market(market)
 
@@ -238,20 +259,23 @@ def train_run(market: str, progress: Callable[[str], None] | None = None) -> dic
                 f_rows.append(row)
 
                 for variant, ws in VARIANTS:
-                    c = cals[variant]
-                    upper = c[sel[variant]].pivot(index="anchor", columns="symbol",
-                                                  values="upper")
-                    weights = {}
+                    c = cals[variant][sel[variant]]
+                    point = c.pivot(index="anchor", columns="symbol", values="point")
+                    upper = c.pivot(index="anchor", columns="symbol", values="upper")
+                    weights, binds = {}, []
                     for a in anchors:
                         names = members[a][ws]
-                        up = (upper.loc[a].reindex(names) if a in upper.index
-                              else pd.Series(np.nan, index=names))
-                        weights[a] = target_weights(up, corr[(a, ws)], cfg)
+                        pt, up = (frame.loc[a].reindex(names) if a in frame.index
+                                  else pd.Series(np.nan, index=names)
+                                  for frame in (point, upper))
+                        weights[a], bound = target_weights(pt, up, corr[(a, ws)], cfg, u_tol)
+                        binds.append(bound)
                     held[(sid, variant)] = sorted({s for w in weights.values()
                                                    for s, x in w.items() if x > 0})
                     a_rows.append({"setting": sid, "kind": "forecast", "model": model,
                                    "method": method, "alpha": alpha, "variant": variant,
-                                   **backtest(weights)})
+                                   **backtest(weights),
+                                   "check_bind_share": float(np.mean(binds))})
 
     say("baselines ...")
     fixed = {k: backtest(baseline_weights(k, anchors, panel, cfg)) for k in VARIANT_FREE}
@@ -264,7 +288,8 @@ def train_run(market: str, progress: Callable[[str], None] | None = None) -> dic
                     "equal", anchors, panel, cfg,
                     assets=lambda a, ws=ws: members[pd.Timestamp(a)][ws]))
             a_rows.append({"setting": kind, "kind": "baseline", "model": None,
-                           "method": None, "alpha": np.nan, "variant": variant, **m})
+                           "method": None, "alpha": np.nan, "variant": variant, **m,
+                           "check_bind_share": np.nan})
 
     alloc = pd.DataFrame(a_rows)
     _add_passes(alloc, cfg.alphas[0])
@@ -276,7 +301,8 @@ def train_run(market: str, progress: Callable[[str], None] | None = None) -> dic
             "missing_dividends": missing_divs,
             "no_dividend_history": no_history, "regime": regime, "weight_symbols": held,
             "train": (t0, t1), "n_anchors": len(anchors), "n_warmup_anchors": len(warmup),
-            "n_symbols": len(ever), "last_anchor_label_end": pd.Timestamp(le.max())}
+            "n_symbols": len(ever), "last_anchor_label_end": pd.Timestamp(le.max()),
+            "upper_tol": u_tol, "upper_tol_source": u_src}
 
 
 def _metric_dict(row: pd.Series) -> dict:

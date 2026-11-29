@@ -1,4 +1,5 @@
 """Train-period run (alloc.run.train_run) and `lab alloc forecast` on a synthetic store."""
+import math
 from datetime import date
 from pathlib import Path
 
@@ -74,9 +75,13 @@ def train(tmp_path_factory):
     root = tmp_path_factory.mktemp("alloc-run")
     with pytest.MonkeyPatch.context() as mp:
         research = _write_env(root, mp)
-        ends, fm_calls, bt_keys, loaded = [], [], [], []
-        real, real_fm, real_bt = (alloc_run.load_panel, alloc_run.forecast_metrics,
-                                  alloc_run.run_backtest)
+        ends, fm_calls, bt_keys, loaded, tw_calls = [], [], [], [], []
+        real, real_fm, real_bt, real_tw = (alloc_run.load_panel, alloc_run.forecast_metrics,
+                                           alloc_run.run_backtest, alloc_run.target_weights)
+
+        def spy_tw(point, upper, corr, cfg, upper_tol):
+            tw_calls.append((point, upper, upper_tol))
+            return real_tw(point, upper, corr, cfg, upper_tol)
 
         def spy(market, symbols, start, end):
             ends.append(pd.Timestamp(end))
@@ -93,11 +98,13 @@ def train(tmp_path_factory):
         mp.setattr(alloc_run, "load_panel", spy)
         mp.setattr(alloc_run, "forecast_metrics", spy_fm)
         mp.setattr(alloc_run, "run_backtest", spy_bt)
+        mp.setattr(alloc_run, "target_weights", spy_tw)
         before = _listing(research)
         out = alloc_run.train_run("us")
         after = _listing(research)
     return {"out": out, "ends": ends, "before": before, "after": after,
-            "fm_calls": fm_calls, "bt_keys": bt_keys, "loaded": loaded}
+            "fm_calls": fm_calls, "bt_keys": bt_keys, "loaded": loaded,
+            "tw_calls": tw_calls}
 
 
 def test_train_run_shapes(train):
@@ -169,8 +176,20 @@ def test_train_run_without_period_record_fails(tmp_path, monkeypatch):
 def test_cli_alloc_forecast(tmp_path, monkeypatch):
     research = _write_env(tmp_path, monkeypatch)
     before = _listing(research)
-    r = CliRunner().invoke(app, ["alloc", "forecast", "--market", "us"])
+    got = []
+    real = alloc_run.train_run
+
+    def keep(*a, **k):
+        got.append(real(*a, **k))
+        return got[-1]
+    monkeypatch.setattr(alloc_run, "train_run", keep)
+    r = CliRunner().invoke(app, ["alloc", "forecast", "--market", "us", "--upper-tol", "1.01"])
     assert r.exit_code == 0, (r.output, r.exception)
+    assert "upper_tol: 1.01 (--upper-tol)" in r.output and "check_bind_share" in r.output
+    out = got[0]
+    assert out["upper_tol"] == 1.01 and out["upper_tol_source"] == "arg"
+    fc = out["alloc"][out["alloc"]["kind"] == "forecast"]["check_bind_share"]
+    assert fc.between(0, 1).all() and (fc > 0).any()      # U = 1.01 binds on some anchors
     assert "exceed_rate" in r.output and "coverage" in r.output
     assert "fallbacks" in r.output and "missing dividends" in r.output
     assert "no dividend history" in r.output and "in-sample" in r.output
@@ -302,3 +321,71 @@ def test_cash_dividend_fetch_failure_is_fatal(tmp_path, monkeypatch):
     _write_env(tmp_path, monkeypatch, failing=(CFG.cash,))
     with pytest.raises(pipeline.LabError, match=CFG.cash):
         alloc_run.train_run("us")
+
+
+def test_train_run_upper_tol_column(train):
+    """Rule A: no upper_tol argument and `upper_tol: null` in the config -> U = ∞, so the
+    check never binds; target_weights gets the model point and the calibrated upper."""
+    out, al = train["out"], train["out"]["alloc"]
+    assert out["upper_tol"] == math.inf and out["upper_tol_source"] == "unset"
+    assert "check_bind_share" in al.columns
+    fc = al[al["kind"] == "forecast"]
+    assert fc["check_bind_share"].eq(0.0).all()
+    assert al.loc[al["kind"] == "baseline", "check_bind_share"].isna().all()
+    calls = train["tw_calls"]
+    n_settings = len(MODELS) * len(CALIBRATIONS) * len(CFG.alphas)
+    assert len(calls) == n_settings * 2 * out["n_anchors"]
+    assert {u for _, _, u in calls} == {math.inf}
+    assert all(list(p.index) == list(u.index) for p, u, _ in calls)
+    assert any(((u - p).abs() > 1e-12).any() for p, u, _ in calls)   # point != upper
+
+
+def test_resolve_upper_tol():
+    assert alloc_run.resolve_upper_tol(None, None) == (math.inf, "unset")
+    assert alloc_run.resolve_upper_tol(None, 1.5) == (1.5, "config")
+    assert alloc_run.resolve_upper_tol(2.0, 1.5) == (2.0, "arg")
+    assert alloc_run.resolve_upper_tol(math.inf, 1.5) == (math.inf, "arg")
+    for bad in (1.0, 0.5, float("nan")):
+        with pytest.raises(pipeline.LabError, match="upper_tol"):
+            alloc_run.resolve_upper_tol(bad, None)
+
+
+def _stub_cli(train, monkeypatch, source):
+    seen = []
+
+    def stub(market, progress=None, upper_tol=None):
+        seen.append(upper_tol)
+        u, _ = alloc_run.resolve_upper_tol(upper_tol, 1.5 if source == "config" else None)
+        return {**train["out"], "upper_tol": u,
+                "upper_tol_source": "arg" if upper_tol is not None else source}
+    monkeypatch.setattr(alloc_run, "train_run", stub)
+    return seen
+
+
+@pytest.mark.parametrize("arg, want, header", [
+    (None, None, "upper_tol: inf (not chosen yet)"),
+    ("inf", math.inf, "upper_tol: inf (--upper-tol)"),
+    ("1.25", 1.25, "upper_tol: 1.25 (--upper-tol)"),
+    ("2", 2.0, "upper_tol: 2 (--upper-tol)")])
+def test_cli_alloc_forecast_upper_tol_option(train, monkeypatch, arg, want, header):
+    seen = _stub_cli(train, monkeypatch, "unset")
+    extra = [] if arg is None else ["--upper-tol", arg]
+    r = CliRunner().invoke(app, ["alloc", "forecast", "--market", "us", *extra])
+    assert r.exit_code == 0, (r.output, r.exception)
+    assert seen == [want]
+    assert header in r.output
+
+
+def test_cli_alloc_forecast_upper_tol_from_config(train, monkeypatch):
+    _stub_cli(train, monkeypatch, "config")
+    r = CliRunner().invoke(app, ["alloc", "forecast", "--market", "us"])
+    assert r.exit_code == 0, (r.output, r.exception)
+    assert "upper_tol: 1.5 (config/alloc/us.yaml)" in r.output
+
+
+@pytest.mark.parametrize("bad", ["1", "0.9", "abc", "nan", "-inf"])
+def test_cli_alloc_forecast_bad_upper_tol(train, monkeypatch, bad):
+    seen = _stub_cli(train, monkeypatch, "unset")
+    r = CliRunner().invoke(app, ["alloc", "forecast", "--market", "us", "--upper-tol", bad])
+    assert r.exit_code != 0
+    assert seen == []

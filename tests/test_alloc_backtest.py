@@ -1,3 +1,4 @@
+import math
 from dataclasses import replace
 
 import numpy as np
@@ -47,11 +48,19 @@ def _port_vol(w: pd.Series, upper: pd.Series, corr: pd.DataFrame) -> float:
     return float(np.sqrt(v @ (s[:, None] * c * s[None, :]) @ v))
 
 
+def _tw(up: pd.Series, corr: pd.DataFrame, cfg) -> pd.Series:
+    """Rule A with point == upper and no check (U = ∞): capped inverse-vol weights scaled
+    to the target on that one vol vector."""
+    w, bound = target_weights(up, up, corr, cfg, math.inf)
+    assert bound is False
+    return w
+
+
 # --- allocator ---------------------------------------------------------------------------
 
 def test_weights_sum_to_one_and_cap():
     up = pd.Series({"A": 0.01, "B": 0.012, "C": 0.009})
-    w = target_weights(up, pd.DataFrame(np.eye(3), index=up.index, columns=up.index), CFG)
+    w = _tw(up, pd.DataFrame(np.eye(3), index=up.index, columns=up.index), CFG)
     assert list(w.index) == ["A", "B", "C", "BIL"]
     assert w.sum() == pytest.approx(1.0, abs=1e-12)
     assert (w[["A", "B", "C"]] <= CFG.asset_cap + 1e-12).all()
@@ -63,7 +72,7 @@ def test_cap_redistributes_to_uncapped():
     # inverse vol 1/0.01 dominates: A capped at 0.2, the excess goes to the others by 1/σ̂
     up = pd.Series({"A": 0.001, "B": 0.01, "C": 0.01, "D": 0.01, "E": 0.01, "F": 0.02})
     eye = pd.DataFrame(np.eye(6), index=up.index, columns=up.index)
-    w = target_weights(up, eye, CFG)
+    w = _tw(up, eye, CFG)
     risky = w.drop("BIL")
     assert (risky <= 0.2 + 1e-12).all()
     assert risky.sum() == pytest.approx(1.0)        # tiny vol -> c = 1, fully invested
@@ -75,7 +84,7 @@ def test_scale_to_target():
     cfg = replace(CFG, asset_cap=1.0)
     up = pd.Series({"A": 0.20, "B": 0.20})
     corr = pd.DataFrame(np.eye(2), index=up.index, columns=up.index)
-    w = target_weights(up, corr, cfg)
+    w = _tw(up, corr, cfg)
     risky = w.drop("BIL")
     assert _port_vol(risky, up, corr) == pytest.approx(0.10, abs=1e-9)
     assert risky.to_numpy() == pytest.approx([0.5 / np.sqrt(2)] * 2, abs=1e-12)
@@ -87,7 +96,7 @@ def test_scale_to_target_with_correlation_and_cap():
     rng = np.random.default_rng(3)
     x = rng.normal(size=(500, 6)) + rng.normal(size=(500, 1))
     corr = pd.DataFrame(np.corrcoef(x.T), index=up.index, columns=up.index)
-    w = target_weights(up, corr, CFG)
+    w = _tw(up, corr, CFG)
     risky = w.drop("BIL")
     assert (risky <= 0.2 + 1e-12).all()
     assert _port_vol(risky, up, corr) == pytest.approx(0.10, abs=1e-9)
@@ -97,7 +106,7 @@ def test_scale_to_target_with_correlation_and_cap():
 def test_no_leverage():
     syms = [f"S{i}" for i in range(10)]
     up = pd.Series(1e-3, index=syms)
-    w = target_weights(up, pd.DataFrame(np.eye(10), index=syms, columns=syms), CFG)
+    w = _tw(up, pd.DataFrame(np.eye(10), index=syms, columns=syms), CFG)
     assert w.drop("BIL").sum() <= 1.0 + 1e-12
     assert w["BIL"] >= -1e-12
     assert w.sum() == pytest.approx(1.0, abs=1e-12)
@@ -106,21 +115,88 @@ def test_no_leverage():
 def test_unusable_upper_goes_to_cash():
     up = pd.Series({"A": np.nan, "B": 0.0, "C": -0.05, "D": 5e-5, "E": 0.15})
     corr = pd.DataFrame(np.eye(5), index=up.index, columns=up.index)
-    w = target_weights(up, corr, CFG)
+    w = _tw(up, corr, CFG)
     assert (w[["A", "B", "C", "D"]] == 0.0).all()
     assert w["E"] == pytest.approx(0.2)
     assert w["BIL"] == pytest.approx(0.8)
     # nothing usable -> all cash
-    w0 = target_weights(pd.Series({"A": np.nan, "B": -1.0}), pd.DataFrame(), CFG)
+    w0 = _tw(pd.Series({"A": np.nan, "B": -1.0}), pd.DataFrame(), CFG)
     assert w0["BIL"] == 1.0 and w0.drop("BIL").eq(0).all()
 
 
 def test_missing_corr_pairs_treated_as_zero():
     up = pd.Series({"A": 0.2, "B": 0.2})
     cfg = replace(CFG, asset_cap=1.0)
-    w_missing = target_weights(up, pd.DataFrame(), cfg)
-    w_eye = target_weights(up, pd.DataFrame(np.eye(2), index=up.index, columns=up.index), cfg)
+    w_missing = _tw(up, pd.DataFrame(), cfg)
+    w_eye = _tw(up, pd.DataFrame(np.eye(2), index=up.index, columns=up.index), cfg)
     pd.testing.assert_series_equal(w_missing, w_eye)
+
+
+# --- rule A (spec 6.5a): weights from point, calibrated upper as a check -----------------
+
+def _eye(syms) -> pd.DataFrame:
+    return pd.DataFrame(np.eye(len(syms)), index=list(syms), columns=list(syms))
+
+
+def test_rule_a_scales_by_point():
+    cfg = replace(CFG, asset_cap=1.0)
+    point = pd.Series({"A": 0.20, "B": 0.20})
+    upper = pd.Series({"A": 0.25, "B": 0.25})
+    w, bound = target_weights(point, upper, _eye("AB"), cfg, math.inf)
+    risky = w.drop("BIL")
+    assert bound is False
+    assert _port_vol(risky, point, _eye("AB")) == pytest.approx(0.10, abs=1e-9)   # σ_mid
+    assert _port_vol(risky, upper, _eye("AB")) == pytest.approx(0.125, abs=1e-9)  # σ_up
+    assert w.sum() == pytest.approx(1.0, abs=1e-12)
+    # weights ∝ 1/point, not 1/upper
+    w2, _ = target_weights(pd.Series({"A": 0.10, "B": 0.20}), upper, _eye("AB"), cfg,
+                           math.inf)
+    assert w2["A"] == pytest.approx(2 * w2["B"])
+
+
+def test_rule_a_check_binds():
+    cfg = replace(CFG, asset_cap=1.0)
+    point = pd.Series({"A": 0.20, "B": 0.20})
+    upper = pd.Series({"A": 0.40, "B": 0.40})
+    w, bound = target_weights(point, upper, _eye("AB"), cfg, 1.5)
+    risky = w.drop("BIL")
+    assert bound is True
+    assert _port_vol(risky, upper, _eye("AB")) == pytest.approx(0.15, abs=1e-9)   # U·10%
+    assert _port_vol(risky, point, _eye("AB")) == pytest.approx(0.075, abs=1e-9)
+    assert w.sum() == pytest.approx(1.0, abs=1e-12)
+    # σ_up = 0.125 <= 1.5 · 10%: the check does not bind, weights equal the U = ∞ weights
+    up2 = pd.Series({"A": 0.25, "B": 0.25})
+    w3, b3 = target_weights(point, up2, _eye("AB"), cfg, 1.5)
+    w4, _ = target_weights(point, up2, _eye("AB"), cfg, math.inf)
+    assert b3 is False
+    pd.testing.assert_series_equal(w3, w4)
+
+
+def test_rule_a_check_not_binding_inf():
+    cfg = replace(CFG, asset_cap=1.0)
+    point = pd.Series({"A": 0.20, "B": 0.20})
+    for u in (0.40, 5.0, 1e6):
+        w, bound = target_weights(point, pd.Series({"A": u, "B": u}), _eye("AB"), cfg,
+                                  math.inf)
+        assert bound is False
+        assert _port_vol(w.drop("BIL"), point, _eye("AB")) == pytest.approx(0.10, abs=1e-9)
+
+
+def test_rule_a_unusable_point_or_upper():
+    cfg = replace(CFG, asset_cap=1.0)
+    syms = "ABCDEF"
+    point = pd.Series({"A": np.nan, "B": 0.20, "C": 5e-5, "D": 0.20, "E": 0.20, "F": 0.20})
+    upper = pd.Series({"A": 0.25, "B": np.nan, "C": 0.25, "D": 0.0, "E": 0.25, "F": 0.25})
+    w, bound = target_weights(point, upper, _eye(syms), cfg, math.inf)
+    assert (w[list("ABCD")] == 0.0).all()
+    assert bound is False
+    ref, _ = target_weights(point[["E", "F"]], upper[["E", "F"]], _eye("EF"), cfg, math.inf)
+    assert w[["E", "F"]].to_numpy() == pytest.approx(ref[["E", "F"]].to_numpy(), abs=1e-12)
+    assert _port_vol(w[["E", "F"]], point, _eye(syms)) == pytest.approx(0.10, abs=1e-9)
+    assert w.sum() == pytest.approx(1.0, abs=1e-12)
+    # upper missing from the Series entirely -> unusable too; nothing usable -> all cash
+    w0, b0 = target_weights(point, pd.Series(dtype=float), _eye(syms), cfg, 1.5)
+    assert w0["BIL"] == 1.0 and w0.drop("BIL").eq(0).all() and b0 is False
 
 
 def test_ewm_corr_matches_pandas_pairwise():

@@ -73,3 +73,23 @@ def test_bad_alloc_config_is_config_error(tmp_path, monkeypatch, over):
     _bad_config(tmp_path, monkeypatch, **over)
     with pytest.raises(ConfigError, match="invalid alloc config"):
         load_alloc_config("us")
+
+
+def test_upper_tol_config(tmp_path, monkeypatch):
+    import math
+    assert load_alloc_config("us").upper_tol is None          # null: not chosen yet
+    for i, (raw, want) in enumerate(((None, None), (math.inf, math.inf), ("inf", math.inf),
+                                     (1.5, 1.5), (2, 2.0))):
+        _bad_config(tmp_path / f"ok{i}", monkeypatch, upper_tol=raw)
+        assert load_alloc_config("us").upper_tol == want, raw
+    # yaml `.inf` (the YAML float infinity) parses to math.inf
+    root = tmp_path / "dotinf"
+    (root / "alloc").mkdir(parents=True)
+    text = (_config_root() / "alloc" / "us.yaml").read_text()
+    (root / "alloc" / "us.yaml").write_text(text.replace("upper_tol: null", "upper_tol: .inf"))
+    monkeypatch.setattr("autotrade.alloc.config._config_root", lambda: root)
+    assert load_alloc_config("us").upper_tol == math.inf
+    for i, bad in enumerate((0.9, 1.0, -2.0, "x", "-inf", float("nan"), True, [1.5])):
+        _bad_config(tmp_path / f"bad{i}", monkeypatch, upper_tol=bad)
+        with pytest.raises(ConfigError, match="invalid alloc config"):
+            load_alloc_config("us")

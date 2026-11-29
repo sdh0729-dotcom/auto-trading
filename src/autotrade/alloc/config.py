@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from autotrade.config import ConfigError, _config_root, _read
@@ -20,6 +21,20 @@ class AllocConfig:
     rolling_w: int
     halflife: int
     horizon: int
+    # spec 6.5a: upper tolerance U of the rule-A check (> 1, or math.inf = no check);
+    # None = not chosen yet (yaml null)
+    upper_tol: float | None
+
+
+def _upper_tol(v) -> float | None:
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+        raise ValueError(f"upper_tol must be a number > 1, inf or null, got {v!r}")
+    u = float(v)
+    if not u > 1:
+        raise ValueError(f"upper_tol must be > 1 (or inf / null), got {v!r}")
+    return math.inf if math.isinf(u) else u
 
 
 def load_alloc_config(market: str) -> AllocConfig:
@@ -35,6 +50,6 @@ def load_alloc_config(market: str) -> AllocConfig:
             corr_span=int(d["corr_span"]), no_trade_band=float(d["no_trade_band"]),
             alphas=(float(alphas[0]), float(alphas[1])),
             rolling_w=int(d["rolling_w"]), halflife=int(d["halflife"]),
-            horizon=int(d["horizon"]))
+            horizon=int(d["horizon"]), upper_tol=_upper_tol(d["upper_tol"]))
     except (KeyError, IndexError, TypeError, ValueError) as e:
         raise ConfigError(f"invalid alloc config for {market}: {e!r}") from e

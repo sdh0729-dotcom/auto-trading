@@ -13,7 +13,8 @@ the regime-h choice, allocation and the backtest use train anchors only.
 
 Forecasts. The walk-forward runs once over every symbol that is ever in the with_stocks
 asset set at a train anchor (ETFs + any quarter's top-30 stocks; cash is never forecast),
-over warm-up + train anchors, and is reused for all 4 calibration methods × 2 α.
+over warm-up + train anchors, and is reused for all 4 calibration methods × 2 α. The
+pooled models (lgbm, qlgbm) fit across all of those symbols at each refit.
 
 Calibration (calibrate_setting). none / rolling / time pool scores per (model, symbol), so
 one calibrate call serves both variants. regime: one calibrate per h in REGIME_H_GRID
@@ -23,13 +24,14 @@ variant's rows only: with_stocks on train rows whose (anchor, symbol) is in the 
 that anchor, etf_only on train ETF rows - so stock rows never set the ETF-only h (spec
 decision A). The h is chosen in-sample on the train period.
 
-Settings. id = f"{model}|{method}|{alpha:.2f}", 4 models × 4 methods × 2 α = 32.
+Settings. id = f"{model}|{method}|{alpha:.2f}", 6 models (hv, ewma, garch, har, lgbm,
+qlgbm) × 4 methods × 2 α = 48.
 - forecast table: one row per setting. Unprefixed metric columns pool the train rows in the
   with_stocks asset set; `etf_` columns pool the train ETF rows (calibrated with the ETF h
   for regime). `fallback` / `etf_fallback` = rows carrying a stand-in's values (GARCH ->
-  EWMA, HAR -> HV) in that pool; `regime_h` / `etf_regime_h` and `regime_twc_rows` /
-  `etf_regime_twc_rows` (TWC-fallback rows of the chosen h, over all calibrated rows) for
-  the regime method, NaN otherwise.
+  EWMA, HAR -> HV, lgbm / qlgbm -> EWMA) in that pool; `regime_h` / `etf_regime_h` and
+  `regime_twc_rows` / `etf_regime_twc_rows` (TWC-fallback rows of the chosen h, over all
+  calibrated rows) for the regime method, NaN otherwise.
 - alloc table: one row per setting × variant (with_stocks, etf_only) plus the baselines
   spy / 6040 / equal × variant (spy and 6040 do not depend on the variant and are listed for
   both). At each train anchor the asset set is assets_on(anchor, ...) (etf_only: ETFs only);

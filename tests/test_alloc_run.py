@@ -111,7 +111,7 @@ def test_train_run_shapes(train):
     out = train["out"]
     fc, al = out["forecast"], out["alloc"]
     n_settings = len(MODELS) * len(CALIBRATIONS) * len(CFG.alphas)
-    assert n_settings == 32
+    assert n_settings == 48                     # 6 models x 4 methods x 2 alphas
     assert len(fc) == n_settings
     assert fc["setting"].is_unique
     assert set(fc["setting"]) == {f"{m}|{c}|{a:.2f}" for m in MODELS for c in CALIBRATIONS
@@ -224,13 +224,13 @@ def test_warmup_anchors_are_history_only(train):
         assert (rows["n_scores"] >= 20).all()       # warm-up scores already realized
         assert (rows["upper"] != q).any()
         calibrated += 1
-    assert calibrated >= 24                          # 4 models x 3 methods x 2 alphas
+    assert calibrated >= 36                          # 6 models x 3 methods x 2 alphas
 
 
 def test_beats_raw_pairs_with_same_model_alpha_variant_none(train):
     al = train["out"]["alloc"]
     rows = al[al["method"] == "time"]
-    assert len(rows) == 16
+    assert len(rows) == 24                       # 6 models x 2 alphas x 2 variants
     for _, row in rows.iterrows():
         raw = al[(al["model"] == row["model"]) & (al["method"] == "none")
                  & (al["alpha"] == row["alpha"]) & (al["variant"] == row["variant"])]

@@ -232,3 +232,141 @@ def test_har_ratio_pool_only_har_issued_points():
         assert p[("har", "A", R)]["ratio"] == pytest.approx(exp)
         checked += len(ratios) >= 20
     assert checked > 0
+
+
+# ---------------------------------------------------------------- LightGBM (pooled)
+POOLED_MODELS = ("ewma", "lgbm", "qlgbm")
+POOLED_SYMBOLS = ("SPY", "A", "B", "C", "D")
+
+
+@pytest.fixture(scope="module")
+def pooled():
+    """5 symbols x 180 weekly anchors: early refits have < 500 pooled realized samples
+    (EWMA fallback), later ones fit LightGBM."""
+    inputs = _inputs(n_days=900, symbols=POOLED_SYMBOLS)
+    p: dict = {}
+    out = walk_forward(*inputs, POOLED_MODELS, params_out=p)
+    return {"inputs": inputs, "out": out, "params": p}
+
+
+def _fitted_refits(p, anchors, model="lgbm"):
+    return [d for d in _refits(anchors) if p[(model, "A", d)] is not None]
+
+
+def test_lgbm_refit_uses_realized_only(pooled):
+    r, feats, y, le, anchors = pooled["inputs"]
+    base, p = pooled["out"], pooled["params"]
+    refits = _refits(anchors)
+    R = _fitted_refits(p, anchors)[0]
+    R_next = refits[refits > R][0]
+    R_after = refits[refits > R_next][0]
+    assert le[anchors[anchors < R][-1]] >= R         # some label still open at R
+    y2 = y.copy()
+    late = (le >= R).to_numpy()                      # not realized at R (all symbols)
+    y2.loc[late] = 1e6
+    bad = walk_forward(r, feats, y2, le, anchors, POOLED_MODELS)
+    cols = ["anchor", "symbol", "model", "point", "q90", "q95", "fallback"]
+    pd.testing.assert_frame_equal(base.loc[base.anchor < R_next, cols].reset_index(drop=True),
+                                  bad.loc[bad.anchor < R_next, cols].reset_index(drop=True))
+    # not vacuous: once realized, the poisoned labels do move the next refit's forecasts
+    for m in ("lgbm", "qlgbm"):
+        sel_b = (base.anchor >= R_next) & (base.anchor < R_after) & (base.model == m)
+        sel_x = (bad.anchor >= R_next) & (bad.anchor < R_after) & (bad.model == m)
+        assert not base.loc[sel_b, "fallback"].any()
+        assert not np.allclose(base.loc[sel_b, "point"].to_numpy(),
+                               bad.loc[sel_x, "point"].to_numpy())
+
+
+def test_lgbm_no_lookahead_on_returns(pooled):
+    r, feats, y, le, anchors = pooled["inputs"]
+    base, p = pooled["out"], pooled["params"]
+    R = _fitted_refits(p, anchors)[1]
+    cut = anchors[anchors > R][3]                     # inside a fitted block
+    r2 = r.copy()
+    r2.loc[r2.index > cut] = r2.loc[r2.index > cut] * 3 + 0.01
+    out2 = walk_forward(r2, feats, y, le, anchors, POOLED_MODELS)
+    cols = ["anchor", "symbol", "model", "point", "q90", "q95", "fallback"]
+    m1, m2 = base.anchor <= cut, out2.anchor <= cut
+    pd.testing.assert_frame_equal(base.loc[m1, cols].reset_index(drop=True),
+                                  out2.loc[m2, cols].reset_index(drop=True))
+    assert not base.loc[m1 & (base.model == "lgbm"), "fallback"].all()
+
+
+def test_qlgbm_quantiles_ordered(pooled):
+    out = pooled["out"]
+    for m in ("lgbm", "qlgbm"):
+        q = out[out.model == m]
+        assert len(q) > 0 and (~q.fallback).any() and q.fallback.any()
+        assert q[["point", "q90", "q95"]].notna().all().all()
+        assert (q["point"] > 0).all()
+        assert (q["point"] <= q["q90"]).all() and (q["q90"] <= q["q95"]).all()
+    fit = out[(out.model == "qlgbm") & ~out.fallback]
+    assert (fit["q95"] > fit["point"]).mean() > 0.9   # real quantile spread, not collapsed
+
+
+def _pooled_count(inputs, out, R):
+    """Pooled realized samples at refit R: (anchor, symbol) with label_end < R, finite y > 0,
+    finite features and a finite EWMA point."""
+    r, feats, y, le, anchors = inputs
+    ew = out[out.model == "ewma"].set_index(["anchor", "symbol"])["point"]
+    n = 0
+    for s in POOLED_SYMBOLS:
+        f = feats.xs(s, level="symbol").reindex(anchors)
+        ok = (le < R).to_numpy() & np.isfinite(f.to_numpy(float)).all(axis=1)
+        ys = y[s].reindex(anchors).to_numpy(float)
+        ok &= np.isfinite(ys) & (ys > 0)
+        e = ew.xs(s, level="symbol").reindex(anchors).to_numpy(float)
+        ok &= np.isfinite(e) & (e > 0)
+        n += int(ok.sum())
+    return n
+
+
+def test_lgbm_fallback_few_samples(pooled):
+    # tiny run: never 500 pooled samples -> every lgbm/qlgbm row is the EWMA, flagged
+    inputs = _inputs(n_days=420, symbols=("SPY", "A", "B"))
+    p: dict = {}
+    out = walk_forward(*inputs, ("ewma", "lgbm", "qlgbm"), params_out=p)
+    assert all(v is None for (m, _, _), v in p.items() if m in ("lgbm", "qlgbm"))
+    e = out[out.model == "ewma"].set_index(["anchor", "symbol"]).sort_index()
+    for m in ("lgbm", "qlgbm"):
+        g = out[out.model == m].set_index(["anchor", "symbol"]).sort_index()
+        assert len(g) == len(e) > 0 and g["fallback"].all()
+        for c in ("point", "q90", "q95"):
+            np.testing.assert_allclose(g[c].to_numpy(), e[c].to_numpy())
+    # the 500-sample rule decides fit vs fallback at every refit
+    base, pp = pooled["out"], pooled["params"]
+    seen = set()
+    for R in _refits(pooled["inputs"][4]):
+        enough = _pooled_count(pooled["inputs"], base, R) >= 500
+        for m in ("lgbm", "qlgbm"):
+            assert (pp[(m, "A", R)] is not None) == enough, (m, R)
+        seen.add(enough)
+    assert seen == {True, False}
+
+
+def test_lgbm_ratio_pool_own_points(pooled):
+    out, p, anchors = pooled["out"], pooled["params"], pooled["inputs"][4]
+    h = out[(out.symbol == "A") & (out.model == "lgbm")]
+    checked = 0
+    for R in _fitted_refits(p, anchors):
+        own = h[~h.fallback & (h.label_end < R) & h.y.notna()]
+        ratios = (own.y / own.point).to_numpy()
+        exp = ((1.0, 1.0) if len(ratios) < 20
+               else tuple(np.quantile(ratios, al) for al in ALPHAS))
+        assert p[("lgbm", "A", R)]["ratio"] == pytest.approx(exp)
+        checked += len(ratios) >= 20
+    assert checked > 0
+
+
+def test_lgbm_deterministic(pooled):
+    out2 = walk_forward(*pooled["inputs"], POOLED_MODELS)
+    pd.testing.assert_frame_equal(pooled["out"], out2)
+
+
+@pytest.mark.filterwarnings("error")
+def test_no_lightgbm_warnings(pooled, capfd):
+    out = walk_forward(*pooled["inputs"], ("lgbm", "qlgbm"))
+    assert (~out.fallback).any()
+    cap = capfd.readouterr()
+    assert "LightGBM" not in cap.out + cap.err
+    assert cap.out == "" and cap.err == ""

@@ -1,4 +1,12 @@
+import os
+
 import pytest
+
+# The suite loads two OpenMP runtimes in one process on macOS: lightgbm's (Homebrew libomp,
+# alloc tests) and torch's bundled copy (kronos tests); the second one aborts the process
+# at init unless duplicates are allowed. No `lab` command loads both (each imports its
+# stack lazily), so this is set for the test process only.
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 
 @pytest.fixture(autouse=True)

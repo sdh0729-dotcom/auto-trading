@@ -1,4 +1,5 @@
-"""Baseline 5-day volatility forecasters: HV, EWMA, GARCH(1,1)-t, HAR.
+"""5-day volatility forecasters: HV, EWMA, GARCH(1,1)-t, HAR (per symbol) and LightGBM,
+quantile LightGBM (pooled across symbols).
 
 Every forecaster answers at one anchor with the annualized 5-day vol
 sqrt(252/5 * sum_{k=1..5} sigma^2_{t+k}) and two upper quantiles, using only the returns
@@ -9,17 +10,27 @@ optionally, "point" = the point this model issued at that anchor).
 Each model splits into `fit_<name>(r_fit, feats_hist, alphas)` -> params (frozen between
 refits; None = cannot fit) and `forecast_<name>(r_hist, feats_hist, feat_now, alphas,
 params=None)`; with params=None the forecaster fits itself on the inputs it was given.
+
+The pooled models (POOLED: lgbm, qlgbm) are fit by walkforward once per refit on the
+realized (anchor, symbol) rows of all symbols; this module holds their design matrix
+(`pooled_matrix`: the 7 FEATURE_COLUMNS + log(EWMA point) + symbol category code), their
+fits (`fit_lgbm` / `fit_qlgbm`: target log y, fixed LGBM_PARAMS, LightGBM's native API) and
+batch predictions.
 """
 from __future__ import annotations
 
 import warnings
 
+import lightgbm as lgb
 import numpy as np
 import pandas as pd
 from arch import arch_model
 from scipy.signal import lfilter
 
-MODELS = ("hv", "ewma", "garch", "har")
+from autotrade.alloc.targets import FEATURE_COLUMNS
+
+MODELS = ("hv", "ewma", "garch", "har", "lgbm", "qlgbm")
+POOLED = ("lgbm", "qlgbm")
 ALPHAS = (0.90, 0.95)
 ANN = 252
 H = 5
@@ -32,6 +43,18 @@ HAR_X = ["rv1", "rv5", "rv22"]
 HAR_MIN_OBS = 52
 HAR_FLOOR = 1e-4
 RATIO_MIN_OBS = 20
+# pooled LightGBM: fixed hyperparameters (LightGBM accepts these sklearn-style aliases)
+LGBM_PARAMS = {"n_estimators": 300, "learning_rate": 0.03, "num_leaves": 15,
+               "min_child_samples": 50, "subsample": 0.8, "subsample_freq": 1,
+               "colsample_bytree": 0.8, "verbosity": -1, "random_state": 0}
+# runtime only (not a model hyperparameter): one thread is faster at these sizes (OpenMP
+# overhead dominates; measured 0.14 s vs 1.75 s for 4 fits on 800 rows) and keeps the
+# summation order, hence the forecasts, independent of the machine's core count
+LGBM_RUNTIME = {"num_threads": 1}
+LGBM_MIN_SAMPLES = 500
+QLGBM_QUANTILES = (0.5, 0.90, 0.95)          # -> point, q90, q95
+POOLED_COLUMNS = FEATURE_COLUMNS + ["log_point_ewma", "symbol_code"]
+SYMBOL_CODE_COL = len(POOLED_COLUMNS) - 1
 
 
 def qkey(alpha: float) -> str:
@@ -57,9 +80,15 @@ def ratio_quantiles(feats_hist: pd.DataFrame | None, alphas) -> tuple[float, ...
     ones = tuple(1.0 for _ in alphas)
     if feats_hist is None or "y" not in feats_hist or "point" not in feats_hist:
         return ones
-    y = feats_hist["y"].to_numpy(dtype=float)
-    p = feats_hist["point"].to_numpy(dtype=float)
-    ok = np.isfinite(y) & np.isfinite(p) & (p > 0)
+    return ratio_quantiles_arrays(feats_hist["y"], feats_hist["point"], alphas)
+
+
+def ratio_quantiles_arrays(y, p, alphas) -> tuple[float, ...]:
+    """ratio_quantiles on plain arrays of realized y and issued points."""
+    ones = tuple(1.0 for _ in alphas)
+    y = np.asarray(y, dtype=float)
+    p = np.asarray(p, dtype=float)
+    ok =np.isfinite(y) & np.isfinite(p) & (p > 0)
     if ok.sum() < RATIO_MIN_OBS:
         return ones
     ratios = y[ok] / p[ok]
@@ -225,8 +254,52 @@ def forecast_har(r_hist, feats_hist, feat_now, alphas, params=None) -> dict:
     return _bands(p, [p * k for k in params["ratio"]], alphas)
 
 
+# ---------------------------------------------------------------- LightGBM (pooled)
+def pooled_matrix(feats: np.ndarray, point_ewma: np.ndarray, code: np.ndarray) -> np.ndarray:
+    """Rows of POOLED_COLUMNS: feats (n, 7) in FEATURE_COLUMNS order, log of the EWMA point
+    (NaN unless finite and > 0) and the integer symbol code (a categorical feature)."""
+    e = np.asarray(point_ewma, dtype=float)
+    pos = np.isfinite(e) & (e > 0)
+    log_e = np.full(e.shape, np.nan)
+    log_e[pos] = np.log(e[pos])
+    return np.column_stack([np.asarray(feats, dtype=float).reshape(len(e), -1), log_e,
+                            np.asarray(code, dtype=float)])
+
+
+def _train(X: np.ndarray, log_y: np.ndarray, extra: dict) -> lgb.Booster:
+    ds = lgb.Dataset(X, label=log_y, categorical_feature=[SYMBOL_CODE_COL],
+                     params={"verbosity": -1})
+    return lgb.train({**LGBM_PARAMS, **LGBM_RUNTIME, **extra}, ds)
+
+
+def fit_lgbm(X: np.ndarray, log_y: np.ndarray) -> lgb.Booster:
+    """L2 regression of log y on the pooled matrix."""
+    return _train(X, log_y, {"objective": "regression"})
+
+
+def fit_qlgbm(X: np.ndarray, log_y: np.ndarray) -> tuple[lgb.Booster, ...]:
+    """One quantile regressor of log y per QLGBM_QUANTILES."""
+    return tuple(_train(X, log_y, {"objective": "quantile", "alpha": q})
+                 for q in QLGBM_QUANTILES)
+
+
+def predict_lgbm(booster: lgb.Booster, X: np.ndarray, ratio: np.ndarray) -> np.ndarray:
+    """(n, 3) point = exp(prediction), q90/q95 = point x the per-row ratio quantiles
+    (ratio: (n, 2)), forced monotone like _bands."""
+    point = np.exp(booster.predict(X))
+    ratio = np.asarray(ratio, dtype=float).reshape(-1, 2)
+    q90 = np.maximum(point * ratio[:, 0], point)
+    q95 = np.maximum(point * ratio[:, 1], q90)
+    return np.column_stack([point, q90, q95])
+
+
+def predict_qlgbm(boosters, X: np.ndarray) -> np.ndarray:
+    """(n, 3) point, q90, q95: the exponentiated quantile predictions, sorted per row."""
+    return np.sort(np.column_stack([np.exp(b.predict(X)) for b in boosters]), axis=1)
+
+
 FIT = {"hv": fit_hv, "ewma": fit_ewma, "garch": fit_garch, "har": fit_har}
 FORECAST = {"hv": forecast_hv, "ewma": forecast_ewma, "garch": forecast_garch,
             "har": forecast_har}
 # model -> the model whose values stand in when it cannot fit (fallback=True)
-FALLBACK = {"garch": "ewma", "har": "hv"}
+FALLBACK = {"garch": "ewma", "har": "hv", "lgbm": "ewma", "qlgbm": "ewma"}

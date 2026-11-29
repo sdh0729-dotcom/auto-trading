@@ -11,8 +11,8 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
-Stage = Literal["screen", "precheck", "validate", "final", "cycle_started"]
-STAGES = ("screen", "precheck", "validate", "final", "cycle_started")
+Stage = Literal["screen", "precheck", "validate", "final", "cycle_started", "alloc_validate"]
+STAGES = ("screen", "precheck", "validate", "final", "cycle_started", "alloc_validate")
 _FIELDS = ["ts", "pocket", "market", "family", "rule_id", "params", "stage", "period", "metrics"]
 
 

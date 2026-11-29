@@ -46,16 +46,20 @@ Deviations (and why):
 - λ = ln 2 / cfg.halflife per trading day of score age (half-life 60), shared with "time".
 - Standardization: per symbol (each series by its own statistics, as the paper does for
   its single series), mean/std (ddof=0) over that symbol's frame rows with
-  label_end <= the frame's last anchor (the caller passes train-period rows only); a zero
-  or undefined std becomes 1. `regime_stats=(mean_df, std_df)` supplies fixed statistics
-  instead (use the train statistics when calibrating later periods). A score whose z has
+  label_end <= `fit_end` (the fitting boundary, e.g. the train end); a zero or undefined
+  std becomes 1. `regime_stats=(mean, std)` supplies fixed statistics instead - either
+  DataFrames (index symbol, columns features) or the {symbol: {feature: v}} dicts that
+  df.attrs["regime_stats"] holds, so a train-period fit can be fed back. A score whose z has
   a NaN gets kernel weight 0; an anchor whose z has a NaN (or a symbol without stats)
   uses TWC weights.
 - h is chosen per model, minimizing |coverage - α| of `upper` over the frame's rows with
-  finite y and >= 20 usable scores (paper: |Exc - α| + 0.5·max(0, RollMax - α) on a
-  validation period). Ties go to the larger h. The choice uses the frame's realized y, so
-  it is an in-sample hyperparameter: pass `regime_h=` (float or {model: h}) to apply a
-  train-period h to later data. The chosen h is in df.attrs["regime_h"] = {model: h}.
+  finite y, >= 20 usable scores and label_end <= `fit_end` (paper: |Exc - α| +
+  0.5·max(0, RollMax - α) on a validation period). Ties go to the larger h. Rows after
+  fit_end are still calibrated (with the fitted h and stats) but never influence the fit.
+  Whenever something must be fitted (regime_h or regime_stats not given), fit_end is
+  required - there is no implicit "the whole frame is train" default. `regime_h=` (float
+  or {model: h}) fixes h. Chosen h: df.attrs["regime_h"] = {model: h}; per-candidate TWC
+  fallback counts: df.attrs["regime_twc_rows_by_h"] = {h: rows}.
 - n_min = REGIME_MIN_ESS = 10 (the paper does not report its value).
 - Finite-sample level: the paper uses ρ_t = min(1, α(1 + 1/W_t)), W_t = Σ unnormalized
   weights, in every experiment. The plan's binding rule is the plain α-quantile, so that
@@ -101,7 +105,8 @@ def weighted_quantile(values, weights, q: float) -> float:
 
 def calibrate(fc: pd.DataFrame, feats: pd.DataFrame, method: str, alpha: float,
               cfg: AllocConfig, *, calendar=None, regime_h=None, regime_stats=None,
-              regime_features=REGIME_FEATURES, finite_sample: bool = False) -> pd.DataFrame:
+              regime_features=REGIME_FEATURES, finite_sample: bool = False,
+              fit_end=None) -> pd.DataFrame:
     """Copy of fc with columns upper, lower, upper2 and n_scores (usable scores in the
     buffer at that anchor). See the module docstring for the rules."""
     if method not in CALIBRATIONS:
@@ -126,7 +131,13 @@ def calibrate(fc: pd.DataFrame, feats: pd.DataFrame, method: str, alpha: float,
         missing = [c for c in regime_features if c not in feats.columns]
         if missing:
             raise ValueError(f"feats lacks regime features {missing}")
-        z, stats = _standardized(out, feats, regime_features, regime_stats)
+        if fit_end is None and (regime_h is None or regime_stats is None):
+            raise ValueError("regime calibration needs fit_end to fit h / z statistics "
+                             "(or pass both regime_h and regime_stats)")
+        le_all = pd.to_datetime(out["label_end"])
+        fit_rows = (np.zeros(len(out), dtype=bool) if fit_end is None else
+                    (le_all.notna() & (le_all <= pd.Timestamp(fit_end))).to_numpy())
+        z, stats = _standardized(out, feats, regime_features, regime_stats, fit_rows)
         h_grid = _h_candidates(regime_h, out["model"].unique())
     else:
         z, stats, h_grid = None, None, None
@@ -208,7 +219,7 @@ def calibrate(fc: pd.DataFrame, feats: pd.DataFrame, method: str, alpha: float,
     if method != "regime":
         final = res[None]
     else:
-        calibrated = (n_scores >= MIN_SCORES) & np.isfinite(yv)
+        calibrated = (n_scores >= MIN_SCORES) & np.isfinite(yv) & fit_rows
         models = out["model"].to_numpy()
         final = np.tile(np.c_[qhat, 2 * point - qhat, qhat], 1)
         chosen, cover = {}, {}
@@ -235,6 +246,9 @@ def calibrate(fc: pd.DataFrame, feats: pd.DataFrame, method: str, alpha: float,
             "regime_features": regime_features, "regime_stats": stats,
             "regime_min_ess": REGIME_MIN_ESS,
             "regime_twc_rows": int((used_twc & (n_scores >= MIN_SCORES)).sum()),
+            "regime_twc_rows_by_h": {h: int((twc[h] & (n_scores >= MIN_SCORES)).sum())
+                                     for h in keys},
+            "regime_fit_end": None if fit_end is None else str(pd.Timestamp(fit_end).date()),
         })
     out["upper"] = final[:, 0]
     out["lower"] = final[:, 1]
@@ -274,23 +288,21 @@ def _h_candidates(regime_h, models) -> dict:
     return {m: (float(regime_h),) for m in models}
 
 
-def _standardized(out: pd.DataFrame, feats: pd.DataFrame, cols: tuple, regime_stats):
+def _standardized(out: pd.DataFrame, feats: pd.DataFrame, cols: tuple, regime_stats,
+                  fit_rows: np.ndarray):
     """Per-row z (n_rows × d) and the stats used, as {"mean"/"std": {symbol: {feat: v}}}."""
     key = pd.MultiIndex.from_arrays([pd.to_datetime(out["anchor"]), out["symbol"]],
                                     names=["anchor", "symbol"])
     raw = feats[list(cols)].reindex(key)
     raw.index = out.index
     if regime_stats is None:
-        last = pd.to_datetime(out["anchor"]).max()
-        le = pd.to_datetime(out["label_end"])
-        train = (le.notna() & (le <= last)).to_numpy()
-        base = raw[train].assign(_a=out["anchor"].to_numpy()[train],
-                                 _s=out["symbol"].to_numpy()[train])
+        base = raw[fit_rows].assign(_a=out["anchor"].to_numpy()[fit_rows],
+                                    _s=out["symbol"].to_numpy()[fit_rows])
         base = base.drop_duplicates(["_a", "_s"]).drop(columns="_a")
         mean = base.groupby("_s")[list(cols)].mean()
         std = base.groupby("_s")[list(cols)].std(ddof=0)
     else:
-        mean, std = (pd.DataFrame(x)[list(cols)] for x in regime_stats)
+        mean, std = (_stats_frame(x)[list(cols)] for x in regime_stats)
     std = std.where(std > 0, 1.0)
     syms = out["symbol"].to_numpy()
     m_rows = mean.reindex(syms).to_numpy(float)
@@ -301,3 +313,10 @@ def _standardized(out: pd.DataFrame, feats: pd.DataFrame, cols: tuple, regime_st
              "std": {str(k): {c: float(v) for c, v in r.items()}
                      for k, r in std.to_dict("index").items()}}
     return z, stats
+
+
+def _stats_frame(x) -> pd.DataFrame:
+    """Stats as a DataFrame (index symbol, columns features) from a frame or nested dict."""
+    if isinstance(x, pd.DataFrame):
+        return x
+    return pd.DataFrame.from_dict(dict(x), orient="index")

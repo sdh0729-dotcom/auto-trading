@@ -81,7 +81,8 @@ def test_none_returns_raw():
 @pytest.mark.parametrize("method", ["rolling", "time", "regime"])
 def test_too_few_scores_falls_back(method):
     fc, feats, _ = _frame(np.full(25, 0.5))  # huge scores: calibration would move upper
-    out = cb.calibrate(fc, feats, method, 0.90, CFG, regime_stats=_unit_stats(feats))
+    out = cb.calibrate(fc, feats, method, 0.90, CFG, regime_stats=_unit_stats(feats),
+                       fit_end=fc["anchor"].max())
     few = out["n_scores"] < 20
     assert few.any() and (~few).any()
     assert np.array_equal(out.loc[few, "upper"].to_numpy(), fc.loc[few, "q90"].to_numpy())
@@ -211,7 +212,8 @@ def _two_regimes(seed=6, n_blocks=40, block=10):
 def test_regime_weights_follow_regime():
     fc, feats, cal, z = _two_regimes()
     stats = _unit_stats(feats)
-    reg = cb.calibrate(fc, feats, "regime", 0.90, CFG, regime_stats=stats, calendar=cal)
+    reg = cb.calibrate(fc, feats, "regime", 0.90, CFG, regime_stats=stats, calendar=cal,
+                       fit_end=fc["anchor"].max())
     tim = cb.calibrate(fc, feats, "time", 0.90, CFG, calendar=cal)
     assert set(reg.attrs["regime_h"]) == {"hv"}
     assert reg.attrs["regime_h"]["hv"] in cb.REGIME_H_GRID
@@ -230,9 +232,11 @@ def test_regime_weights_follow_regime():
 def test_regime_h_selected_by_coverage():
     fc, feats, cal, _ = _two_regimes(seed=7)
     stats = _unit_stats(feats)
-    out = cb.calibrate(fc, feats, "regime", 0.90, CFG, regime_stats=stats, calendar=cal)
+    fit_end = fc["anchor"].iloc[300]
+    out = cb.calibrate(fc, feats, "regime", 0.90, CFG, regime_stats=stats, calendar=cal,
+                       fit_end=fit_end)
     h = out.attrs["regime_h"]["hv"]
-    ok = out["n_scores"] >= 20
+    ok = (out["n_scores"] >= 20) & (out["label_end"] <= fit_end)
     gaps = {}
     for cand in cb.REGIME_H_GRID:
         o = cb.calibrate(fc, feats, "regime", 0.90, CFG, regime_stats=stats, calendar=cal,
@@ -249,7 +253,8 @@ def test_regime_standardizes_on_frame_rows():
     feats = feats.copy()
     feats["rv22"] = 0.1 + 0.05 * feats["rv22"]
     feats["rv5"] = 0.2 + 0.07 * feats["rv5"]
-    out = cb.calibrate(fc, feats, "regime", 0.90, CFG, calendar=cal, regime_h=1.0)
+    out = cb.calibrate(fc, feats, "regime", 0.90, CFG, calendar=cal, regime_h=1.0,
+                       fit_end=fc["anchor"].max())
     st = out.attrs["regime_stats"]
     assert st["mean"]["A"]["rv22"] == pytest.approx(0.1 + 0.05 * 1.5, rel=0.01)
     assert st["std"]["A"]["rv22"] == pytest.approx(0.05 * 1.5, rel=0.01)
@@ -292,6 +297,58 @@ def test_real_frame_shape_is_fast():
                 fx.append(x)
     fc, feats = pd.concat(frames, ignore_index=True), pd.concat(fx)
     t0 = time.perf_counter()
-    out = cb.calibrate(fc, feats, "regime", 0.95, CFG)
+    out = cb.calibrate(fc, feats, "regime", 0.95, CFG, fit_end=fc["anchor"].max())
     assert time.perf_counter() - t0 < 30
     assert out["upper"].notna().all()
+
+
+def test_regime_requires_fit_end_when_fitting():
+    fc, feats, cal, _ = _two_regimes(seed=12)
+    with pytest.raises(ValueError, match="fit_end"):
+        cb.calibrate(fc, feats, "regime", 0.90, CFG, calendar=cal)
+    with pytest.raises(ValueError, match="fit_end"):
+        cb.calibrate(fc, feats, "regime", 0.90, CFG, calendar=cal, regime_h=1.0)
+    with pytest.raises(ValueError, match="fit_end"):
+        cb.calibrate(fc, feats, "regime", 0.90, CFG, calendar=cal,
+                     regime_stats=_unit_stats(feats))
+    # fully fitted parameters need no fit_end
+    cb.calibrate(fc, feats, "regime", 0.90, CFG, calendar=cal, regime_h=1.0,
+                 regime_stats=_unit_stats(feats))
+
+
+def test_regime_attrs_round_trip():
+    fc, feats, cal, _ = _two_regimes(seed=13)
+    feats = feats.copy()
+    feats["rv22"] = 0.1 + 0.05 * feats["rv22"]
+    fit_end = fc["anchor"].iloc[250]
+    fit = cb.calibrate(fc, feats, "regime", 0.90, CFG, calendar=cal, fit_end=fit_end)
+    st = fit.attrs["regime_stats"]
+    again = cb.calibrate(fc, feats, "regime", 0.90, CFG, calendar=cal,
+                         regime_stats=(st["mean"], st["std"]), regime_h=fit.attrs["regime_h"])
+    for c in ("upper", "lower", "upper2"):
+        assert np.array_equal(again[c].to_numpy(), fit[c].to_numpy())
+    assert set(fit.attrs["regime_twc_rows_by_h"]) == set(cb.REGIME_H_GRID)
+    h = fit.attrs["regime_h"]["hv"]
+    assert fit.attrs["regime_twc_rows_by_h"][h] == fit.attrs["regime_twc_rows"]
+
+
+def test_regime_fit_ignores_data_after_fit_end():
+    fc, feats, cal, _ = _two_regimes(seed=14)
+    fit_end = fc["anchor"].iloc[200]
+    kw = dict(calendar=cal, fit_end=fit_end)
+    base = cb.calibrate(fc, feats, "regime", 0.90, CFG, **kw)
+    late = (fc["label_end"] > fit_end).to_numpy()
+    bad, bfeats = fc.copy(), feats.copy()
+    rng = np.random.default_rng(0)
+    bad.loc[late, "y"] = bad.loc[late, "q90"] + rng.normal(0, 5.0, late.sum())
+    after = bfeats.index.get_level_values("anchor") > fit_end
+    bfeats.loc[after, list(cb.REGIME_FEATURES)] = 50.0
+    out = cb.calibrate(bad, bfeats, "regime", 0.90, CFG, **kw)
+    assert out.attrs["regime_h"] == base.attrs["regime_h"]
+    assert out.attrs["regime_coverage"] == base.attrs["regime_coverage"]
+    assert out.attrs["regime_stats"] == base.attrs["regime_stats"]
+    upto = (fc["anchor"] <= fit_end).to_numpy()
+    for c in ("upper", "lower", "upper2"):
+        assert np.array_equal(out.loc[upto, c].to_numpy(), base.loc[upto, c].to_numpy())
+    # rows after fit_end are still calibrated with the fitted h and stats
+    assert (out.loc[~upto, "n_scores"] >= 20).all()

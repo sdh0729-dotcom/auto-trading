@@ -1,5 +1,6 @@
 """Train-period run (alloc.run.train_run) and `lab alloc forecast` on a synthetic store."""
 import math
+import shutil
 from datetime import date
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from autotrade.alloc.calibrate import CALIBRATIONS
 from autotrade.alloc.config import load_alloc_config
 from autotrade.alloc.models import MODELS
 from autotrade.cli import app
+from autotrade.config import _config_root
 from autotrade.data import store
 from autotrade.validate import periods as period_store
 from autotrade.validate.split import Periods
@@ -43,6 +45,14 @@ def _write_env(root: Path, mp: pytest.MonkeyPatch, failing: tuple[str, ...] = ()
         "synced_at": "2026-11-20T00:00:00+00:00",
         "source": {"commission_rate": {"kr": "manual", "us": "manual"}, "usd_krw": "api"}}))
     mp.setenv("AUTOTRADE_SYNCED", str(synced))
+    # the real config may carry a chosen upper_tol; these tests need the "unset" (null) case
+    cfg_root = root / "config"
+    shutil.copytree(_config_root(), cfg_root)
+    f = cfg_root / "alloc" / "us.yaml"
+    d = yaml.safe_load(f.read_text())
+    d["upper_tol"] = None
+    f.write_text(yaml.safe_dump(d))
+    mp.setenv("AUTOTRADE_CONFIG", str(cfg_root))
     n = len(pd.bdate_range("2014-12-01", "2017-06-30"))
     p = make_panel(n, SYMBOLS, seed=11, start="2014-12-01",
                    products={s: "etf" for s in CFG.etfs + [CFG.cash]})

@@ -75,8 +75,26 @@ def test_bad_alloc_config_is_config_error(tmp_path, monkeypatch, over):
         load_alloc_config("us")
 
 
+def _null_tol_config(tmp_path, monkeypatch):
+    """A copy of the repo config dir with `upper_tol: null`, as AUTOTRADE_CONFIG."""
+    import shutil
+    root = tmp_path / "null-tol-config"
+    shutil.copytree(_config_root(), root)
+    f = root / "alloc" / "us.yaml"
+    d = yaml.safe_load(f.read_text())
+    d["upper_tol"] = None
+    f.write_text(yaml.safe_dump(d))
+    monkeypatch.setenv("AUTOTRADE_CONFIG", str(root))
+    return root
+
+
+def test_real_config_upper_tol_is_chosen():
+    assert load_alloc_config("us").upper_tol == 1.25          # chosen on train, fixed
+
+
 def test_upper_tol_config(tmp_path, monkeypatch):
     import math
+    _null_tol_config(tmp_path, monkeypatch)
     assert load_alloc_config("us").upper_tol is None          # null: not chosen yet
     for i, (raw, want) in enumerate(((None, None), (math.inf, math.inf), ("inf", math.inf),
                                      (1.5, 1.5), (2, 2.0))):

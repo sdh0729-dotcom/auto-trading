@@ -13,4 +13,5 @@ halflife: 60
 horizon: 5
 # spec 6.5a rule A: upper tolerance U of the calibrated-upper check (> 1, or .inf = no check).
 # null = not chosen yet; chosen on train (`lab alloc forecast --upper-tol`), fixed before validate.
-upper_tol: null
+# U=1.25 chosen by the user on the train period; fixed before validate, not a candidate.
+upper_tol: 1.25

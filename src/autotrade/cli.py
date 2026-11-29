@@ -305,7 +305,7 @@ def journal(memo: str = typer.Argument(..., help="note to append")):
 
 # ---------------------------------------------------------------- alloc pocket
 alloc_app = typer.Typer(no_args_is_help=True,
-                        help="Volatility-target asset allocation (train period only).")
+                        help="Volatility-target asset allocation (train exploration, valid run).")
 app.add_typer(alloc_app, name="alloc")
 
 
@@ -341,6 +341,14 @@ def _upper_tol_text(u: float, source: str, market: str) -> str:
     return f"upper_tol: {u:g} ({where})"
 
 
+def _alloc_display(df: pd.DataFrame) -> pd.DataFrame:
+    alloc = df.copy()
+    alloc[["model", "method"]] = alloc[["model", "method"]].fillna("-")
+    for c in [c for c in alloc.columns if c.startswith("pass_")]:
+        alloc[c] = alloc[c].map(_pass_text)
+    return alloc
+
+
 @alloc_app.command("forecast")
 @_expected_errors
 def alloc_forecast(market: str = typer.Option(..., help="us"),
@@ -361,10 +369,7 @@ def alloc_forecast(market: str = typer.Option(..., help="us"),
                  "check_bind_share = share of train anchors where the check cut the scale")
     typer.echo("forecast (unprefixed = with_stocks pool, etf_ = ETFs only; train anchors):")
     _show3(out["forecast"])
-    alloc = out["alloc"].copy()
-    alloc[["model", "method"]] = alloc[["model", "method"]].fillna("-")
-    for c in [c for c in alloc.columns if c.startswith("pass_")]:
-        alloc[c] = alloc[c].map(_pass_text)
+    alloc = _alloc_display(out["alloc"])
     typer.echo("alloc (pass_* against SPY and the same model's raw `none`; unknown = not "
                "decidable, not a pass; candidate = calibrated setting - the `none` rows and "
                "the baselines are comparison rows only, so their pass_all is unknown):")
@@ -386,3 +391,46 @@ def alloc_forecast(market: str = typer.Option(..., help="us"),
         typer.echo(f"{sid}: regime_h {attrs['regime_h']} | regime_twc_rows "
                    f"{attrs['regime_twc_rows']} | regime_twc_rows_by_h "
                    f"{attrs['regime_twc_rows_by_h']}")
+
+
+@alloc_app.command("validate")
+@_expected_errors
+def alloc_validate(market: str = typer.Option(..., help="us")):
+    """Run every setting once on the valid period with the train-frozen choices (regime h,
+    z statistics, config upper_tol), PBO and recommendations; bumps validate_runs and
+    appends one experiment-log row per setting x variant (only when the run succeeds)."""
+    from autotrade.alloc import run as alloc_run
+    out = alloc_run.validate_run(market, progress=lambda m: typer.echo(m, err=True))
+    (t0, t1), (v0, v1) = out["train"], out["valid"]
+    typer.echo(f"alloc {market}: valid {v0} ~ {v1} | {out['n_anchors']} valid anchors "
+               f"(+{out['n_warmup_anchors']} warm-up / train anchors: fit / score history "
+               f"only) | {out['n_symbols']} symbols | frozen on train {t0} ~ {t1}")
+    typer.echo(_upper_tol_text(out["upper_tol"], "config", market)
+               + " | rule A; check_bind_share = share of valid anchors where the check cut "
+                 "the scale")
+    typer.echo("forecast (unprefixed = with_stocks pool, etf_ = ETFs only; valid anchors):")
+    _show3(out["forecast"])
+    typer.echo("alloc (valid period; pass_* against SPY and the same model's raw `none`; "
+               "unknown = not decidable, not a pass; pbo = its variant's PBO on candidate "
+               "rows):")
+    _show3(_alloc_display(out["alloc"]))
+    typer.echo(f"closed_out total over all runs (spy / 6040 counted once): "
+               f"{out['closed_out_total']}")
+    by = ", ".join(f"{m} {n}" for m, n in out["fallbacks_by_model"].items())
+    typer.echo(f"fallbacks (stand-in rows, valid anchors): {out['fallbacks']} ({by})")
+    miss = out["missing_dividends"]
+    typer.echo(f"missing dividends ({len(miss)}): {', '.join(miss) or '-'}")
+    typer.echo("regime h and z statistics are frozen from the train period (train_run's "
+               "choice per variant, fit_end = train end):")
+    for sid, by_v in out["regime"].items():
+        typer.echo(f"{sid}: " + ", ".join(f"{v} h={d['h']:g}" for v, d in by_v.items()))
+    pbo = out["pbo"]
+    typer.echo(f"PBO with_stocks: {pbo['with_stocks']:.3f} (decision; max "
+               f"{out['pbo_max']:g}) | etf_only: {pbo['etf_only']:.3f} (reported only)")
+    rec = out["recommended"]
+    typer.echo("recommended (with_stocks, pass_all, by valid Sharpe, at most 3): "
+               + (", ".join(rec) if rec else "(none)"))
+    typer.echo(f"validate_runs: {out['validate_runs']} | logged {out['n_log_rows']} rows "
+               f"(stage alloc_validate)")
+    typer.echo("next: `alloc verify --final` opens the sealed period once and for all - it "
+               "needs explicit user confirmation and does not exist yet.")

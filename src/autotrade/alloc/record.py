@@ -18,6 +18,28 @@ from autotrade.validate.experiments import ExperimentLog
 _IDENTITY = ("setting", "model", "method", "alpha", "variant")
 
 
+def _swing_copy(market: str) -> period_store.PeriodRecord:
+    """The alloc record built from the swing record, in memory only."""
+    swing = period_store.load_record(pipeline.periods_path("swing", market))
+    if swing is None:
+        raise pipeline.LabError(f"no swing period record for {market}: run `lab screen` "
+                                "(swing) first; the alloc periods are copied from it")
+    return period_store.PeriodRecord(
+        "alloc", market, swing.periods, swing.data_cutoff,
+        datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        cycle=swing.cycle, validate_runs=0, history=())
+
+
+def pending_alloc_record(market: str) -> tuple[period_store.PeriodRecord, bool]:
+    """(record, exists): the stored alloc record, else the copy of the swing record that
+    alloc_record(create=True) would write. Nothing is written - a validate run reads its
+    boundaries here and creates the file only after all computation succeeded."""
+    rec = period_store.load_record(pipeline.periods_path("alloc", market))
+    if rec is not None:
+        return rec, True
+    return _swing_copy(market), False
+
+
 def alloc_record(market: str, create: bool = False) -> period_store.PeriodRecord:
     path = pipeline.periods_path("alloc", market)
     rec = period_store.load_record(path)
@@ -26,14 +48,7 @@ def alloc_record(market: str, create: bool = False) -> period_store.PeriodRecord
     if not create:
         raise pipeline.LabError(f"no alloc period record for {market}: run `lab alloc validate` "
                                 "to create it")
-    swing = period_store.load_record(pipeline.periods_path("swing", market))
-    if swing is None:
-        raise pipeline.LabError(f"no swing period record for {market}: run `lab screen` "
-                                "(swing) first; the alloc periods are copied from it")
-    rec = period_store.PeriodRecord(
-        "alloc", market, swing.periods, swing.data_cutoff,
-        datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        cycle=swing.cycle, validate_runs=0, history=())
+    rec = _swing_copy(market)
     period_store.save_record(path, rec)
     return rec
 

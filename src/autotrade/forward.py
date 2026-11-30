@@ -101,6 +101,8 @@ def _write_once(path: Path, rec: dict) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(rec, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
         os.link(tmp, path)                       # fails if the file appeared meanwhile
     finally:
         Path(tmp).unlink(missing_ok=True)

@@ -37,7 +37,8 @@ with_stocks row's pass_all is True (decision variant; etf_only is reported).
 Writes, only after the evaluation succeeded and every line is serialized: 2 experiment-log
 rows (stage "final", family "alloc", one per variant, both carrying the decision `passed`),
 then the metrics-only card research/cards/alloc-{market}-{hash}.md. A failure after the
-ticket opened leaves the ticket (the look happened) and raises SealOpenedError.
+ticket opened leaves the ticket (the look happened) and raises SealOpenedError; an interrupt
+(Ctrl-C) raises SealOpenedInterrupt, a KeyboardInterrupt with the same message.
 """
 from __future__ import annotations
 
@@ -78,6 +79,10 @@ SURVIVORSHIP = ("생존편향(사용자 결정 A): 토스 저장소에 상장폐
 
 class SealOpenedError(pipeline.LabError):
     """The seal ticket was opened, then the run failed: the ticket stays used."""
+
+
+class SealOpenedInterrupt(KeyboardInterrupt):
+    """Interrupted after the seal ticket was opened: the ticket stays used."""
 
 
 def card_path(market: str, rule_id: str) -> Path:
@@ -395,11 +400,12 @@ def verify_final(market: str, setting: str, progress: Callable[[str], None] | No
                            data_cutoff=rec.data_cutoff.isoformat(),
                            n_symbols=len(stored_symbols(market)), cycle=rec.cycle,
                            allowed_rules=allowed)      # before any sealed price is read
-    remaining = registry.max_per_pocket_market - sum(
-        t.cycle == rec.cycle for t in registry.tickets(POCKET, market))
-    say(f"seal opened for {POCKET}/{market} {rule_id} ({sid}) at {ticket.opened_at}")
     logged = False
+    remaining = registry.max_per_pocket_market - len(used) - 1
     try:
+        remaining = registry.max_per_pocket_market - sum(
+            t.cycle == rec.cycle for t in registry.tickets(POCKET, market))
+        say(f"seal opened for {POCKET}/{market} {rule_id} ({sid}) at {ticket.opened_at}")
         panel = alloc_run.load_run_panel(market, cfg, sealed[1])
         part = registry.load_sealed(panel, rec.periods, ticket)   # validates the ticket
         if part.close.empty or part.close.index.max() != pd.Timestamp(sealed[1]):
@@ -418,13 +424,18 @@ def verify_final(market: str, setting: str, progress: Callable[[str], None] | No
         out_path = card_path(market, rule_id)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(card, encoding="utf-8")
-    except Exception as e:
+    except BaseException as e:
         state = ("the final log rows were written but the card was not"
                  if logged else "no final log row was written")
-        raise SealOpenedError(
-            f"the seal WAS opened for {POCKET}/{market} {rule_id} ({sid}) at "
-            f"{ticket.opened_at} - the ticket stays used ({remaining} remaining) - but the "
-            f"run failed: {type(e).__name__}: {e}; {state}") from e
+        message = (f"the seal WAS opened for {POCKET}/{market} {rule_id} ({sid}) at "
+                   f"{ticket.opened_at} - the ticket stays used ({remaining} remaining) - "
+                   f"but the run failed: {type(e).__name__}: {e}; {state}")
+        if isinstance(e, Exception):
+            raise SealOpenedError(message) from e
+        if isinstance(e, KeyboardInterrupt):
+            raise SealOpenedInterrupt(message) from e
+        say(message)                      # SystemExit etc.: report, keep the exception
+        raise
     return {"rule_id": rule_id, "setting": sid, "twin": info["twin"], "ticket": ticket,
             "alloc": alloc, "forecast": ev["forecast"], "passed": passed,
             "card_path": out_path, "tickets_remaining": remaining, "sealed": sealed,

@@ -7,19 +7,32 @@ with_stocks `final` log row on the alloc record's sealed period and cycle has `p
 the registration date (market tz), which must lie after the record's data cutoff. Frozen in
 the file: the settings (each with its `none` twin and, for the regime method, the h chosen
 on train), upper_tol, the whole alloc config, the periods, the forecast symbol order of
-the sealed window (the verify run's) and the paper capital
-(lab.capital.paper in KRW, converted once at the synced usd_krw; later FX moves are not
-modelled). Costs are the current ones, as in the other forward test.
+the sealed window (the verify run's) and the paper capital (lab.capital.paper in KRW).
+Costs are the current ones, as in the other forward test.
 
-`run` reads that file and the stored data (never the experiment log or the seal registry) and
-writes nothing to research/. It evaluates the registered rules from the start to the latest
-bar stored for every ETF and the cash symbol, through run.evaluate_window: weekly anchors from
-the start whose fill day (the next trading day) is stored, each using data up to the anchor
-only; walk-forward refits and calibration scores use realized labels only; earlier history
-(train, valid, sealed) is warm-up. The pooled models bag rows, so their fits depend on the
-symbols' order: the registered sealed-window order comes first and later pool members are
-appended as they join. Forecasts over the sealed window therefore equal the verify run's
-(same stored data), and a later universe change does not alter the fits of earlier quarters.
+FX. research/ is public and the synced usd_krw is Toss data, so neither the rate nor
+anything it can be derived from goes into the registration. The rate and the converted
+capital go into a gitignored local file, <data root>/forward/alloc-{market}-{id}.json, tied
+to the registration by its random registration_id. The capital is converted once; later FX
+moves are not modelled. The local file is written first and under a name of its own, so a
+failed or raced registration leaves at most an unused local file, never a registration
+without one. `run` takes the capital from that file only and raises LabError when it is
+missing or does not match the registration (a new rate is never used instead).
+
+Notice. Registration happens once, so `register` also returns plain lines (never written):
+how many settings it registers, how many alloc seal tickets the cycle has and which
+recommended settings of the latest validate run have no `final` row.
+
+`run` reads those two files and the stored data (never the experiment log or the seal
+registry) and writes nothing to research/. It evaluates the registered rules from the start
+to the latest bar stored for every ETF and the cash symbol, through run.evaluate_window:
+weekly anchors from the start whose fill day (the next trading day) is stored, each using data
+up to the anchor only; walk-forward refits and calibration scores use realized labels only;
+earlier history (train, valid, sealed) is warm-up. The pooled models bag rows, so their fits
+depend on the symbols' order: the registered sealed-window order comes first and later pool
+members are appended as they join. Forecasts over the sealed window therefore equal the
+verify run's (same stored data), and a later universe change does not alter the fits of
+earlier quarters.
 Dividends: register and run use a forward-only cache (<alloc cache>/forward/, seeded from the
 shared cache, which is never written) that refetches every time and only appends ex-dates
 after the last cached one, so new distributions reach the total returns.
@@ -34,25 +47,32 @@ from __future__ import annotations
 
 import json
 import math
+import secrets
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 import pandas as pd
 
+from autotrade import forward as base_forward
 from autotrade import pipeline
 from autotrade.alloc import record as rec_mod
 from autotrade.alloc import run as alloc_run
 from autotrade.alloc.config import AllocConfig, load_alloc_config
+from autotrade.alloc.final import DECISION_VARIANT, latest_validate
 from autotrade.alloc.targets import purge, weekly_anchors
 from autotrade.config import load_lab, load_market, load_synced
-from autotrade.data.store import stored_dates, trading_dates
+from autotrade.data.store import data_root, stored_dates, trading_dates
 from autotrade.forward import _write_once, forward_path
 from autotrade.validate.experiments import ExperimentLog
 from autotrade.validate.periods import PeriodError
+from autotrade.validate.seal import SealRegistry
 
 POCKET = "alloc"
 BENCHMARK = alloc_run.MARKET_SYMBOL
+# the registration fields the local FX file repeats; run requires them to be equal
+LOCAL_KEYS = ("registration_id", "pocket", "market", "start", "registered_at", "capital_krw")
 ROW_METRICS = ("exceed_rate", "mdd", "sharpe", "cvar95", "turnover", "cash_share",
                "check_bind_share", "closed_out")
 
@@ -61,17 +81,23 @@ def _today(market: str) -> date:
     return pipeline.market_today(market).date()
 
 
+def _final_decisions(market: str, rec) -> list[dict]:
+    """The with_stocks `final` log rows on the record's sealed period and cycle."""
+    sealed = [d.isoformat() for d in rec.periods.sealed]
+    rows = ExperimentLog(pipeline.experiments_path()).rows(POCKET, market)
+    return [r for r in rows[rows["stage"] == "final"].to_dict("records")
+            if r["family"] == POCKET and list(r["period"]) == sealed
+            and r["metrics"].get("cycle") == rec.cycle
+            and r["params"].get("variant") == DECISION_VARIANT]
+
+
 def _passed_settings(market: str, rec, u_tol: float) -> list[dict]:
     """One entry per setting with a passed with_stocks `final` row on the record's sealed
     period and cycle, in log order."""
-    sealed = [d.isoformat() for d in rec.periods.sealed]
-    rows = ExperimentLog(pipeline.experiments_path()).rows(POCKET, market)
     out: dict[str, dict] = {}
-    for r in rows[rows["stage"] == "final"].to_dict("records"):
+    for r in _final_decisions(market, rec):
         p, m = r["params"], r["metrics"]
-        if not (r["family"] == POCKET and list(r["period"]) == sealed
-                and m.get("cycle") == rec.cycle and m.get("passed") is True
-                and p.get("variant") == "with_stocks"):
+        if m.get("passed") is not True:
             continue
         model, method, alpha = p["model"], p["method"], float(p["alpha"])
         sid = alloc_run.setting_id(model, method, alpha)
@@ -89,9 +115,73 @@ def _passed_settings(market: str, rec, u_tol: float) -> list[dict]:
     return list(out.values())
 
 
+def _notice(market: str, rec, n_settings: int) -> list[str]:
+    """What the user should know about a registration that cannot be extended."""
+    limit = load_lab().criteria.max_final_candidates
+    registry = SealRegistry(pipeline.seal_path(), limit)
+    opened = sum(t.cycle == rec.cycle for t in registry.tickets(POCKET, market))
+    latest = latest_validate(market, tuple(d.isoformat() for d in rec.periods.valid))
+    verified = {alloc_run.setting_id(r["params"]["model"], r["params"]["method"],
+                                     float(r["params"]["alpha"]))
+                for r in _final_decisions(market, rec)}
+    missing = []
+    for p, m in zip(latest["params"], latest["metrics"]):
+        if m.get("recommended") and p.get("variant") == DECISION_VARIANT:
+            sid = alloc_run.setting_id(p["model"], p["method"], float(p["alpha"]))
+            if sid not in verified:
+                missing.append(sid)
+    return [f"notice: registration happens once - registering {n_settings} setting(s); "
+            f"alloc tickets opened in cycle {rec.cycle}: {opened} of {limit}",
+            "notice: recommended by the latest validate run with no `final` row: "
+            f"{', '.join(missing) or 'none'}"
+            + (" - these can never be added to this forward test" if missing else "")]
+
+
+def local_path(market: str, registration_id: str) -> Path:
+    """The gitignored FX file of one registration (see the module docstring)."""
+    return data_root() / "forward" / f"{POCKET}-{market}-{registration_id}.json"
+
+
+def _write_local(path: Path, local: dict) -> None:
+    base_forward._write_once(path, local)          # atomic and fsynced
+
+
+def _local_capital(market: str, capital_krw: float, usd_krw: float) -> float:
+    return capital_krw if load_market(market).currency == "KRW" else capital_krw / usd_krw
+
+
+def load_local(rec: dict) -> dict:
+    """The local FX file of a registration record; LabError when it is missing, unreadable
+    or does not belong to that record."""
+    market, rid = rec["market"], rec.get("registration_id")
+    advice = ("the capital frozen at registration is needed and a newer exchange rate is "
+              "never used instead: restore the file under the data root")
+    if not isinstance(rid, str) or not rid.isalnum():
+        raise pipeline.LabError(f"the forward registration of {POCKET}/{market} has no usable "
+                                "registration_id, so no local forward file can match it")
+    path = local_path(market, rid)
+    if not path.exists():
+        raise pipeline.LabError(f"local forward file {path} is missing: {advice}")
+    try:
+        local = json.loads(path.read_text(encoding="utf-8"))
+        bad = [k for k in LOCAL_KEYS if local[k] != rec[k]]
+        usd_krw, capital = float(local["usd_krw"]), float(local["capital"])
+        if not bad and not (math.isfinite(usd_krw) and usd_krw > 0 and math.isclose(
+                capital, _local_capital(market, rec["capital_krw"], usd_krw))):
+            bad = ["usd_krw / capital"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise pipeline.LabError(f"local forward file {path} is unreadable "
+                                f"({type(e).__name__}): {advice}") from e
+    if bad:
+        raise pipeline.LabError(f"local forward file {path} does not match the registration "
+                                f"({', '.join(bad)}): {advice}")
+    return local
+
+
 def register(market: str, progress: Callable[[str], None] | None = None) -> dict:
     """Freeze the passed settings (see the module docstring); refuses a second
-    registration. -> the written record."""
+    registration. -> the written record plus `local` (the FX file's content) and `notice`
+    (lines for the user); neither is part of the research file."""
     say = progress or (lambda msg: None)
     pipeline._check_market(market)
     pipeline._refuse_limited(market)
@@ -125,19 +215,28 @@ def register(market: str, progress: Callable[[str], None] | None = None) -> dict
     for s in settings:
         if s["method"] == "regime":
             s["regime_h"] = {v: float(h) for v, h in frozen["regime_h"][s["setting"]].items()}
-    synced = load_synced()
+    usd_krw = load_synced().usd_krw
     capital_krw = load_lab().capital["paper"]
+    notice = _notice(market, rec, len(settings))
     out = {"version": 1, "pocket": POCKET, "market": market, "start": start.isoformat(),
+           "registration_id": secrets.token_hex(16),
            "registered_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
            "data_cutoff": rec.data_cutoff.isoformat(), "cycle": rec.cycle,
            **{k: [d.isoformat() for d in getattr(rec.periods, k)]
               for k in ("train", "valid", "sealed")},
-           "capital_krw": capital_krw, "usd_krw": synced.usd_krw,
-           "capital": capital_krw * pipeline._currency_per_krw(load_market(market), synced),
+           "capital_krw": capital_krw,
            "scenario": "paper", "benchmark": BENCHMARK, "upper_tol": u_tol,
            "config": asdict(cfg), "settings": settings, "symbol_order": order}
-    _write_once(path, out)
-    return json.loads(path.read_text(encoding="utf-8"))
+    local = {**{k: out[k] for k in LOCAL_KEYS}, "usd_krw": usd_krw,
+             "capital": _local_capital(market, capital_krw, usd_krw)}
+    # local first: a registration must never exist without its FX file
+    _write_local(local_path(market, out["registration_id"]), local)
+    try:
+        _write_once(path, out)
+    except FileExistsError as e:
+        raise pipeline.LabError(f"forward test {POCKET}/{market} already registered "
+                                f"({path.name}); its rules are frozen") from e
+    return {**json.loads(path.read_text(encoding="utf-8")), "local": local, "notice": notice}
 
 
 def load_record(market: str) -> dict:
@@ -191,9 +290,9 @@ def run(market: str, progress: Callable[[str], None] | None = None) -> dict:
     pipeline._check_market(market)
     pipeline._refuse_limited(market)
     rec = load_record(market)
+    capital = float(load_local(rec)["capital"])
     cfg = registered_config(rec)
     start = pd.Timestamp(rec["start"])
-    capital = float(rec["capital"])
     last = _last_bar(market, cfg)
     empty = pd.Series(dtype=float, name="equity")
     out = {"record": rec, "start": rec["start"], "last_bar": last, "message": None,

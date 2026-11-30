@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from autotrade import pipeline
@@ -20,8 +21,9 @@ from autotrade.cli import app
 from autotrade.data import store
 from autotrade.validate import periods as period_store
 from autotrade.validate.experiments import ExperimentLog
+from autotrade.validate.seal import SealRegistry
 from tests.fixtures import make_panel
-from tests.test_alloc_run import CFG, SEALED, SYMBOLS, TRAIN, _listing
+from tests.test_alloc_run import CFG, SEALED, SYMBOLS, TRAIN, VALID, _listing
 from tests.test_alloc_validate import U, _env, _set_upper_tol
 
 A, B, R = "hv|rolling|0.90", "ewma|time|0.95", "hv|regime|0.90"
@@ -81,14 +83,15 @@ def test_register_freezes_the_passed_settings(tmp_path, monkeypatch):
     research = _setup(tmp_path, monkeypatch, settings=(A,))
     _finals(B, passed=False)
     rec = alloc_forward.register("us")
-    assert rec == _record(research)
+    local, notice = rec.pop("local"), rec.pop("notice")
+    assert rec == _record(research) and notice
     assert [s["setting"] for s in rec["settings"]] == [A]
     s = rec["settings"][0]
     assert s["rule_id"] == rec_mod.alloc_rule_id(A, U) and s["twin"] == "hv|none|0.90"
     assert rec["start"] == START.isoformat() and rec["upper_tol"] == U
     assert rec["data_cutoff"] == SEALED[1].isoformat() and rec["benchmark"] == "SPY"
-    assert rec["capital_krw"] == 5_000_000 and rec["usd_krw"] == 1380.0
-    assert rec["capital"] == pytest.approx(CAPITAL)
+    assert rec["capital_krw"] == 5_000_000
+    assert local["usd_krw"] == 1380.0 and local["capital"] == pytest.approx(CAPITAL)
     assert rec["train"] == [TRAIN[0].isoformat(), TRAIN[1].isoformat()]
     assert rec["config"]["target_vol"] == CFG.target_vol and rec["config"]["etfs"] == CFG.etfs
 
@@ -167,6 +170,197 @@ def test_register_refuses_limited_data(tmp_path, monkeypatch):
     pipeline.limited_marker("us").parent.mkdir(parents=True, exist_ok=True)
     pipeline.limited_marker("us").touch()
     _refused(research, "partial universe")
+
+
+# ---------------------------------------------------------------- FX stays out of research/
+def _local_files() -> list[Path]:
+    return sorted((store.data_root() / "forward").glob("*.json"))
+
+
+def _walk(v):
+    if isinstance(v, dict):
+        for k, x in v.items():
+            yield k, None
+            yield from _walk(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _walk(x)
+    else:
+        yield None, v
+
+
+def _set_usd_krw(root: Path, value: float) -> None:
+    f = root / "synced.yaml"
+    d = yaml.safe_load(f.read_text())
+    d["usd_krw"] = value
+    f.write_text(yaml.safe_dump(d))
+
+
+def test_registration_file_holds_nothing_fx_derived(tmp_path, monkeypatch):
+    research = _setup(tmp_path, monkeypatch)
+    alloc_forward.register("us")
+    rec = _record(research)
+    assert not {"usd_krw", "capital"} & set(rec)
+    for key, value in _walk(rec):
+        assert key is None or ("usd" not in key.lower() and key != "capital"), key
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            for secret in (1380.0, 1 / 1380.0, CAPITAL):
+                assert not math.isclose(value, secret, rel_tol=1e-3), value
+    for p in research.rglob("*"):
+        if p.is_file():
+            assert "usd_krw" not in p.read_text(encoding="utf-8"), p.name
+
+
+def test_local_fx_file_round_trip(tmp_path, monkeypatch):
+    """The rate frozen at registration is kept under the data root; run uses it, not a later
+    synced rate."""
+    research = _setup(tmp_path, monkeypatch)
+    out = alloc_forward.register("us")
+    [path] = _local_files()
+    assert path.is_relative_to(tmp_path / "data")
+    local = json.loads(path.read_text(encoding="utf-8"))
+    assert local == out["local"]
+    rec = _record(research)
+    for k in ("registration_id", "pocket", "market", "start", "registered_at",
+              "capital_krw"):
+        assert local[k] == rec[k], k
+    assert local["usd_krw"] == 1380.0 and local["capital"] == pytest.approx(CAPITAL)
+    _set_usd_krw(tmp_path, 2000.0)
+    _extend("2017-07-14")
+    ran = alloc_forward.run("us")
+    assert ran["capital"] == pytest.approx(CAPITAL)
+    assert ran["equity"].iloc[0] == pytest.approx(CAPITAL)
+
+
+def test_run_without_the_local_fx_file(tmp_path, monkeypatch):
+    research = _setup(tmp_path, monkeypatch)
+    alloc_forward.register("us")
+    [path] = _local_files()
+    path.unlink()
+    _set_usd_krw(tmp_path, 2000.0)
+    before = _listing(research)
+    with pytest.raises(pipeline.LabError, match="local forward file .* missing"):
+        alloc_forward.run("us")
+    r = CliRunner().invoke(app, ["alloc", "forward", "run", "--market", "us"])
+    assert r.exit_code == 1 and "missing" in r.output
+    assert _listing(research) == before and not _local_files()
+
+
+@pytest.mark.parametrize("change", [
+    {"registration_id": "0" * 32}, {"start": "2017-07-04"}, {"capital_krw": 1},
+    {"market": "kr"}, {"registered_at": "2000-01-01T00:00:00+00:00"},
+    {"usd_krw": 1500.0}, {"capital": 1.0}, {"usd_krw": 0}, {"usd_krw": "x"}, None])
+def test_run_refuses_a_mismatched_local_fx_file(tmp_path, monkeypatch, change):
+    _setup(tmp_path, monkeypatch)
+    alloc_forward.register("us")
+    [path] = _local_files()
+    if change is None:
+        path.write_text("{broken", encoding="utf-8")
+    else:
+        local = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**local, **change}), encoding="utf-8")
+    with pytest.raises(pipeline.LabError, match="local forward file"):
+        alloc_forward.run("us")
+
+
+def test_run_refuses_a_registration_without_an_id(tmp_path, monkeypatch):
+    research = _setup(tmp_path, monkeypatch)
+    alloc_forward.register("us")
+    rec = _record(research)
+    del rec["registration_id"]
+    (research / "forward-alloc-us.json").write_text(json.dumps(rec), encoding="utf-8")
+    with pytest.raises(pipeline.LabError, match="local forward file"):
+        alloc_forward.run("us")
+
+
+@pytest.mark.parametrize("failing", ["_write_local", "_write_once"])
+def test_register_failure_is_recoverable(tmp_path, monkeypatch, failing):
+    """A failed write leaves no registration; registering again works."""
+    research = _setup(tmp_path, monkeypatch)
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+    with monkeypatch.context() as mp:
+        mp.setattr(alloc_forward, failing, boom)
+        with pytest.raises(OSError, match="disk full"):
+            alloc_forward.register("us")
+    assert not (research / "forward-alloc-us.json").exists()
+    alloc_forward.register("us")
+    _extend("2017-07-14")
+    assert alloc_forward.run("us")["capital"] == pytest.approx(CAPITAL)
+
+
+def test_losing_a_registration_race_keeps_the_winners_local_file(tmp_path, monkeypatch):
+    """A second register that passed the exists() check cannot break the first one."""
+    research = _setup(tmp_path, monkeypatch)
+    real = alloc_forward._write_once
+
+    def raced(path, rec):
+        monkeypatch.setattr(alloc_forward, "_write_once", real)
+        alloc_forward.register("us")                       # the winner, in between
+        _set_usd_krw(tmp_path, 2000.0)
+        real(path, rec)
+    monkeypatch.setattr(alloc_forward, "_write_once", raced)
+    with pytest.raises(pipeline.LabError, match="already registered"):
+        alloc_forward.register("us")
+    _extend("2017-07-14")
+    assert alloc_forward.run("us")["capital"] == pytest.approx(CAPITAL)
+
+
+# ---------------------------------------------------------------- registration notice
+def _validate_row(setting, recommended=True, variant="with_stocks"):
+    model, method, alpha = setting.split("|")
+    params = {"model": model, "method": method, "alpha": float(alpha), "upper_tol": U,
+              "variant": variant}
+    metrics = {"validate_runs": 1, "recommended": recommended}
+    line = ExperimentLog.format_row(
+        "alloc", "us", "alloc", rec_mod.alloc_rule_id(setting, U), params, "alloc_validate",
+        (VALID[0].isoformat(), VALID[1].isoformat()), metrics)
+    ExperimentLog(pipeline.experiments_path()).append_lines([line])
+
+
+def test_register_notice_names_what_can_never_be_added(tmp_path, monkeypatch):
+    """A passed, B recommended but never verified, R verified and failed, one setting not
+    recommended: only B is listed as lacking a final row."""
+    research = _setup(tmp_path, monkeypatch, settings=(A,))
+    _finals(R, passed=False)
+    for s in (A, B, R):
+        _validate_row(s)
+    _validate_row("garch|time|0.90", recommended=False)
+    _validate_row("har|time|0.90", variant="etf_only")
+    registry = SealRegistry(pipeline.seal_path())
+    registry.open("alloc", "us", rec_mod.alloc_rule_id(A, U))
+    registry.open("alloc", "us", "alloc:oldcycle", cycle=2)
+    registry.open("swing", "us", "swing:other")
+    seal = pipeline.seal_path().read_bytes()
+    out = alloc_forward.register("us")
+    text = "\n".join(out["notice"])
+    assert "registering 1 setting" in text
+    assert "alloc tickets opened in cycle 1: 1 of 3" in text
+    assert f"no `final` row: {B}" in text and "never be added" in text
+    for other in (R, "garch|time|0.90", "har|time|0.90"):
+        assert other not in text
+    assert [s["setting"] for s in out["settings"]] == [A]
+    assert "notice" not in _record(research)
+    assert pipeline.seal_path().read_bytes() == seal
+
+
+def test_cli_register_prints_the_notice(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, settings=(A,))
+    _validate_row(A)
+    _validate_row(B)
+    r = CliRunner().invoke(app, ["alloc", "forward", "register", "--market", "us"])
+    assert r.exit_code == 0, (r.output, r.exception)
+    for text in ("registering 1 setting", "cycle 1: 0 of 3", f"no `final` row: {B}",
+                 "never be added", "3,623.19 USD"):
+        assert text in r.output, text
+
+
+def test_register_notice_without_a_missing_recommendation(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, settings=(A,))
+    _validate_row(A)
+    text = "\n".join(alloc_forward.register("us")["notice"])
+    assert "no `final` row: none" in text
 
 
 # ---------------------------------------------------------------- run

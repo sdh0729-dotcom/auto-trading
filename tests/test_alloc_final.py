@@ -394,6 +394,40 @@ def test_crash_after_open_keeps_ticket_writes_no_rows(tmp_path, monkeypatch):
     assert len(_registry().tickets("alloc", "us")) == 2 and _final_rows().empty
 
 
+@pytest.mark.parametrize("where", ["backtest", "right_after_open"])
+def test_interrupt_after_open_says_the_seal_was_opened(tmp_path, monkeypatch, where):
+    research = _store(tmp_path, monkeypatch)
+    if where == "backtest":
+        real = alloc_run.run_backtest
+
+        def boom(weights, panel, r_total, cm, start, end, **k):
+            if pd.Timestamp(start) == pd.Timestamp(SEALED[0]):     # the sealed run only
+                raise KeyboardInterrupt
+            return real(weights, panel, r_total, cm, start, end, **k)
+        monkeypatch.setattr(alloc_run, "run_backtest", boom)
+        say = None
+    else:
+        def say(msg):                    # the first message after the ticket is opened
+            if msg.startswith("seal opened"):
+                raise KeyboardInterrupt
+        real_verify = alloc_final.verify_final
+        monkeypatch.setattr(alloc_final, "verify_final",
+                            lambda m, s, progress=None: real_verify(m, s, progress=say))
+    with pytest.raises(KeyboardInterrupt, match="seal WAS opened") as e:
+        alloc_final.verify_final("us", A, progress=say)
+    assert "no final log row was written" in str(e.value)
+    assert "KeyboardInterrupt" in str(e.value)
+    assert isinstance(e.value.__cause__, KeyboardInterrupt)
+    assert [t.rule_id for t in _registry().tickets("alloc", "us")] == [
+        rec_mod.alloc_rule_id(A, U)]
+    assert _final_rows().empty and not (research / "cards").exists()
+    r = CliRunner().invoke(app, ["alloc", "verify", "--final", "--market", "us", "--setting",
+                                 B, "--i-confirm-opening-the-seal"])
+    assert r.exit_code != 0 and "seal WAS opened" in r.output, (r.output, r.exception)
+    assert "no final log row was written" in r.output
+    assert len(_registry().tickets("alloc", "us")) == 2 and _final_rows().empty
+
+
 def test_crash_serializing_writes_no_rows(tmp_path, monkeypatch):
     research = _store(tmp_path, monkeypatch)
     real = alloc_final._final_rows

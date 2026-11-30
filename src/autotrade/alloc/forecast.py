@@ -24,8 +24,10 @@ Regime calibration uses the train-frozen h (the registered one for a registered 
 else run.frozen_choices) and z statistics from rows ending by the train end, with the
 with_stocks choice; asof before the train end is refused.
 
-Seal. With an alloc period record, valid end < asof <= data cutoff is refused unless the
-current cycle already opened an alloc seal ticket for the market.
+Seal. With an alloc period record, every asof after the valid end is refused unless the
+current cycle already opened an alloc seal ticket for the market: such a call reads the
+sealed window (also for asof after the data cutoff, through its history and calibration).
+The refusal comes before any price read. Without a record nothing is sealed.
 
 Dividends come from the forward-only cache (dividends.load_forward_dividends: refetched on
 every call; the shared cache and research/ are never written).
@@ -66,7 +68,8 @@ def upper_vol(symbol: str, asof: date, alpha: float = 0.90, market: str = "us",
     <= asof, from data <= asof only (see the module docstring). NaN when the symbol has no
     stored data or no bar at the anchor, the week is not stored, or the history is too short
     (no forecast, or fewer than MIN_SCORES scores for a calibrated method). LabError: bad
-    setting or alpha, the sealed window without a ticket, regime before the train end."""
+    setting or alpha, asof after the valid end without a seal ticket, regime before the
+    train end."""
     pipeline._check_market(market)
     pipeline._refuse_limited(market)
     asof = pd.Timestamp(asof).date()
@@ -132,15 +135,16 @@ def _alloc_record(market: str) -> period_store.PeriodRecord | None:
 
 
 def _guard_seal(market: str, rec, asof: date) -> None:
-    """LabError for an asof in the unopened sealed window; reads no price."""
-    if rec is None or not rec.periods.valid[1] < asof <= rec.data_cutoff:
+    """LabError for an asof after the valid end while the seal is unopened; reads no
+    price."""
+    if rec is None or asof <= rec.periods.valid[1]:
         return
     registry = SealRegistry(pipeline.seal_path(), load_lab().criteria.max_final_candidates)
     if not any(t.cycle == rec.cycle for t in registry.tickets("alloc", market)):
         raise pipeline.LabError(
-            f"{asof} is in the sealed window of alloc/{market} ({rec.periods.valid[1]} < "
-            f"asof <= {rec.data_cutoff}) and the seal is not opened in cycle {rec.cycle}: "
-            "upper_vol reads nothing there before `lab alloc verify --final`")
+            f"asof {asof} is after the valid end {rec.periods.valid[1]} of alloc/{market}, "
+            f"so it reads the sealed window, and the seal is not opened in cycle "
+            f"{rec.cycle}: upper_vol reads nothing there before `lab alloc verify --final`")
 
 
 def _resolve(market: str, cfg: AllocConfig, rec, reg, alpha: float,

@@ -297,6 +297,7 @@ def test_regime_uses_the_registered_h(tmp_path, monkeypatch):
 def test_forward_anchors_use_the_registered_symbol_order(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch, settings=("qlgbm|time|0.90",))
     rec = alloc_forward.register("us")
+    SealRegistry(pipeline.seal_path()).open("alloc", "us", "alloc:mine")
     _extend("2017-07-14")
     seen = []
     real = fcst.walk_forward
@@ -327,8 +328,9 @@ def _no_price_reads(mp):
         mp.setattr(mod, name, boom)
 
 
-@pytest.mark.parametrize("asof", [date(2017, 4, 1), date(2017, 5, 17), SEALED[1]])
-def test_sealed_window_is_refused_without_a_ticket(tmp_path, monkeypatch, asof):
+@pytest.mark.parametrize("asof", [date(2017, 4, 1), date(2017, 5, 17), SEALED[1],
+                                  date(2017, 7, 1), date(2017, 7, 14), date(2030, 1, 4)])
+def test_after_the_valid_end_is_refused_without_a_ticket(tmp_path, monkeypatch, asof):
     _write_env(tmp_path, monkeypatch)
     rec_mod.alloc_record("us", create=True)
     _no_price_reads(monkeypatch)
@@ -353,10 +355,25 @@ def test_seal_ticket_of_the_current_cycle_allows_the_window(tmp_path, monkeypatc
     assert pipeline.seal_path().read_bytes() == before
 
 
-def test_valid_end_and_live_dates_need_no_ticket(tmp_path, monkeypatch):
+def test_valid_end_needs_no_ticket(tmp_path, monkeypatch):
     _write_env(tmp_path, monkeypatch)
     rec_mod.alloc_record("us", create=True)
     assert fcst.upper_vol("SPY", VALID[1]) > 0
+    assert not pipeline.seal_path().exists()
+
+
+def test_dates_after_the_data_cutoff_need_a_ticket_too(tmp_path, monkeypatch):
+    """Their anchor and history reach into the sealed window."""
+    _write_env(tmp_path, monkeypatch)
+    rec_mod.alloc_record("us", create=True)
     _extend("2017-07-14")
-    assert fcst.upper_vol("SPY", date(2017, 7, 14)) > 0         # after the data cutoff
+    with pytest.raises(pipeline.LabError, match="seal"):
+        fcst.upper_vol("SPY", date(2017, 7, 14))
+    SealRegistry(pipeline.seal_path()).open("alloc", "us", "alloc:mine")
+    assert fcst.upper_vol("SPY", date(2017, 7, 14)) > 0
+
+
+def test_without_an_alloc_record_nothing_is_guarded(tmp_path, monkeypatch):
+    _write_env(tmp_path, monkeypatch)
+    assert fcst.upper_vol("SPY", date(2017, 5, 17)) > 0
     assert not pipeline.seal_path().exists()

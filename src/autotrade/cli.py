@@ -478,7 +478,12 @@ def alloc_verify(final: bool = typer.Option(False, "--final",
                    err=True)
         raise typer.Exit(1)
     from autotrade.alloc import final as alloc_final
-    out = alloc_final.verify_final(market, setting, progress=lambda m: typer.echo(m, err=True))
+    try:
+        out = alloc_final.verify_final(market, setting,
+                                       progress=lambda m: typer.echo(m, err=True))
+    except alloc_final.SealOpenedInterrupt as e:
+        typer.echo(f"error: {e}", err=True)
+        raise                                    # still an interrupt: the command aborts
     t, (s0, s1) = out["ticket"], out["sealed"]
     typer.echo(f"seal opened: alloc/{market} {out['rule_id']} ({out['setting']}) at "
                f"{t.opened_at} | sealed {s0} ~ {s1} | tickets remaining for alloc/{market} "
@@ -512,10 +517,12 @@ def alloc_forward_register(market: str = typer.Option(..., help="us")):
     (once per market)."""
     from autotrade.alloc import forward as alloc_forward
     rec = alloc_forward.register(market, progress=lambda m: typer.echo(m, err=True))
+    for line in rec["notice"]:
+        typer.echo(line)
     typer.echo(f"forward test alloc/{market} from {rec['start']}: "
                + ", ".join(f"{s['setting']} ({s['rule_id']})" for s in rec["settings"])
                + f" | upper_tol {rec['upper_tol']:g} | paper {rec['capital_krw']:,.0f} KRW = "
-                 f"{rec['capital']:,.2f} USD each, benchmark {rec['benchmark']}")
+                 f"{rec['local']['capital']:,.2f} USD each, benchmark {rec['benchmark']}")
 
 
 @forward_app.command("run")

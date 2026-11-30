@@ -66,10 +66,7 @@ def load_dividends(symbols: list[str], refresh: bool = False) -> dict[str, pd.Se
     """ex-date -> cash amount per symbol. Non-empty results are cached. A raised fetch gives
     an empty Series and is recorded in missing_dividends(); an empty-but-successful fetch is
     NOT cached and is recorded in no_dividend_history() (yfinance returns an empty Series on
-    network errors and bad tickers too). A missing yfinance (ImportError) propagates.
-    refresh=True refetches cached symbols too; when that fetch raises or comes back empty,
-    the cached history is returned (and kept) and the symbol is recorded in
-    missing_dividends()."""
+    network errors and bad tickers too). A missing yfinance (ImportError) propagates."""
     out: dict[str, pd.Series] = {}
     for sym in symbols:
         path = cache_dir() / f"{sym}.parquet"
@@ -84,14 +81,7 @@ def load_dividends(symbols: list[str], refresh: bool = False) -> dict[str, pd.Se
             log.warning("dividend fetch failed for %s: %r", sym, e)
             _MISSING.add(sym)
             _NO_HISTORY.discard(sym)
-            out[sym] = (pd.read_parquet(path)["dividend"] if path.exists()
-                        else pd.Series(dtype=float, name="dividend"))
-            continue
-        if s.empty and path.exists():          # refresh came back empty: keep the cache
-            log.warning("dividend refresh of %s returned nothing: using the cache", sym)
-            _MISSING.add(sym)
-            _NO_HISTORY.discard(sym)
-            out[sym] = pd.read_parquet(path)["dividend"]
+            out[sym] = pd.Series(dtype=float, name="dividend")
             continue
         _MISSING.discard(sym)
         if s.empty:
@@ -101,6 +91,53 @@ def load_dividends(symbols: list[str], refresh: bool = False) -> dict[str, pd.Se
         _NO_HISTORY.discard(sym)
         write_parquet_atomic(s.to_frame("dividend"), path)
         out[sym] = s
+    return out
+
+
+def forward_cache_dir() -> Path:
+    return cache_dir() / "forward"
+
+
+def load_forward_dividends(symbols: list[str]) -> dict[str, pd.Series]:
+    """The forward test's dividend histories. The shared cache (the input of validate
+    re-runs and of the verify --final preflight) is only read, never written: each symbol
+    has its own copy under forward_cache_dir(), seeded from the shared cache. Every call
+    refetches; only ex-dates after the last cached one are appended, so cached history never
+    changes (restated, removed or back-dated entries are ignored). A symbol cached nowhere
+    takes the whole fetched history. A fetch that raises, or comes back empty for a cached
+    symbol, keeps the cache and records the symbol in missing_dividends(). A missing
+    yfinance (ImportError) propagates."""
+    out: dict[str, pd.Series] = {}
+    for sym in symbols:
+        path = forward_cache_dir() / f"{sym}.parquet"
+        source = path if path.exists() else cache_dir() / f"{sym}.parquet"
+        old = pd.read_parquet(source)["dividend"] if source.exists() else None
+        try:
+            new = _normalize(_fetch_dividends(sym))
+        except ImportError:
+            raise
+        except Exception as e:
+            log.warning("dividend fetch failed for %s: %r", sym, e)
+            new = None
+        if new is None or (new.empty and old is not None):
+            _MISSING.add(sym)
+            _NO_HISTORY.discard(sym)
+            merged = old
+        else:
+            _MISSING.discard(sym)
+            if new.empty:
+                _NO_HISTORY.add(sym)
+                merged = None
+            else:
+                _NO_HISTORY.discard(sym)
+                merged = new if old is None else pd.concat(
+                    [old, new[new.index > old.index.max()]]).rename("dividend")
+        if merged is None:
+            out[sym] = pd.Series(dtype=float, name="dividend")
+            continue
+        if source != path or not merged.index.equals(old.index):    # seed or append
+            write_parquet_atomic(merged.to_frame("dividend"), path)
+        out[sym] = merged
     return out
 
 

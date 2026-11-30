@@ -6,7 +6,8 @@ with_stocks `final` log row on the alloc record's sealed period and cycle has `p
 (none -> LabError); the row's upper_tol and rule_id must still match the config. The start is
 the registration date (market tz), which must lie after the record's data cutoff. Frozen in
 the file: the settings (each with its `none` twin and, for the regime method, the h chosen
-on train), upper_tol, the whole alloc config, the periods and the paper capital
+on train), upper_tol, the whole alloc config, the periods, the forecast symbol order of
+the sealed window (the verify run's) and the paper capital
 (lab.capital.paper in KRW, converted once at the synced usd_krw; later FX moves are not
 modelled). Costs are the current ones, as in the other forward test.
 
@@ -15,10 +16,13 @@ writes nothing to research/. It evaluates the registered rules from the start to
 bar stored for every ETF and the cash symbol, through run.evaluate_window: weekly anchors from
 the start whose fill day (the next trading day) is stored, each using data up to the anchor
 only; walk-forward refits and calibration scores use realized labels only; earlier history
-(train, valid, sealed) is warm-up. The pooled models' symbols are in pool-join order, so a
-later universe change does not alter the fits of earlier quarters. Dividend histories are refetched (yfinance cache outside
-the repo; the cached history stands in when a fetch fails), else distributions paid after the
-cache was written would be missing from the total returns.
+(train, valid, sealed) is warm-up. The pooled models bag rows, so their fits depend on the
+symbols' order: the registered sealed-window order comes first and later pool members are
+appended as they join. Forecasts over the sealed window therefore equal the verify run's
+(same stored data), and a later universe change does not alter the fits of earlier quarters.
+Dividends: register and run use a forward-only cache (<alloc cache>/forward/, seeded from the
+shared cache, which is never written) that refetches every time and only appends ex-dates
+after the last cached one, so new distributions reach the total returns.
 
 Equity = capital at the close of the first anchor (nothing held yet), then capital × the
 backtest equity of every following day, net of costs. SPY = buy-and-hold from the same fill,
@@ -115,7 +119,9 @@ def register(market: str, progress: Callable[[str], None] | None = None) -> dict
             "can be registered")
     train = rec.periods.train
     frozen = alloc_run.frozen_choices(market, cfg, train, [s["setting"] for s in settings],
-                                      say)                  # data through the train end
+                                      say, forward_dividends=True)   # data to the train end
+    # the sealed run's row order (the seal was opened for these settings by verify --final)
+    order = alloc_run.forecast_symbol_order(market, cfg, *rec.periods.sealed)
     for s in settings:
         if s["method"] == "regime":
             s["regime_h"] = {v: float(h) for v, h in frozen["regime_h"][s["setting"]].items()}
@@ -129,7 +135,7 @@ def register(market: str, progress: Callable[[str], None] | None = None) -> dict
            "capital_krw": capital_krw, "usd_krw": synced.usd_krw,
            "capital": capital_krw * pipeline._currency_per_krw(load_market(market), synced),
            "scenario": "paper", "benchmark": BENCHMARK, "upper_tol": u_tol,
-           "config": asdict(cfg), "settings": settings}
+           "config": asdict(cfg), "settings": settings, "symbol_order": order}
     _write_once(path, out)
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -205,7 +211,7 @@ def run(market: str, progress: Callable[[str], None] | None = None) -> dict:
     train = tuple(date.fromisoformat(d) for d in rec["train"])
     ev = alloc_run.evaluate_window(
         market, cfg, train, start.date(), last.date(), float(rec["upper_tol"]), ids, frozen,
-        say, "forward", purge_h=1, refresh_dividends=True, join_order=True)
+        say, "forward", purge_h=1, forward_dividends=True, symbol_order=rec["symbol_order"])
     alloc, returns = ev["alloc"], ev["returns"]
     n_weeks = int(ev["n_anchors"])
     n_complete = len(purge(filled, days, last, cfg.horizon))

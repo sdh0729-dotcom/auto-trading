@@ -1,7 +1,9 @@
 #!/bin/bash
 # Daily US refresh while the Mac is awake: launchd runs this every hour (and at login); it
-# does the work at most once per US session. The US close is 05:00 (summer) / 06:00 (winter)
-# KST, so it works Tue-Sat KST from 07:00 on (the previous New York weekday's bars):
+# does the work at most once per New York date. `lab collect` stores only bars dated before
+# New York's current date, so a session becomes storable at New York midnight (13:00 KST in
+# summer, 14:00 in winter): it works when the New York weekday is Tue-Sat (the previous
+# weekday's session), and the done / fail / log files are keyed by the New York date.
 #   lab collect --market us             (daily bars, meta)
 #   lab alloc forward run --market us   (paper forward test ->
 #                                        data/logs/alloc-forward-us-latest.txt; skipped until
@@ -15,16 +17,14 @@ UV="${UV:-$HOME/.local/bin/uv}"
 OSASCRIPT="${OSASCRIPT:-/usr/bin/osascript}"
 LOGDIR="$ROOT/data/logs"
 mkdir -p "$LOGDIR"
-TODAY=$(TZ=Asia/Seoul date +%F)
-DOW=$(TZ=Asia/Seoul date +%u)                  # 1 = Monday ... 7 = Sunday
-HOUR=$(TZ=Asia/Seoul date +%H)
+TODAY=$(TZ=America/New_York date +%F)
+DOW=$(TZ=America/New_York date +%u)             # 1 = Monday ... 7 = Sunday
 
 notify() {
   "$OSASCRIPT" -e "display notification \"$1\" with title \"auto-trading\"" >/dev/null 2>&1 || true
 }
 
 [ "$DOW" -ge 2 ] && [ "$DOW" -le 6 ] || exit 0
-[ "$((10#$HOUR))" -ge 7 ] || exit 0             # the US session must be over
 [ -e "$LOGDIR/us-done-$TODAY" ] && exit 0
 FAILS=$(cat "$LOGDIR/us-fail-$TODAY" 2>/dev/null || echo 0)
 [ "$FAILS" -lt 3 ] || exit 0

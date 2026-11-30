@@ -16,7 +16,6 @@ from autotrade.alloc import dividends as dv
 from autotrade.alloc import forward as alloc_forward
 from autotrade.alloc import record as rec_mod
 from autotrade.alloc import run as alloc_run
-from autotrade.alloc.universe import assets_on, stock_universe
 from autotrade.cli import app
 from autotrade.data import store
 from autotrade.validate import periods as period_store
@@ -327,91 +326,175 @@ def test_run_uses_the_registered_upper_tol_and_config(tmp_path, monkeypatch):
     pd.testing.assert_series_equal(base["equity"], again["equity"])
 
 
-def test_run_refreshes_dividends_and_keeps_the_cache_on_failure(tmp_path, monkeypatch):
-    """A distribution after the cache was written must reach the forward returns; a failed
-    refresh falls back to the cache and is reported."""
-    _setup(tmp_path, monkeypatch)
-    old = pd.Series([0.5], index=pd.DatetimeIndex(["2016-06-15"]))
+def _shared_cache() -> dict:
+    """The shared dividend cache (not the forward-only subdirectory): name -> (bytes, mtime)."""
+    return {p.name: (p.read_bytes(), p.stat().st_mtime_ns)
+            for p in sorted(dv.cache_dir().glob("*.parquet"))}
+
+
+def _divs(**by_date) -> pd.Series:
+    return pd.Series(list(by_date.values()),
+                     index=pd.DatetimeIndex([d[1:].replace("_", "-") for d in by_date]),
+                     dtype=float)
+
+
+def test_forward_never_writes_the_shared_cache_and_appends_new_dividends(tmp_path,
+                                                                       monkeypatch):
+    """Register (regime h) and run: a distribution paid after the cache was written reaches
+    the forward returns through the forward-only cache; the shared cache (validate / verify
+    input) is untouched, also for symbols it lacks."""
+    _setup(tmp_path, monkeypatch, settings=(R,))
+    old = _divs(d2016_06_15=0.5)
     monkeypatch.setattr(dv, "_fetch_dividends", lambda s: old)
-    dv.load_dividends(["SPY", "BIL"])                       # the stale cache
-    alloc_forward.register("us")
-    _extend("2017-07-21")
-    new = pd.Series([0.5, 5.0], index=pd.DatetimeIndex(["2016-06-15", "2017-07-12"]))
+    dv.load_dividends(["SPY", "BIL"])                       # the stale shared cache
+    before = _shared_cache()
+    assert set(before) == {"SPY.parquet", "BIL.parquet"}
+    new = _divs(d2016_06_15=0.5, d2017_07_12=5.0)
 
     def fetch(sym):
         if sym == "BIL":
             raise RuntimeError("no network")
-        return new if sym == "SPY" else pd.Series(dtype=float)
+        return new if sym == "SPY" else old
     monkeypatch.setattr(dv, "_fetch_dividends", fetch)
+    alloc_forward.register("us")
+    assert _shared_cache() == before
+    _extend("2017-07-21")
     out = alloc_forward.run("us")
-    cached = pd.read_parquet(dv.cache_dir() / "SPY.parquet")["dividend"]
-    assert pd.Timestamp("2017-07-12") in cached.index
+    assert _shared_cache() == before
+    forward_cache = dv.cache_dir() / "forward"
+    got = pd.read_parquet(forward_cache / "SPY.parquet")["dividend"]
+    assert list(got) == [0.5, 5.0]
+    assert (forward_cache / "QQQ.parquet").exists()
     assert "BIL" in out["missing_dividends"]
     close = store.load_daily("us", "SPY")["close"]
     day = pd.Timestamp("2017-07-12")
-    got = out["spy_equity"].pct_change()[day]
-    plain = close.pct_change()[day]
-    assert got == pytest.approx(plain + 5.0 / close.shift(1)[day])
+    assert out["spy_equity"].pct_change()[day] == pytest.approx(
+        close.pct_change()[day] + 5.0 / close.shift(1)[day])
 
 
-def test_a_returning_stock_never_changes_past_pooled_forecasts(tmp_path, monkeypatch):
-    """qlgbm bags rows, so its fit depends on the training rows' order. A warm-up-only
-    pool member entering the top list in a later forward quarter must not reorder the rows
-    of earlier refits: forecasts at past anchors stay identical."""
-    _env(tmp_path, monkeypatch)
+def test_forward_dividends_never_change_cached_history(tmp_path, monkeypatch):
+    """Only ex-dates after the last cached one are appended: restated, removed or back-dated
+    entries of a refetch are ignored, and a failed / empty one keeps the cache."""
+    monkeypatch.setenv("AUTOTRADE_ALLOC_CACHE", str(tmp_path / "cache"))
+    cached = _divs(d2016_03_15=1.0, d2016_06_15=2.0)
+    monkeypatch.setattr(dv, "_fetch_dividends", lambda sym: cached)
+    dv.reset_missing()
+    dv.load_dividends(["X"])
+    shared = _shared_cache()
+    restated = _divs(d2016_01_15=9.0, d2016_06_15=7.0, d2016_09_15=3.0)
+    monkeypatch.setattr(dv, "_fetch_dividends", lambda sym: restated)
+    want = _divs(d2016_03_15=1.0, d2016_06_15=2.0, d2016_09_15=3.0)
+
+    def check():
+        got = dv.load_forward_dividends(["X"])["X"]
+        pd.testing.assert_series_equal(got, want, check_names=False, check_index_type=False,
+                                       check_freq=False)
+    check()
+    # the appended entry is cached history now: a later restatement changes nothing
+    monkeypatch.setattr(dv, "_fetch_dividends",
+                        lambda sym: _divs(d2016_09_15=8.0, d2016_08_15=4.0))
+    check()
+    assert dv.missing_dividends() == []
+    monkeypatch.setattr(dv, "_fetch_dividends", lambda sym: pd.Series(dtype=float))
+    check()
+    assert dv.missing_dividends() == ["X"]
+
+    def boom(sym):
+        raise RuntimeError("no network")
+    dv.reset_missing()
+    monkeypatch.setattr(dv, "_fetch_dividends", boom)
+    check()
+    assert dv.missing_dividends() == ["X"]
+    assert dv.load_forward_dividends(["Y"])["Y"].empty and "Y" in dv.missing_dividends()
+    monkeypatch.setattr(dv, "_fetch_dividends", lambda sym: cached)
+    assert list(dv.load_forward_dividends(["Y"])["Y"]) == [1.0, 2.0]    # new symbol
+    assert _shared_cache() == shared
+    assert dv.missing_dividends() == ["X"]
+
+
+# ---------------------------------------------------------------- pooled-model symbol order
+P_SETTINGS = ("qlgbm|rolling|0.90", "lgbm|rolling|0.90")
+NEWCOMER = "A00"                       # sorts first; joins the top list in 2017 Q4
+
+
+def _quiet(msg):
+    pass
+
+
+def _pooled_store(root: Path, mp: pytest.MonkeyPatch) -> str:
+    """Register-ready pooled settings on a store extended to 2017-10-20 in which NEWCOMER
+    (no volume before July) and one sealed-window warm-up-only pool member enter the top
+    list in Q4. -> that returning member."""
+    _setup(root, mp, settings=P_SETTINGS)
     _extend("2017-10-20")
-    say = lambda m: None                                              # noqa: E731
-
-    def prepare(end):
-        return alloc_run._prepare("us", CFG, START, date.fromisoformat(end), "forward", say,
-                                  models=("qlgbm",), purge_h=1, refresh_dividends=True,
-                                  join_order=True)
-    first = prepare("2017-09-15")
-    extras = [s for s in first["pool_since"] if s not in first["ever"]]
-    assert len(extras) >= 2
-    back = extras[-1]                      # moves ahead of the other warm-up-only members
-    df = store.load_daily("us", back)
+    df = store.load_daily("us", "S01")[["open", "high", "low", "close", "volume"]].copy()
+    df["volume"] = np.where(df.index < "2017-07-01", 1.0, 1e12)
+    store.save_daily("us", NEWCOMER, df)
+    meta = store.load_meta("us")
+    row = meta.loc[["S01"]].rename(index={"S01": NEWCOMER})
+    store.save_meta("us", pd.concat([meta, row]).rename_axis("symbol"))
+    sealed = alloc_run._prepare("us", CFG, SEALED[0], SEALED[1], "sealed", _quiet,
+                                models=("hv",))
+    extras = [s for s in sealed["pool_since"] if s not in sealed["ever"]]
+    assert len(extras) >= 2 and NEWCOMER not in sealed["pool_since"]
+    back = extras[0]
+    df = store.load_daily("us", back)[["open", "high", "low", "close", "volume"]].copy()
     df.loc[(df.index >= "2017-07-01") & (df.index < "2017-10-01"), "volume"] *= 1000
-    store.save_daily("us", back, df[["open", "high", "low", "close", "volume"]])
-    panel = alloc_run.load_run_panel("us", CFG, date(2017, 10, 20))
-    universe = stock_universe(panel, panel.meta, CFG)
-    assert back not in assets_on("2017-09-15", universe, CFG, True)
-    assert back in assets_on("2017-10-06", universe, CFG, True)
-
-    later = prepare("2017-10-20")
-    assert back in later["ever"]
-    keys = ["anchor", "symbol", "model"]
-    cols = ["point", "q90", "q95", "fallback"]
-    a = first["fc"].set_index(keys)[cols]
-    assert len(a) and not a["fallback"].all()
-    pd.testing.assert_frame_equal(later["fc"].set_index(keys).loc[a.index, cols], a,
-                                  check_exact=True)
+    store.save_daily("us", back, df)
+    return back
 
 
-def test_run_orders_the_pool_by_join_date(tmp_path, monkeypatch):
-    _setup(tmp_path, monkeypatch)
-    alloc_forward.register("us")
-    _extend("2017-07-21")
+def _spy_walk_forward(mp) -> list:
     seen = []
     real = alloc_run.walk_forward
 
     def spy(r, *a, **k):
-        seen.append((list(r.columns), list(k["pool_since"])))
-        return real(r, *a, **k)
-    monkeypatch.setattr(alloc_run, "walk_forward", spy)
-    alloc_forward.run("us")
-    assert len(seen) == 1 and seen[0][0] == seen[0][1]
+        out = real(r, *a, **k)
+        seen.append({"symbols": list(r.columns), "pool_since": k["pool_since"], "fc": out})
+        return out
+    mp.setattr(alloc_run, "walk_forward", spy)
+    return seen
 
 
-def test_load_dividends_refresh_falls_back_to_the_cache(tmp_path, monkeypatch):
-    monkeypatch.setenv("AUTOTRADE_ALLOC_CACHE", str(tmp_path / "cache"))
-    s = pd.Series([1.0], index=pd.DatetimeIndex(["2016-01-05"]))
-    monkeypatch.setattr(dv, "_fetch_dividends", lambda sym: s)
-    dv.reset_missing()
-    dv.load_dividends(["X"])
-    monkeypatch.setattr(dv, "_fetch_dividends", lambda sym: pd.Series(dtype=float))
-    assert dv.load_dividends(["X"], refresh=True)["X"].tolist() == [1.0]
-    assert dv.missing_dividends() == ["X"]
+def _same_rows(base: pd.DataFrame, other: pd.DataFrame):
+    keys, cols = ["anchor", "symbol", "model"], ["point", "q90", "q95", "fallback"]
+    a = base.set_index(keys)[cols]
+    assert len(a) and not a["fallback"].all()
+    pd.testing.assert_frame_equal(other.set_index(keys).loc[a.index, cols], a,
+                                  check_exact=True)
+
+
+def test_forward_forecasts_match_verify_and_stay_stable(tmp_path, monkeypatch):
+    """The bagged pooled fits depend on the training rows' order. Forward keeps the sealed
+    run's symbol order and appends later newcomers: its forecasts over the sealed window
+    equal the verify path's, and a later universe change never alters past forecasts."""
+    back = _pooled_store(tmp_path, monkeypatch)
+    seen = _spy_walk_forward(monkeypatch)
+    frozen = alloc_run.frozen_choices("us", CFG, TRAIN, P_SETTINGS)
+    ids = [x for s in P_SETTINGS for x in (s, s.replace("rolling", "none"))]
+    alloc_run.evaluate_window("us", CFG, TRAIN, SEALED[0], SEALED[1], U, ids, frozen,
+                              label="sealed")                       # verify's evaluation
+    verify = seen.pop()
+    rec = alloc_forward.register("us")
+    assert rec["symbol_order"] == verify["symbols"]
+
+    out = {}
+    for end in ("2017-09-15", "2017-10-20"):
+        monkeypatch.setattr(alloc_forward, "_last_bar",
+                            lambda market, cfg, end=end: pd.Timestamp(end))
+        alloc_forward.run("us")
+        out[end] = seen.pop()
+    for fwd in out.values():
+        assert fwd["symbols"][:len(verify["symbols"])] == verify["symbols"]
+        _same_rows(verify["fc"], fwd["fc"])                      # = the sealed run
+    first, later = out["2017-09-15"], out["2017-10-20"]
+    assert NEWCOMER not in first["symbols"]
+    assert later["symbols"] == first["symbols"] + [NEWCOMER]
+    assert pd.Timestamp(later["pool_since"][NEWCOMER]) == pd.Timestamp("2017-10-02")
+    q4 = later["fc"][(later["fc"]["symbol"] == back)
+                     & (later["fc"]["anchor"] >= "2017-10-01")]
+    assert len(q4)
+    _same_rows(first["fc"], later["fc"])                         # past refits unchanged
 
 
 def test_cli_register(tmp_path, monkeypatch):

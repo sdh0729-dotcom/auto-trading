@@ -15,7 +15,8 @@ writes nothing to research/. It evaluates the registered rules from the start to
 bar stored for every ETF and the cash symbol, through run.evaluate_window: weekly anchors from
 the start whose fill day (the next trading day) is stored, each using data up to the anchor
 only; walk-forward refits and calibration scores use realized labels only; earlier history
-(train, valid, sealed) is warm-up. Dividend histories are refetched (yfinance cache outside
+(train, valid, sealed) is warm-up. The pooled models' symbols are in pool-join order, so a
+later universe change does not alter the fits of earlier quarters. Dividend histories are refetched (yfinance cache outside
 the repo; the cached history stands in when a fetch fails), else distributions paid after the
 cache was written would be missing from the total returns.
 
@@ -204,7 +205,7 @@ def run(market: str, progress: Callable[[str], None] | None = None) -> dict:
     train = tuple(date.fromisoformat(d) for d in rec["train"])
     ev = alloc_run.evaluate_window(
         market, cfg, train, start.date(), last.date(), float(rec["upper_tol"]), ids, frozen,
-        say, "forward", purge_h=1, refresh_dividends=True)
+        say, "forward", purge_h=1, refresh_dividends=True, join_order=True)
     alloc, returns = ev["alloc"], ev["returns"]
     n_weeks = int(ev["n_anchors"])
     n_complete = len(purge(filled, days, last, cfg.horizon))

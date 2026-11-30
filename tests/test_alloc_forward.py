@@ -16,6 +16,7 @@ from autotrade.alloc import dividends as dv
 from autotrade.alloc import forward as alloc_forward
 from autotrade.alloc import record as rec_mod
 from autotrade.alloc import run as alloc_run
+from autotrade.alloc.universe import assets_on, stock_universe
 from autotrade.cli import app
 from autotrade.data import store
 from autotrade.validate import periods as period_store
@@ -267,7 +268,7 @@ def test_run_equity_starts_at_capital_and_spy_is_aligned(forwarded):
 
 def test_run_equity_is_capital_times_the_backtest(forwarded):
     out = forwarded["out2"]
-    res = forwarded["calls2"][0]["res"]           # A with_stocks is evaluated first
+    res = forwarded["calls2"][2]["res"]   # after the `none` twin x 2 variants: A with_stocks
     pd.testing.assert_series_equal(out["equity"].iloc[1:], res.equity * CAPITAL,
                                    check_names=False, check_freq=False)
 
@@ -351,6 +352,55 @@ def test_run_refreshes_dividends_and_keeps_the_cache_on_failure(tmp_path, monkey
     got = out["spy_equity"].pct_change()[day]
     plain = close.pct_change()[day]
     assert got == pytest.approx(plain + 5.0 / close.shift(1)[day])
+
+
+def test_a_returning_stock_never_changes_past_pooled_forecasts(tmp_path, monkeypatch):
+    """qlgbm bags rows, so its fit depends on the training rows' order. A warm-up-only
+    pool member entering the top list in a later forward quarter must not reorder the rows
+    of earlier refits: forecasts at past anchors stay identical."""
+    _env(tmp_path, monkeypatch)
+    _extend("2017-10-20")
+    say = lambda m: None                                              # noqa: E731
+
+    def prepare(end):
+        return alloc_run._prepare("us", CFG, START, date.fromisoformat(end), "forward", say,
+                                  models=("qlgbm",), purge_h=1, refresh_dividends=True,
+                                  join_order=True)
+    first = prepare("2017-09-15")
+    extras = [s for s in first["pool_since"] if s not in first["ever"]]
+    assert len(extras) >= 2
+    back = extras[-1]                      # moves ahead of the other warm-up-only members
+    df = store.load_daily("us", back)
+    df.loc[(df.index >= "2017-07-01") & (df.index < "2017-10-01"), "volume"] *= 1000
+    store.save_daily("us", back, df[["open", "high", "low", "close", "volume"]])
+    panel = alloc_run.load_run_panel("us", CFG, date(2017, 10, 20))
+    universe = stock_universe(panel, panel.meta, CFG)
+    assert back not in assets_on("2017-09-15", universe, CFG, True)
+    assert back in assets_on("2017-10-06", universe, CFG, True)
+
+    later = prepare("2017-10-20")
+    assert back in later["ever"]
+    keys = ["anchor", "symbol", "model"]
+    cols = ["point", "q90", "q95", "fallback"]
+    a = first["fc"].set_index(keys)[cols]
+    assert len(a) and not a["fallback"].all()
+    pd.testing.assert_frame_equal(later["fc"].set_index(keys).loc[a.index, cols], a,
+                                  check_exact=True)
+
+
+def test_run_orders_the_pool_by_join_date(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    alloc_forward.register("us")
+    _extend("2017-07-21")
+    seen = []
+    real = alloc_run.walk_forward
+
+    def spy(r, *a, **k):
+        seen.append((list(r.columns), list(k["pool_since"])))
+        return real(r, *a, **k)
+    monkeypatch.setattr(alloc_run, "walk_forward", spy)
+    alloc_forward.run("us")
+    assert len(seen) == 1 and seen[0][0] == seen[0][1]
 
 
 def test_load_dividends_refresh_falls_back_to_the_cache(tmp_path, monkeypatch):

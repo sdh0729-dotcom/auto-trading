@@ -221,7 +221,8 @@ def load_run_panel(market: str, cfg: AllocConfig, end):
 
 def _prepare(market: str, cfg: AllocConfig, start, end, label: str,
                say: Callable[[str], None], models=MODELS, panel=None,
-             purge_h: int | None = None, refresh_dividends: bool = False) -> dict:
+             purge_h: int | None = None, refresh_dividends: bool = False,
+             join_order: bool = False) -> dict:
     """Shared preparation of a run over the evaluation period [start, end]: prices from
     `lab.history_start` through `end` only, weekly anchors purged at `end` (eval anchors >=
     start, the rest warm-up), the asset sets at the eval anchors, total returns, features,
@@ -233,7 +234,11 @@ def _prepare(market: str, cfg: AllocConfig, start, end, label: str,
     purge_h (forward test): keep an anchor when its purge_h-th following row is <= end
     instead of requiring the whole label window (cfg.horizon); 1 = its fill day is stored.
     Unfinished labels are NaN / NaT, so no refit or calibration score ever uses them.
-    refresh_dividends (forward test): refetch every dividend history (cache on failure)."""
+    refresh_dividends (forward test): refetch every dividend history (cache on failure).
+    join_order (forward test): order the forecast symbols by when they join the LightGBM pool
+    instead of eval members first. The pooled fits bag rows, so they depend on the training
+    rows' order; in join order a later eval member never moves ahead of another symbol, and
+    the refits of earlier quarters stay identical as the window grows."""
     need = cfg.etfs + [cfg.cash]
     if panel is None:
         panel = load_run_panel(market, cfg, end)
@@ -255,9 +260,10 @@ def _prepare(market: str, cfg: AllocConfig, start, end, label: str,
     members = {a: {ws: assets_on(a, universe, cfg, ws) for _, ws in VARIANTS} for a in anchors}
     ever = list(dict.fromkeys(s for a in anchors for s in members[a][True]))
     pool_since = _pool_since(all_anchors, universe, cfg)
-    syms = ever + [s for s in pool_since if s not in set(ever)]      # forecast symbols
+    extras = [s for s in pool_since if s not in set(ever)]
+    syms = list(pool_since) if join_order else ever + extras          # forecast symbols
     say(f"{label} {start}~{end}: {len(anchors)} anchors (+{len(warmup)} warm-up), "
-        f"{len(ever)} symbols (+{len(syms) - len(ever)} warm-up-only pool members)")
+        f"{len(ever)} symbols (+{len(extras)} warm-up-only pool members)")
 
     dv.reset_missing()
     divs = load_dividends(syms + [cfg.cash], refresh=refresh_dividends)
@@ -658,20 +664,21 @@ def frozen_choices(market: str, cfg: AllocConfig, train, settings,
 def evaluate_window(market: str, cfg: AllocConfig, train, start, end, u_tol: float,
                     settings, frozen: dict, say: Callable[[str], None] | None = None,
                     label: str = "window", panel=None, purge_h: int | None = None,
-                    refresh_dividends: bool = False) -> dict:
+                    refresh_dividends: bool = False, join_order: bool = False) -> dict:
     """`settings` (each calibrated one with its `none` twin) evaluated exactly as validate
     evaluates the valid period, over the window [start, end]: prices through `end` only (or
     the caller's `panel`, see _prepare), every anchor before `start` is warm-up (walk-forward
     refits and calibration scores use only labels realized by then), the train-frozen
     choices `frozen` (frozen_choices) and U = u_tol; allocation, backtest (window start..end)
     and metrics on the window's anchors only, plus the baselines. No PBO. purge_h /
-    refresh_dividends: see _prepare (forward test only).
+    refresh_dividends / join_order: see _prepare (forward test only).
     -> {**_summary, "regime", "returns", "start", "end"}."""
     say = say or (lambda msg: None)
     settings = list(dict.fromkeys(settings))
     models = tuple(m for m in MODELS if any(s.split("|")[0] == m for s in settings))
     p = _prepare(market, cfg, start, end, label, say, models=models, panel=panel,
-                 purge_h=purge_h, refresh_dividends=refresh_dividends)
+                 purge_h=purge_h, refresh_dividends=refresh_dividends,
+                 join_order=join_order)
     for k in ("missing_divs", "no_history"):    # both stages' dividend gaps
         p[k] = sorted(set(frozen.get(k, [])) | set(p[k]))
     calib = _frozen_calib(cfg, p["idx"], train[1], frozen["regime_h"])

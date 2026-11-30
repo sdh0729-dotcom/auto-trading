@@ -419,18 +419,24 @@ def alloc_validate(market: str = typer.Option(..., help="us")):
     by = ", ".join(f"{m} {n}" for m, n in out["fallbacks_by_model"].items())
     typer.echo(f"fallbacks (stand-in rows, valid anchors): {out['fallbacks']} ({by})")
     miss = out["missing_dividends"]
-    typer.echo(f"missing dividends ({len(miss)}): {', '.join(miss) or '-'}")
+    typer.echo(f"missing dividends (frozen-train + valid stages, {len(miss)}): "
+               f"{', '.join(miss) or '-'}")
+    nh = out["no_dividend_history"]
+    typer.echo(f"no dividend history (frozen-train + valid stages, {len(nh)}; never paid or "
+               f"a silent yfinance failure, not cached): {', '.join(nh) or '-'}")
     typer.echo("regime h and z statistics are frozen from the train period (train_run's "
                "choice per variant, fit_end = train end):")
     for sid, by_v in out["regime"].items():
         typer.echo(f"{sid}: " + ", ".join(f"{v} h={d['h']:g}" for v, d in by_v.items()))
     pbo = out["pbo"]
     typer.echo(f"PBO with_stocks: {pbo['with_stocks']:.3f} (decision; max "
-               f"{out['pbo_max']:g}) | etf_only: {pbo['etf_only']:.3f} (reported only)")
+               f"{out['pbo_max']:g}) | etf_only: {pbo['etf_only']:.3f} (reported only) | "
+               f"weekly net returns, nan = fewer than {alloc_run.MIN_PBO_WEEKS} weeks")
     rec = out["recommended"]
     typer.echo("recommended (with_stocks, pass_all, by valid Sharpe, at most 3): "
                + (", ".join(rec) if rec else "(none)"))
     typer.echo(f"validate_runs: {out['validate_runs']} | logged {out['n_log_rows']} rows "
-               f"(stage alloc_validate)")
+               f"(stage alloc_validate; each with its variant's spy_* / b6040_* baseline "
+               f"metrics)")
     typer.echo("next: `alloc verify --final` opens the sealed period once and for all - it "
                "needs explicit user confirmation and does not exist yet.")

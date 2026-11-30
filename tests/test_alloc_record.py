@@ -86,3 +86,21 @@ def test_stages_unchanged():
     with pytest.raises(ValueError):
         ExperimentLog(pipeline.experiments_path()).record(
             "alloc", "us", "alloc", "r", {}, "bogus", ("a", "b"), {})
+
+
+def test_log_rows_serialized_before_any_write():
+    """A value json cannot encode in the LAST row: nothing at all is appended."""
+    rows = pd.DataFrame({"setting": ["s1", "s2"], "model": ["hv", "ewma"],
+                         "method": ["none", "time"], "alpha": [0.9, 0.95],
+                         "variant": ["with_stocks", "with_stocks"],
+                         "sharpe": [1.0, object()]})
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        rec_mod.validate_lines("us", rows, ("2017-01-02", "2017-03-31"), 1.25)
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        rec_mod.log_validate_rows("us", rows, ("2017-01-02", "2017-03-31"), 1.25)
+    assert not pipeline.experiments_path().exists()
+    lines = rec_mod.validate_lines("us", rows.iloc[:1], ("2017-01-02", "2017-03-31"), 1.25)
+    assert len(lines) == 1 and not pipeline.experiments_path().exists()
+    assert rec_mod.append_lines(lines) == 1
+    got = ExperimentLog(pipeline.experiments_path()).rows("alloc", "us")
+    assert len(got) == 1 and got.iloc[0]["metrics"] == {"sharpe": 1.0}

@@ -370,3 +370,54 @@ def test_no_lightgbm_warnings(pooled, capfd):
     cap = capfd.readouterr()
     assert "LightGBM" not in cap.out + cap.err
     assert cap.out == "" and cap.err == ""
+
+
+def test_lgbm_pool_excludes_future_members(pooled):
+    """A symbol whose pool_since is after a refit R contributes no rows to R's pooled fit
+    (every other row up to that join is unchanged when its labels are perturbed); from the
+    join on it does, and without pool_since the same perturbation moves earlier refits."""
+    r, feats, y, le, anchors = pooled["inputs"]
+    fitted = _fitted_refits(pooled["params"], anchors)
+    R_join = fitted[-1]
+    refits = _refits(anchors)
+    R_prev = refits[refits < R_join][-1]
+    since = {s: None for s in POOLED_SYMBOLS} | {"D": R_join}
+    y2 = y.copy()
+    y2["D"] = y["D"] * np.where(np.arange(len(y)) % 2, 3.0, 0.3)
+    a = walk_forward(r, feats, y, le, anchors, POOLED_MODELS, pool_since=since)
+    b = walk_forward(r, feats, y2, le, anchors, POOLED_MODELS, pool_since=since)
+    cols = ["anchor", "symbol", "model", "point", "q90", "q95", "fallback"]
+    pooled_m = a.model.isin(["lgbm", "qlgbm"])
+    pre = (a.anchor < R_join) & pooled_m
+    others = pre & (a.symbol != "D")
+    pd.testing.assert_frame_equal(a.loc[others, cols].reset_index(drop=True),
+                                  b.loc[others, cols].reset_index(drop=True))
+    # D's own labels set its lgbm ratio and the EWMA quantiles its fallback rows carry;
+    # its points and fitted qlgbm values come from the fit without D, so they stay put
+    d_pre = pre & (a.symbol == "D")
+    np.testing.assert_allclose(a.loc[d_pre, "point"], b.loc[d_pre, "point"])
+    q = d_pre & (a.model == "qlgbm") & ~a.fallback
+    assert q.any()
+    np.testing.assert_allclose(a.loc[q, ["q90", "q95"]], b.loc[q, ["q90", "q95"]])
+    assert not a.loc[(a.anchor >= R_prev) & pre, "fallback"].any()     # really fitted
+    # joined at R_join: D's (perturbed) rows now shape the fit for the other symbols
+    post = (a.anchor >= R_join) & pooled_m & (a.symbol != "D")
+    assert post.any() and not a.loc[post, "fallback"].any()
+    assert not np.allclose(a.loc[post, "point"], b.loc[post, "point"])
+    # control: always pooled -> the perturbation already moves the block before R_join
+    c = walk_forward(r, feats, y2, le, anchors, POOLED_MODELS)
+    base = pooled["out"]
+    sel = (base.anchor >= R_prev) & (base.anchor < R_join) & (base.model == "lgbm") \
+        & (base.symbol != "D")
+    sel_c = (c.anchor >= R_prev) & (c.anchor < R_join) & (c.model == "lgbm") & (c.symbol != "D")
+    assert not np.allclose(base.loc[sel, "point"], c.loc[sel_c, "point"])
+    # the same pool with D always in equals the default (no pool_since)
+    full = walk_forward(r, feats, y, le, anchors, POOLED_MODELS,
+                        pool_since={s: None for s in POOLED_SYMBOLS})
+    pd.testing.assert_frame_equal(full, base)
+
+
+def test_pool_since_must_cover_every_symbol(pooled):
+    r, feats, y, le, anchors = pooled["inputs"]
+    with pytest.raises(KeyError):
+        walk_forward(r, feats, y, le, anchors, ("ewma", "lgbm"), pool_since={"SPY": None})

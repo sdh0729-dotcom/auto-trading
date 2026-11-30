@@ -88,7 +88,7 @@ def ratio_quantiles_arrays(y, p, alphas) -> tuple[float, ...]:
     ones = tuple(1.0 for _ in alphas)
     y = np.asarray(y, dtype=float)
     p = np.asarray(p, dtype=float)
-    ok =np.isfinite(y) & np.isfinite(p) & (p > 0)
+    ok = np.isfinite(y) & np.isfinite(p) & (p > 0)
     if ok.sum() < RATIO_MIN_OBS:
         return ones
     ratios = y[ok] / p[ok]

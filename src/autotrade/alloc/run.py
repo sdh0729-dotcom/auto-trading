@@ -11,10 +11,14 @@ before the train start (a model emits rows only where it has enough data). Warm-
 are fit history (walk-forward refits) and calibration score history ONLY: forecast metrics,
 the regime-h choice, allocation and the backtest use train anchors only.
 
-Forecasts. The walk-forward runs once over every symbol that is ever in the with_stocks
-asset set at a train anchor (ETFs + any quarter's top-30 stocks; cash is never forecast),
-over warm-up + train anchors, and is reused for all 4 calibration methods × 2 α. The
-pooled models (lgbm, qlgbm) fit across all of those symbols at each refit.
+Forecasts. The walk-forward runs once over warm-up + train anchors and is reused for all 4
+calibration methods × 2 α. Its forecast rows kept for everything downstream are those of the
+symbols ever in the with_stocks asset set at a train anchor (ETFs + any quarter's top-30
+stocks; cash is never forecast). The pooled models (lgbm, qlgbm) fit at each refit R across
+the symbols already in the pool at R: every symbol in the with_stocks set at any anchor
+(warm-up included) joins it at the first stock-universe quarter start that lists it (ETFs
+always pooled), so a stock that enters the top-30 only after R never shapes R's fit and one
+that left before the train start still does (its rows are forecast for training only).
 
 Calibration (calibrate_setting). none / rolling / time pool scores per (model, symbol), so
 one calibrate call serves both variants. regime: one calibrate per h in REGIME_H_GRID
@@ -65,12 +69,17 @@ valid end only, anchors purged at the valid end, eval anchors = valid anchors (a
 anchors, train included, are warm-up: fit / score history only; walk-forward refits and
 calibration scores use only labels realized before each refit / anchor). Forecast metrics,
 allocation, the backtest (window valid start..valid end) and the metrics use valid anchors only.
-PBO per variant = pbo_cscv(n_splits=16) of the 36 candidates' daily net returns over the
-valid window (days missing for any candidate dropped for all; < 32 days or < 2 candidates ->
-NaN). Recommended = with_stocks candidates with pass_all True by valid Sharpe, at most 3,
+PBO per variant = pbo_cscv(n_splits=16) of the 36 candidates' weekly net returns over the
+valid window (spec §6.11): the daily net returns compounded per anchor-to-anchor week (each
+day belongs to the latest valid anchor whose fill day, the next trading day, is <= it);
+weeks missing any day for any candidate dropped for all; < 32 weeks or < 2 candidates ->
+NaN. Recommended = with_stocks candidates with pass_all True by valid Sharpe, at most 3,
 none when the with_stocks PBO > criteria.pbo_max or NaN. Only after all of that succeeded:
 create the alloc record if needed, bump validate_runs, append 96 log rows (48 settings × 2
-variants; baselines not logged) - a crashed run writes nothing.
+variants; baselines not logged, but each row carries its variant's SPY and 60/40 metrics as
+spy_* / b6040_*) - a crashed run writes nothing; the rows are serialized before the first
+side effect. missing_dividends / no_dividend_history are the union over the frozen-train and
+valid preparations.
 """
 from __future__ import annotations
 
@@ -105,7 +114,9 @@ VARIANT_FREE = ("spy", "6040")       # baselines whose backtest does not depend 
 PASS_KEYS = ("exceed", "downside", "sharpe", "beats_raw", "all")
 MARKET_SYMBOL = "SPY"
 PBO_SPLITS = 16
-MIN_PBO_DAYS = 32         # 2 rows per CSCV block at PBO_SPLITS = 16
+MIN_PBO_WEEKS = 32        # 2 rows per CSCV block at PBO_SPLITS = 16
+BASELINE_LOG = (("spy", "spy_"), ("6040", "b6040_"))
+BASELINE_LOG_METRICS = ("exceed_rate", "cvar95", "mdd", "sharpe", "cagr")
 MAX_RECOMMENDED = 3
 
 
@@ -216,11 +227,13 @@ def _prepare(market: str, cfg: AllocConfig, start, end, label: str,
         raise pipeline.LabError(f"no weekly anchors in the {label} period {start}~{end}")
     members = {a: {ws: assets_on(a, universe, cfg, ws) for _, ws in VARIANTS} for a in anchors}
     ever = list(dict.fromkeys(s for a in anchors for s in members[a][True]))
+    pool_since = _pool_since(all_anchors, universe, cfg)
+    syms = ever + [s for s in pool_since if s not in set(ever)]      # forecast symbols
     say(f"{label} {start}~{end}: {len(anchors)} anchors (+{len(warmup)} warm-up), "
-        f"{len(ever)} symbols")
+        f"{len(ever)} symbols (+{len(syms) - len(ever)} warm-up-only pool members)")
 
     dv.reset_missing()
-    divs = load_dividends(ever + [cfg.cash])
+    divs = load_dividends(syms + [cfg.cash])
     missing_divs = dv.missing_dividends()
     no_history = dv.no_dividend_history()
     failed = [s for s in need if s in missing_divs and divs[s].empty]
@@ -228,13 +241,16 @@ def _prepare(market: str, cfg: AllocConfig, start, end, label: str,
         raise pipeline.LabError(
             f"dividend fetch failed for {', '.join(failed)} and no cache exists: total "
             "returns would silently exclude distributions; check the network and retry")
-    r_all = total_log_returns(panel.close[ever + [cfg.cash]], divs)
-    r = r_all[ever]
+    r_all = total_log_returns(panel.close[syms + [cfg.cash]], divs)
+    r = r_all[syms]
     feats = features(r, panel, all_anchors, market_symbol=MARKET_SYMBOL)
     y = forward_rv(r, all_anchors, cfg.horizon)
     le = label_end(idx, all_anchors, cfg.horizon)
     say("walk-forward forecasts ...")
-    fc = walk_forward(r, feats, y, le, all_anchors, models=MODELS, alphas=cfg.alphas)
+    fc = walk_forward(r, feats, y, le, all_anchors, models=MODELS, alphas=cfg.alphas,
+                      pool_since=pool_since)
+    # warm-up-only pool members are LightGBM training rows only: nothing downstream sees them
+    fc = fc[fc["symbol"].isin(ever)].reset_index(drop=True)
     fc_eval = fc[fc["anchor"] >= pd.Timestamp(start)]
     fallbacks_by_model = {m: int(fc_eval.loc[fc_eval["model"] == m, "fallback"].sum())
                           for m in MODELS}
@@ -242,8 +258,27 @@ def _prepare(market: str, cfg: AllocConfig, start, end, label: str,
                                        names=["anchor", "symbol"])
     return {"start": start, "end": end, "panel": panel, "idx": idx, "anchors": anchors,
             "warmup": warmup, "members": members, "ever": ever, "mem_ws": mem_ws,
+            "pool_since": pool_since,
             "missing_divs": missing_divs, "no_history": no_history, "r_all": r_all,
             "feats": feats, "le": le, "fc": fc, "fallbacks_by_model": fallbacks_by_model}
+
+
+def _pool_since(all_anchors, universe: pd.DataFrame, cfg: AllocConfig) -> dict:
+    """{symbol: date it joins the LightGBM pool} over every symbol in the with_stocks asset
+    set at any of `all_anchors` (warm-up included): ETFs None (always pooled); a stock the
+    first stock-universe quarter start (<= its first member anchor) whose top list holds it.
+    The universe at a quarter start uses only rows before it, so the date is known then."""
+    out: dict = {s: None for s in cfg.etfs}
+    starts = universe.index
+    for a in pd.DatetimeIndex(all_anchors).sort_values():
+        prior = starts[starts <= a]
+        if not len(prior):
+            continue
+        q = pd.Timestamp(prior[-1])
+        for s in assets_on(a, universe, cfg, True):
+            if s not in out:
+                out[s] = q
+    return out
 
 
 def _model_rows(p: dict, cfg: AllocConfig, model: str) -> tuple[pd.DataFrame, dict]:
@@ -378,10 +413,11 @@ def train_run(market: str, progress: Callable[[str], None] | None = None,
 
 
 def _frozen_regime_h(market: str, cfg: AllocConfig, t0, t1,
-                     say: Callable[[str], None]) -> dict:
+                     say: Callable[[str], None]) -> tuple[dict, dict]:
     """The train run's regime-h choice, recomputed exactly as train_run makes it (same
     data through the train end, same symbols, same walk-forward, calibrate_setting with
-    fit_end = train end on each variant's train rows). -> {setting id: {variant: h}}."""
+    fit_end = train end on each variant's train rows). -> ({setting id: {variant: h}},
+    that preparation's {"missing_divs", "no_history"})."""
     p = _prepare(market, cfg, t0, t1, "train (frozen regime h)", say)
     out = {}
     for model in MODELS:
@@ -390,17 +426,42 @@ def _frozen_regime_h(market: str, cfg: AllocConfig, t0, t1,
             _, info = calibrate_setting(fm, p["feats"], "regime", alpha, cfg, p["idx"], t1,
                                         sel)
             out[setting_id(model, "regime", alpha)] = dict(info["regime_h"])
-    return out
+    return out, {k: list(p[k]) for k in ("missing_divs", "no_history")}
 
 
-def _variant_pbo(returns: dict[str, pd.Series]) -> float:
-    """PBO (CSCV, PBO_SPLITS blocks) of daily net returns, one column per candidate. Days
-    missing for any candidate are dropped for all; fewer than MIN_PBO_DAYS days or fewer
-    than 2 candidates -> NaN."""
+def weekly_returns(returns: dict[str, pd.Series], anchors, calendar) -> pd.DataFrame:
+    """Daily net returns (one series per candidate) compounded per anchor-to-anchor week:
+    day d belongs to the latest anchor whose fill day (the next `calendar` day after it)
+    is <= d; days before the first fill day belong to no week. Rows = the week's anchor;
+    a week is NaN for a candidate missing (or NaN on) any day another candidate has in it."""
+    daily = pd.DataFrame(returns).sort_index()
+    cal = pd.DatetimeIndex(calendar).sort_values()
+    anchors = pd.DatetimeIndex(anchors).sort_values()
+    p = cal.searchsorted(anchors, side="right")
+    ok = p < len(cal)
+    fills, anchors = cal[p[ok]], anchors[ok]
+    if daily.empty or len(fills) == 0:
+        return pd.DataFrame(columns=daily.columns, dtype=float)
+    wk = fills.searchsorted(pd.DatetimeIndex(daily.index), side="right") - 1
+    keep = wk >= 0
+    daily, wk = daily[keep], wk[keep]
+    # a fill day shared by several anchors: the week is labelled by the last of them
+    label = pd.Series(anchors).groupby(np.asarray(fills)).transform("max").to_numpy()
+    key = pd.DatetimeIndex(label[wk], name="week")
+    growth = (1.0 + daily).groupby(key)
+    out = growth.prod(min_count=1) - 1.0
+    bad = daily.isna().groupby(key).any()
+    return out.mask(bad)
+
+
+def _variant_pbo(returns: dict[str, pd.Series], anchors, calendar) -> float:
+    """PBO (CSCV, PBO_SPLITS blocks) of weekly net returns (weekly_returns), one column
+    per candidate. Weeks missing for any candidate are dropped for all; fewer than
+    MIN_PBO_WEEKS weeks or fewer than 2 candidates -> NaN."""
     if len(returns) < 2:
         return math.nan
-    perf = pd.DataFrame(returns).dropna(how="all").dropna(how="any")
-    if len(perf) < MIN_PBO_DAYS:
+    perf = weekly_returns(returns, anchors, calendar).dropna(how="any")
+    if len(perf) < MIN_PBO_WEEKS:
         return math.nan
     return float(pbo_cscv(perf, n_splits=PBO_SPLITS))
 
@@ -419,10 +480,21 @@ def _recommend(alloc: pd.DataFrame, pbo_with_stocks: float, pbo_max: float,
 
 def _log_frame(ev_forecast: pd.DataFrame, alloc: pd.DataFrame, pbo: dict) -> pd.DataFrame:
     """One row per setting × variant (baselines not logged): identity columns + alloc
-    metrics + that variant's forecast metrics (etf_only: the etf_ columns) + pbo."""
+    metrics + that variant's forecast metrics (etf_only: the etf_ columns) + pbo + that
+    variant's SPY and 60/40 baseline metrics (BASELINE_LOG prefixes, BASELINE_LOG_METRICS)."""
     ident = ["setting", "model", "method", "alpha"]
     fcm = ev_forecast.set_index("setting")
     ws_cols = [c for c in fcm.columns if c not in ident and not c.startswith("etf_")]
+    base = {}
+    for v in alloc["variant"].unique():
+        d = {}
+        for kind, pre in BASELINE_LOG:
+            b = alloc[(alloc["kind"] == "baseline") & (alloc["setting"] == kind)
+                      & (alloc["variant"] == v)]
+            if len(b) != 1:
+                raise RuntimeError(f"expected one {kind} baseline row for {v}, got {len(b)}")
+            d.update({pre + k: float(b[k].iloc[0]) for k in BASELINE_LOG_METRICS})
+        base[v] = d
     rows = []
     for r in alloc[alloc["kind"] == "forecast"].to_dict("records"):
         f = fcm.loc[r["setting"]]
@@ -434,6 +506,10 @@ def _log_frame(ev_forecast: pd.DataFrame, alloc: pd.DataFrame, pbo: dict) -> pd.
         row = {k: v for k, v in r.items() if k != "kind"}
         row.update(fmet)
         row["pbo"] = pbo[r["variant"]]
+        clash = set(base[r["variant"]]) & set(row)
+        if clash:
+            raise RuntimeError(f"log metric name clash: {sorted(clash)}")
+        row.update(base[r["variant"]])
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -462,8 +538,10 @@ def validate_run(market: str, progress: Callable[[str], None] | None = None) -> 
                                 f"{v0}~{v1}, sealed starts {rec.periods.sealed[0]}")
     pbo_max = float(load_lab().criteria.pbo_max)
 
-    frozen = _frozen_regime_h(market, cfg, t0, t1, say)
+    frozen, train_divs = _frozen_regime_h(market, cfg, t0, t1, say)
     p = _prepare(market, cfg, v0, v1, "valid", say)
+    for k in ("missing_divs", "no_history"):    # both stages' dividend gaps
+        p[k] = sorted(set(train_divs[k]) | set(p[k]))
 
     def calib(model, method, alpha, fm, feats, sel):
         if method != "regime":
@@ -488,7 +566,8 @@ def validate_run(market: str, progress: Callable[[str], None] | None = None) -> 
     pbo = {}
     for v, _ in VARIANTS:
         cands = alloc.loc[(alloc["variant"] == v) & alloc["candidate"], "setting"]
-        pbo[v] = _variant_pbo({s: ev["returns"][(s, v)] for s in cands})
+        pbo[v] = _variant_pbo({s: ev["returns"][(s, v)] for s in cands}, p["anchors"],
+                              p["idx"])
     alloc["pbo"] = [pbo[v] if c else np.nan
                     for v, c in zip(alloc["variant"], alloc["candidate"])]
     recommended = _recommend(alloc, pbo["with_stocks"], pbo_max)
@@ -498,15 +577,22 @@ def validate_run(market: str, progress: Callable[[str], None] | None = None) -> 
     regime = {sid: {v: {"h": info["regime_h"][v], "stats": info["regime_stats"][v]}
                     for v in info["regime_h"]} for sid, info in ev["regime"].items()}
 
-    # side effects, only now that everything is computed
+    period = (str(v0), str(v1))
+    runs = rec.validate_runs + 1                  # the value the bump below will write
+    log_rows["validate_runs"] = runs
+    lines = rec_mod.validate_lines(market, log_rows, period, u_tol)   # may raise: no writes yet
+
+    # side effects, only now that everything is computed and serialized
     if not exists:
         made = rec_mod.alloc_record(market, create=True)
         if made.periods != rec.periods:
             raise pipeline.LabError("the swing period record changed during the run; "
                                     "rerun `lab alloc validate`")
     bumped = rec_mod.bump_validate_runs(market)
-    log_rows["validate_runs"] = bumped.validate_runs
-    rec_mod.log_validate_rows(market, log_rows, (str(v0), str(v1)), u_tol)
+    if bumped.validate_runs != runs:              # another run bumped in between
+        log_rows["validate_runs"] = bumped.validate_runs
+        lines = rec_mod.validate_lines(market, log_rows, period, u_tol)
+    rec_mod.append_lines(lines)
     return {**_summary(p, ev), "regime": regime, "pbo": pbo, "pbo_max": pbo_max,
             "recommended": recommended, "upper_tol": u_tol,
             "validate_runs": bumped.validate_runs, "train": (t0, t1), "valid": (v0, v1),

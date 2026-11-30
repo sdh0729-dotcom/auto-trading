@@ -12,8 +12,11 @@ listing, after delisting, or on a halt). Each model's y/point ratio pool holds o
 that model issued itself for that symbol (no fallbacks, no HAR points clipped at the floor).
 
 HV, EWMA, GARCH and HAR are fit per symbol. lgbm and qlgbm are pooled: at R one model is fit
-on every symbol's (anchor, symbol) rows with label_end < R and finite y > 0, finite
-features and a finite EWMA point (the EWMA point this walk-forward issued at that anchor);
+on the (anchor, symbol) rows of every symbol already in the pool at R (`pool_since`: symbol ->
+the date it joined the pool, None = always; a symbol joins once, at the first quarter start
+it enters the stock universe, so membership after R never shapes R's fit) with label_end < R
+and finite y > 0, finite features and a finite EWMA point (the EWMA point this walk-forward
+issued at that anchor);
 features = the 7 FEATURE_COLUMNS + log(EWMA point) + the symbol's category code (its
 position among the sorted input symbols); target = log y. It predicts every anchor of R's
 block in one batch; a row whose features are not all finite at its anchor gets the EWMA
@@ -41,9 +44,14 @@ def refit_dates(anchors, refit: str = "QS") -> pd.Series:
 
 def walk_forward(r: pd.DataFrame, feats: pd.DataFrame, y: pd.DataFrame, label_end: pd.Series,
                  anchors, models=md.MODELS, refit: str = "QS", *, alphas=md.ALPHAS,
+                 pool_since: dict | None = None,
                  params_out: dict | None = None) -> pd.DataFrame:
     """Long frame COLUMNS, one row per (anchor, symbol, model) with a finite point, ordered
     by (input symbol order, anchor, `models` order).
+
+    pool_since: {symbol: Timestamp or None}; a symbol's rows enter the pooled fit at R
+    only when its value is None (always pooled) or <= R. It must cover every forecast
+    symbol (KeyError otherwise). Omitted (None) = every symbol always pooled.
 
     params_out, if given, is filled with {(model, symbol, refit_date): params or None}; for
     the pooled models params are {"booster": ..., "ratio": ...} (lgbm, ratio = that symbol's)
@@ -118,8 +126,9 @@ def walk_forward(r: pd.DataFrame, feats: pd.DataFrame, y: pd.DataFrame, label_en
                                  (a, s, m, out["point"], out["q90"], out["q95"],
                                   ys[a], le[a], fb)))
     if pooled:
+        since = [None if pool_since is None else pool_since[s] for s in syms]
         rows += _pooled_rows(pooled, syms, anchors, gov, le, F, Y, E, alphas, order,
-                             params_out)
+                             params_out, since)
     rows.sort(key=lambda kv: kv[0])
     df = pd.DataFrame([row for _, row in rows], columns=COLUMNS)
     df["anchor"] = pd.to_datetime(df["anchor"])
@@ -130,9 +139,11 @@ def walk_forward(r: pd.DataFrame, feats: pd.DataFrame, y: pd.DataFrame, label_en
     return df
 
 
-def _pooled_rows(pooled, syms, anchors, gov, le, F, Y, E, alphas, order, params_out):
+def _pooled_rows(pooled, syms, anchors, gov, le, F, Y, E, alphas, order, params_out,
+                 since):
     """Rows of the pooled LightGBM models (see the module docstring). E[s, a] holds the
-    EWMA (point, q90, q95) issued at (a, s), NaN where the symbol had no forecast."""
+    EWMA (point, q90, q95) issued at (a, s), NaN where the symbol had no forecast.
+    since[i]: the date syms[i] joins the pool (None = always)."""
     n_s, n_a = Y.shape
     code_of = {s: i for i, s in enumerate(sorted(syms))}
     codes = np.repeat(np.array([code_of[s] for s in syms], dtype=float), n_a)
@@ -150,7 +161,8 @@ def _pooled_rows(pooled, syms, anchors, gov, le, F, Y, E, alphas, order, params_
     for R, block in gov.groupby(gov.to_numpy(), sort=True):
         R = pd.Timestamp(R)
         done = np.asarray(pd.notna(le_vals) & (le_vals < np.datetime64(R)), dtype=bool)
-        tr = trainable & done[None, :]
+        in_pool = np.array([d is None or pd.Timestamp(d) <= R for d in since], dtype=bool)
+        tr = trainable & done[None, :] & in_pool[:, None]
         fits: dict = {m: None for m in pooled}
         if int(tr.sum()) >= md.LGBM_MIN_SAMPLES:
             Xtr, ytr = X[tr], log_y[tr]

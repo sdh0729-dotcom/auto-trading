@@ -85,9 +85,16 @@ def train(tmp_path_factory):
     root = tmp_path_factory.mktemp("alloc-run")
     with pytest.MonkeyPatch.context() as mp:
         research = _write_env(root, mp)
-        ends, fm_calls, bt_keys, loaded, tw_calls = [], [], [], [], []
+        ends, fm_calls, bt_keys, loaded, tw_calls, wf_calls = [], [], [], [], [], []
         real, real_fm, real_bt, real_tw = (alloc_run.load_panel, alloc_run.forecast_metrics,
                                            alloc_run.run_backtest, alloc_run.target_weights)
+        real_wf = alloc_run.walk_forward
+
+        def spy_wf(r, feats, y, le, anchors, **k):
+            out = real_wf(r, feats, y, le, anchors, **k)
+            wf_calls.append({"symbols": list(r.columns), "anchors": anchors,
+                             "pool_since": k.get("pool_since"), "out": out})
+            return out
 
         def spy_tw(point, upper, corr, cfg, upper_tol):
             tw_calls.append((point, upper, upper_tol))
@@ -109,12 +116,13 @@ def train(tmp_path_factory):
         mp.setattr(alloc_run, "forecast_metrics", spy_fm)
         mp.setattr(alloc_run, "run_backtest", spy_bt)
         mp.setattr(alloc_run, "target_weights", spy_tw)
+        mp.setattr(alloc_run, "walk_forward", spy_wf)
         before = _listing(research)
         out = alloc_run.train_run("us")
         after = _listing(research)
     return {"out": out, "ends": ends, "before": before, "after": after,
             "fm_calls": fm_calls, "bt_keys": bt_keys, "loaded": loaded,
-            "tw_calls": tw_calls}
+            "tw_calls": tw_calls, "wf_calls": wf_calls}
 
 
 def test_train_run_shapes(train):
@@ -399,3 +407,36 @@ def test_cli_alloc_forecast_bad_upper_tol(train, monkeypatch, bad):
     r = CliRunner().invoke(app, ["alloc", "forecast", "--market", "us", "--upper-tol", bad])
     assert r.exit_code != 0
     assert seen == []
+
+
+def test_pool_since_first_quarter_membership():
+    """pool_since: ETFs None; a stock joins at the first universe quarter start that lists it
+    at some anchor (warm-up anchors included), never later, and a stock never in the asset
+    set at any anchor is absent."""
+    q = pd.DatetimeIndex(["2016-01-04", "2016-04-01", "2016-07-01", "2016-10-03"])
+    uni = pd.DataFrame({"symbols": pd.Series([["S01"], ["S01", "S02"], ["S03"], ["S04"]],
+                                             index=q, dtype=object)})
+    anchors = pd.DatetimeIndex(["2016-01-08", "2016-04-08", "2016-07-08", "2016-07-15"])
+    got = alloc_run._pool_since(anchors, uni, CFG)
+    assert {s: got[s] for s in CFG.etfs} == {s: None for s in CFG.etfs}
+    assert got["S01"] == q[0] and got["S02"] == q[1] and got["S03"] == q[2]
+    assert "S04" not in got                      # its quarter has no anchor here
+    assert alloc_run._pool_since(anchors[:1], uni, CFG).keys() == set(CFG.etfs) | {"S01"}
+
+
+def test_train_run_pools_by_membership_date(train):
+    """The walk-forward gets pool_since over every forecast symbol (warm-up members
+    included); downstream forecast rows are the train-anchor asset-set symbols only."""
+    (call,) = train["wf_calls"]
+    since = call["pool_since"]
+    assert since is not None and set(call["symbols"]) == set(since)
+    assert all(since[s] is None for s in CFG.etfs)
+    stocks = {s: d for s, d in since.items() if s not in CFG.etfs}
+    assert len(stocks) >= 30
+    for d in stocks.values():                       # a quarter's first trading day
+        assert isinstance(d, pd.Timestamp) and d.month in (1, 4, 7, 10) and d.day <= 7
+        assert d <= call["anchors"].max()
+    assert min(stocks.values()) < pd.Timestamp(TRAIN[0])     # warm-up memberships count
+    assert train["out"]["n_symbols"] <= len(call["symbols"])
+    used = set().union(*(set(cal["symbol"]) for cal, _ in train["fm_calls"]))
+    assert used <= set(call["symbols"]) and len(used) <= train["out"]["n_symbols"]

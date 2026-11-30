@@ -65,13 +65,27 @@ def alloc_rule_id(setting_id: str, upper_tol: float) -> str:
     return f"alloc:{h[:8]}"
 
 
-def log_validate_rows(market: str, rows: pd.DataFrame, period: tuple[str, str],
-                      upper_tol: float) -> int:
-    log = ExperimentLog(pipeline.experiments_path())
+def validate_lines(market: str, rows: pd.DataFrame, period: tuple[str, str],
+                   upper_tol: float) -> list[str]:
+    """The serialized experiment-log lines of the validate rows (one per row); writes
+    nothing and raises on a value json cannot encode."""
     metric_cols = [c for c in rows.columns if c not in _IDENTITY]
+    out = []
     for r in rows.to_dict("records"):
         params = {"model": r["model"], "method": r["method"], "alpha": r["alpha"],
                   "upper_tol": float(upper_tol), "variant": r["variant"]}
-        log.record("alloc", market, "alloc", alloc_rule_id(r["setting"], upper_tol), params,
-                   "alloc_validate", period, {c: r[c] for c in metric_cols})
-    return len(rows)
+        out.append(ExperimentLog.format_row(
+            "alloc", market, "alloc", alloc_rule_id(r["setting"], upper_tol), params,
+            "alloc_validate", period, {c: r[c] for c in metric_cols}))
+    return out
+
+
+def append_lines(lines: list[str]) -> int:
+    ExperimentLog(pipeline.experiments_path()).append_lines(lines)
+    return len(lines)
+
+
+def log_validate_rows(market: str, rows: pd.DataFrame, period: tuple[str, str],
+                      upper_tol: float) -> int:
+    """Serialize every row first, then append them all (nothing written on an error)."""
+    return append_lines(validate_lines(market, rows, period, upper_tol))

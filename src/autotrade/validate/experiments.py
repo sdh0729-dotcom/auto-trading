@@ -31,15 +31,28 @@ class ExperimentLog:
     def record(self, pocket: str, market: str, family: str, rule_id: str, params: dict,
                stage: Stage, period: tuple[str, str], metrics: dict) -> None:
         """Append one line. Non-finite floats are written as NaN/Infinity (Python json)."""
+        self.append_lines([self.format_row(pocket, market, family, rule_id, params, stage,
+                                           period, metrics)])
+
+    @staticmethod
+    def format_row(pocket: str, market: str, family: str, rule_id: str, params: dict,
+                   stage: Stage, period: tuple[str, str], metrics: dict) -> str:
+        """The serialized line `record` would append (no newline); writes nothing, so a
+        caller can serialize every row before its first side effect."""
         if stage not in STAGES:
             raise ValueError(f"stage must be one of {STAGES}, got {stage!r}")
         row = {"ts": datetime.now(timezone.utc).isoformat(), "pocket": pocket, "market": market,
                "family": family, "rule_id": rule_id, "params": params, "stage": stage,
                "period": [str(period[0]), str(period[1])], "metrics": metrics}
-        line = json.dumps(row, default=_default, ensure_ascii=False)
+        return json.dumps(row, default=_default, ensure_ascii=False)
+
+    def append_lines(self, lines: list[str]) -> None:
+        """Append already serialized lines (format_row) in one write."""
+        if not lines:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as f:
-            f.write(line + "\n")
+            f.write("".join(line + "\n" for line in lines))
 
     def _all(self) -> list[dict]:
         if not self.path.exists():

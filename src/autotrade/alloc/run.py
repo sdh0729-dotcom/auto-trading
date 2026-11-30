@@ -80,6 +80,13 @@ variants; baselines not logged, but each row carries its variant's SPY and 60/40
 spy_* / b6040_*) - a crashed run writes nothing; the rows are serialized before the first
 side effect. missing_dividends / no_dividend_history are the union over the frozen-train and
 valid preparations.
+
+Any window (evaluate_window; used by verify --final on the sealed period): validate's path
+for a subset of settings over [start, end] - the same frozen choices (frozen_choices: the
+regime h of _frozen_regime_h restricted to the settings' models, whose rows do not depend on
+the other models since stand-ins are always computed), _prepare with end = the window end
+(every earlier anchor warm-up), _frozen_calib, _evaluate on the window's anchors. No PBO,
+writes nothing.
 """
 from __future__ import annotations
 
@@ -204,15 +211,28 @@ def calibrate_setting(fm: pd.DataFrame, feats: pd.DataFrame, method: str, alpha:
     return out, info
 
 
+def load_run_panel(market: str, cfg: AllocConfig, end):
+    """The panel a run over a period ending at `end` uses: _panel_symbols from
+    `lab.history_start` through `end` only."""
+    need = cfg.etfs + [cfg.cash]
+    return load_panel(market, _panel_symbols(market, need), load_lab().history_start, end)
+
+
 def _prepare(market: str, cfg: AllocConfig, start, end, label: str,
-             say: Callable[[str], None]) -> dict:
+             say: Callable[[str], None], models=MODELS, panel=None) -> dict:
     """Shared preparation of a run over the evaluation period [start, end]: prices from
     `lab.history_start` through `end` only, weekly anchors purged at `end` (eval anchors >=
     start, the rest warm-up), the asset sets at the eval anchors, total returns, features,
-    labels and one walk-forward over all anchors (see the module docstring)."""
-    lab = load_lab()
+    labels and one walk-forward over all anchors (see the module docstring).
+    models: the walk-forward's models (stand-ins are always computed, so a model's rows do
+    not depend on which others run). panel: load_run_panel(market, cfg, end), already
+    loaded by the caller (verify --final loads it only after opening the seal); it must
+    not extend past `end`."""
     need = cfg.etfs + [cfg.cash]
-    panel = load_panel(market, _panel_symbols(market, need), lab.history_start, end)
+    if panel is None:
+        panel = load_run_panel(market, cfg, end)
+    elif len(panel.close.index) and panel.close.index.max() > pd.Timestamp(end):
+        raise pipeline.LabError(f"panel extends past the {label} end {end}")
     lacking = [s for s in need
                if s not in panel.close.columns or panel.close[s].notna().sum() == 0]
     if lacking:
@@ -247,13 +267,13 @@ def _prepare(market: str, cfg: AllocConfig, start, end, label: str,
     y = forward_rv(r, all_anchors, cfg.horizon)
     le = label_end(idx, all_anchors, cfg.horizon)
     say("walk-forward forecasts ...")
-    fc = walk_forward(r, feats, y, le, all_anchors, models=MODELS, alphas=cfg.alphas,
+    fc = walk_forward(r, feats, y, le, all_anchors, models=models, alphas=cfg.alphas,
                       pool_since=pool_since)
     # warm-up-only pool members are LightGBM training rows only: nothing downstream sees them
     fc = fc[fc["symbol"].isin(ever)].reset_index(drop=True)
     fc_eval = fc[fc["anchor"] >= pd.Timestamp(start)]
     fallbacks_by_model = {m: int(fc_eval.loc[fc_eval["model"] == m, "fallback"].sum())
-                          for m in MODELS}
+                          for m in models}
     mem_ws = pd.MultiIndex.from_tuples([(a, s) for a in anchors for s in members[a][True]],
                                        names=["anchor", "symbol"])
     return {"start": start, "end": end, "panel": panel, "idx": idx, "anchors": anchors,
@@ -292,10 +312,12 @@ def _model_rows(p: dict, cfg: AllocConfig, model: str) -> tuple[pd.DataFrame, di
 
 
 def _evaluate(p: dict, market: str, cfg: AllocConfig, u_tol: float, calib,
-              say: Callable[[str], None]) -> dict:
+              say: Callable[[str], None], settings=None) -> dict:
     """Forecast metrics, rule A allocation and backtest of every setting (+ baselines) on
     the eval anchors of `p`, backtest window [start, end]. calib(model, method, alpha, fm,
     feats, sel) -> ({variant: calibrated frame}, regime info {} for non-regime methods).
+    settings: only these setting ids (None = all 48); a calibrated one needs its `none`
+    twin in the set (the beats_raw criterion).
     -> {forecast, alloc (with candidate / pass_*), regime, held, returns}."""
     start, end, anchors, members = p["start"], p["end"], p["anchors"], p["members"]
     panel, r_all, feats = p["panel"], p["r_all"], p["feats"]
@@ -319,11 +341,15 @@ def _evaluate(p: dict, market: str, cfg: AllocConfig, u_tol: float, calib,
 
     f_rows, a_rows, regime, held = [], [], {}, {}
     for model in MODELS:
+        if settings is not None and not any(s.split("|")[0] == model for s in settings):
+            continue
         fm, sel = _model_rows(p, cfg, model)
         in_ws, in_etf = sel["with_stocks"], sel["etf_only"]
         for method in CALIBRATIONS:
             for alpha in cfg.alphas:
                 sid = setting_id(model, method, alpha)
+                if settings is not None and sid not in settings:
+                    continue
                 say(f"setting {sid}")
                 cals, info = calib(model, method, alpha, fm, feats, sel)
                 cw, ce = cals["with_stocks"], cals["etf_only"]
@@ -413,14 +439,14 @@ def train_run(market: str, progress: Callable[[str], None] | None = None,
 
 
 def _frozen_regime_h(market: str, cfg: AllocConfig, t0, t1,
-                     say: Callable[[str], None]) -> tuple[dict, dict]:
+                     say: Callable[[str], None], models=MODELS) -> tuple[dict, dict]:
     """The train run's regime-h choice, recomputed exactly as train_run makes it (same
     data through the train end, same symbols, same walk-forward, calibrate_setting with
-    fit_end = train end on each variant's train rows). -> ({setting id: {variant: h}},
-    that preparation's {"missing_divs", "no_history"})."""
-    p = _prepare(market, cfg, t0, t1, "train (frozen regime h)", say)
+    fit_end = train end on each variant's train rows), for the regime settings of `models`.
+    -> ({setting id: {variant: h}}, that preparation's {"missing_divs", "no_history"})."""
+    p = _prepare(market, cfg, t0, t1, "train (frozen regime h)", say, models=models)
     out = {}
-    for model in MODELS:
+    for model in models:
         fm, sel = _model_rows(p, cfg, model)
         for alpha in cfg.alphas:
             _, info = calibrate_setting(fm, p["feats"], "regime", alpha, cfg, p["idx"], t1,
@@ -542,24 +568,7 @@ def validate_run(market: str, progress: Callable[[str], None] | None = None) -> 
     p = _prepare(market, cfg, v0, v1, "valid", say)
     for k in ("missing_divs", "no_history"):    # both stages' dividend gaps
         p[k] = sorted(set(train_divs[k]) | set(p[k]))
-
-    def calib(model, method, alpha, fm, feats, sel):
-        if method != "regime":
-            return calibrate_setting(fm, feats, method, alpha, cfg, p["idx"], t1, sel)
-        hs = frozen[setting_id(model, method, alpha)]
-        cache, out = {}, {}
-        info = {"regime_h": {}, "regime_twc_rows": {}, "regime_stats": {}}
-        for v in sel:
-            h = float(hs[v])
-            if h not in cache:   # h fixed; z statistics from rows with label_end <= t1
-                cache[h] = calibrate(fm, feats, "regime", alpha, cfg, calendar=p["idx"],
-                                     regime_h=h, fit_end=t1)
-            out[v] = cache[h]
-            info["regime_h"][v] = h
-            info["regime_twc_rows"][v] = int(cache[h].attrs["regime_twc_rows"])
-            info["regime_stats"][v] = cache[h].attrs["regime_stats"]
-        return out, info
-    ev = _evaluate(p, market, cfg, u_tol, calib, say)
+    ev = _evaluate(p, market, cfg, u_tol, _frozen_calib(cfg, p["idx"], t1, frozen), say)
 
     alloc = ev["alloc"]
     say("PBO ...")
@@ -597,6 +606,68 @@ def validate_run(market: str, progress: Callable[[str], None] | None = None) -> 
             "recommended": recommended, "upper_tol": u_tol,
             "validate_runs": bumped.validate_runs, "train": (t0, t1), "valid": (v0, v1),
             "n_log_rows": len(log_rows)}
+
+
+def _frozen_calib(cfg: AllocConfig, calendar, t1, frozen: dict):
+    """validate's calib with the train-frozen choices: non-regime methods as calibrate_setting
+    (fit_end = train end t1); regime with h fixed to frozen[setting][variant] and the z
+    statistics fitted on rows with label_end <= t1 (feature values only)."""
+    def calib(model, method, alpha, fm, feats, sel):
+        if method != "regime":
+            return calibrate_setting(fm, feats, method, alpha, cfg, calendar, t1, sel)
+        hs = frozen[setting_id(model, method, alpha)]
+        cache, out = {}, {}
+        info = {"regime_h": {}, "regime_twc_rows": {}, "regime_stats": {}}
+        for v in sel:
+            h = float(hs[v])
+            if h not in cache:   # h fixed; z statistics from rows with label_end <= t1
+                cache[h] = calibrate(fm, feats, "regime", alpha, cfg, calendar=calendar,
+                                     regime_h=h, fit_end=t1)
+            out[v] = cache[h]
+            info["regime_h"][v] = h
+            info["regime_twc_rows"][v] = int(cache[h].attrs["regime_twc_rows"])
+            info["regime_stats"][v] = cache[h].attrs["regime_stats"]
+        return out, info
+    return calib
+
+
+def frozen_choices(market: str, cfg: AllocConfig, train, settings,
+                   say: Callable[[str], None] | None = None) -> dict:
+    """The train-frozen choices validate uses, for `settings` only: regime h per regime
+    setting and variant via _frozen_regime_h (data through the train end only; nothing is
+    prepared when no setting is a regime one). -> {"regime_h": {setting: {variant: h}},
+    "missing_divs", "no_history"}."""
+    say = say or (lambda msg: None)
+    models = tuple(m for m in MODELS
+                   if any(s.split("|")[:2] == [m, "regime"] for s in settings))
+    if not models:
+        return {"regime_h": {}, "missing_divs": [], "no_history": []}
+    h, divs = _frozen_regime_h(market, cfg, train[0], train[1], say, models=models)
+    return {"regime_h": h, **divs}
+
+
+def evaluate_window(market: str, cfg: AllocConfig, train, start, end, u_tol: float,
+                    settings, frozen: dict, say: Callable[[str], None] | None = None,
+                    label: str = "window", panel=None) -> dict:
+    """`settings` (each calibrated one with its `none` twin) evaluated exactly as validate
+    evaluates the valid period, over the window [start, end]: prices through `end` only (or
+    the caller's `panel`, see _prepare), every anchor before `start` is warm-up (walk-forward
+    refits and calibration scores use only labels realized by then), the train-frozen
+    choices `frozen` (frozen_choices) and U = u_tol; allocation, backtest (window start..end)
+    and metrics on the window's anchors only, plus the baselines. No PBO.
+    -> {**_summary, "regime", "returns", "start", "end"}."""
+    say = say or (lambda msg: None)
+    settings = list(dict.fromkeys(settings))
+    models = tuple(m for m in MODELS if any(s.split("|")[0] == m for s in settings))
+    p = _prepare(market, cfg, start, end, label, say, models=models, panel=panel)
+    for k in ("missing_divs", "no_history"):    # both stages' dividend gaps
+        p[k] = sorted(set(frozen.get(k, [])) | set(p[k]))
+    calib = _frozen_calib(cfg, p["idx"], train[1], frozen["regime_h"])
+    ev = _evaluate(p, market, cfg, u_tol, calib, say, settings=set(settings))
+    regime = {sid: {v: {"h": info["regime_h"][v], "stats": info["regime_stats"][v]}
+                    for v in info["regime_h"]} for sid, info in ev["regime"].items()}
+    return {**_summary(p, ev), "regime": regime, "returns": ev["returns"],
+            "start": start, "end": end}
 
 
 def _metric_dict(row: pd.Series) -> dict:

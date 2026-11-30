@@ -438,5 +438,41 @@ def alloc_validate(market: str = typer.Option(..., help="us")):
     typer.echo(f"validate_runs: {out['validate_runs']} | logged {out['n_log_rows']} rows "
                f"(stage alloc_validate; each with its variant's spy_* / b6040_* baseline "
                f"metrics)")
-    typer.echo("next: `alloc verify --final` opens the sealed period once and for all - it "
-               "needs explicit user confirmation and does not exist yet.")
+    typer.echo("next: `lab alloc verify --final --market <m> --setting <id> "
+               "--i-confirm-opening-the-seal` opens the sealed period once and for all for "
+               "one recommended setting - only after the user confirmed it.")
+
+
+@alloc_app.command("verify")
+@_expected_errors
+def alloc_verify(final: bool = typer.Option(False, "--final",
+                                            help="open the sealed period (once per setting)"),
+                 market: str = typer.Option(..., help="us"),
+                 setting: str = typer.Option(..., help="recommended setting model|method|alpha"),
+                 confirm: bool = typer.Option(
+                     False, "--i-confirm-opening-the-seal",
+                     help="records that the user confirmed opening the seal (irreversible)")):
+    """Open the sealed period for one setting recommended by the latest `alloc validate`
+    run (at most 3 settings per market, never twice), evaluate it there, log 2 `final` rows
+    and write the metrics-only card. Irreversible: needs --i-confirm-opening-the-seal."""
+    if not final:
+        typer.echo("error: alloc verify reads the sealed period and needs --final (the seal "
+                   "opens once per setting)", err=True)
+        raise typer.Exit(1)
+    if not confirm:
+        typer.echo("error: opening the sealed period is irreversible: confirm with the user "
+                   "first, then pass --i-confirm-opening-the-seal (nothing was opened)",
+                   err=True)
+        raise typer.Exit(1)
+    from autotrade.alloc import final as alloc_final
+    out = alloc_final.verify_final(market, setting, progress=lambda m: typer.echo(m, err=True))
+    t, (s0, s1) = out["ticket"], out["sealed"]
+    typer.echo(f"seal opened: alloc/{market} {out['rule_id']} ({out['setting']}) at "
+               f"{t.opened_at} | sealed {s0} ~ {s1} | tickets remaining for alloc/{market} "
+               f"(cycle {t.cycle}): {out['tickets_remaining']}")
+    typer.echo(f"upper_tol: {out['upper_tol']:g} | {out['n_anchors']} sealed anchors | "
+               "pass_* against SPY and the none twin, same variant")
+    _show3(_alloc_display(out["alloc"]))
+    typer.echo(f"verdict (with_stocks pass_all): {'PASS' if out['passed'] else 'FAIL'} | "
+               f"logged {out['n_log_rows']} rows (stage final)")
+    typer.echo(f"card: {out['card_path']}")

@@ -403,7 +403,7 @@ def test_cli_alloc_validate(validated):
     if not out["recommended"]:
         assert "(none)" in r.output
     assert "validate_runs: 2" in r.output
-    assert "alloc verify --final" in r.output and "does not exist yet" in r.output
+    assert "alloc verify --final" in r.output and "--i-confirm-opening-the-seal" in r.output
 
 
 def test_cli_alloc_validate_refuses_without_upper_tol(tmp_path, monkeypatch):

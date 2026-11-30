@@ -51,7 +51,13 @@ qlgbm) × 4 methods × 2 α = 48.
   baselines are comparison rows, not candidates, so their pass_all is None; baselines have
   no α, so their pass_exceed is None too. A pass value is True / False / None (unknown,
   never a pass).
-train_run writes nothing anywhere (no research/ file, no experiment log).
+train_run writes nothing to research/ (no file there, no experiment log).
+
+Data source (train_run only). source="toss" (default) is everything above. source="yahoo"
+(alloc.yahoo, spec 6.9: public reproduction, never a decision) takes prices and meta from
+yahoo_panel, the train period and commission rate from the config's yahoo_* keys and its
+own dividend cache, and reads or writes nothing under data/ or research/. Symbols Yahoo
+does not deliver are skipped and listed; every ETF and the cash symbol must be there.
 
 Validate (validate_run). Periods come from research/periods-alloc-{market}.json (a copy of
 the swing record's train / valid / sealed; if it does not exist yet the copy is built in
@@ -93,6 +99,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -100,6 +108,7 @@ import pandas as pd
 from autotrade import pipeline
 from autotrade.alloc import dividends as dv
 from autotrade.alloc import record as rec_mod
+from autotrade.alloc import yahoo
 from autotrade.alloc.allocate import ewm_corr, target_weights
 from autotrade.alloc.backtest import baseline_weights, run_backtest
 from autotrade.alloc.calibrate import CALIBRATIONS, MIN_SCORES, REGIME_H_GRID, calibrate
@@ -111,7 +120,8 @@ from autotrade.alloc.models import MODELS
 from autotrade.alloc.targets import features, forward_rv, label_end, purge, weekly_anchors
 from autotrade.alloc.universe import assets_on, stock_universe
 from autotrade.alloc.walkforward import walk_forward
-from autotrade.config import load_lab, load_market
+from autotrade.config import load_lab, load_market, load_market_raw
+from autotrade.costs import CostModel
 from autotrade.data.store import load_meta, load_panel, stored_symbols
 from autotrade.validate import periods as period_store
 from autotrade.validate.pbo import pbo_cscv
@@ -119,6 +129,7 @@ from autotrade.validate.periods import PeriodError
 
 VARIANTS = (("with_stocks", True), ("etf_only", False))
 BASELINES = ("spy", "6040", "equal")
+SOURCES = ("toss", "yahoo")          # train_run's data sources
 VARIANT_FREE = ("spy", "6040")       # baselines whose backtest does not depend on the variant
 PASS_KEYS = ("exceed", "downside", "sharpe", "beats_raw", "all")
 MARKET_SYMBOL = "SPY"
@@ -223,7 +234,8 @@ def load_run_panel(market: str, cfg: AllocConfig, end):
 def _prepare(market: str, cfg: AllocConfig, start, end, label: str,
                say: Callable[[str], None], models=MODELS, panel=None,
              purge_h: int | None = None, forward_dividends: bool = False,
-             symbol_order: list[str] | None = None) -> dict:
+             symbol_order: list[str] | None = None,
+             dividend_dir: Path | None = None) -> dict:
     """Shared preparation of a run over the evaluation period [start, end]: prices from
     `lab.history_start` through `end` only, weekly anchors purged at `end` (eval anchors >=
     start, the rest warm-up), the asset sets at the eval anchors, total returns, features,
@@ -242,7 +254,8 @@ def _prepare(market: str, cfg: AllocConfig, start, end, label: str,
     first. The pooled fits bag rows, so they depend on the training rows' order: with the
     sealed run's order (forecast_symbol_order) the forward window reproduces its forecasts,
     and a later eval member never moves, so earlier refits stay identical as the window
-    grows."""
+    grows.
+    dividend_dir (Yahoo path): load_dividends' cache directory instead of the shared one."""
     need = cfg.etfs + [cfg.cash]
     if panel is None:
         panel = load_run_panel(market, cfg, end)
@@ -272,7 +285,10 @@ def _prepare(market: str, cfg: AllocConfig, start, end, label: str,
 
     dv.reset_missing()
     wanted = syms + [cfg.cash]
-    divs = load_forward_dividends(wanted) if forward_dividends else load_dividends(wanted)
+    if forward_dividends:
+        divs = load_forward_dividends(wanted)
+    else:
+        divs = load_dividends(wanted, directory=dividend_dir)
     missing_divs = dv.missing_dividends()
     no_history = dv.no_dividend_history()
     failed = [s for s in need if s in missing_divs and divs[s].empty]
@@ -353,12 +369,14 @@ def _model_rows(p: dict, cfg: AllocConfig, model: str) -> tuple[pd.DataFrame, di
 
 
 def _evaluate(p: dict, market: str, cfg: AllocConfig, u_tol: float, calib,
-              say: Callable[[str], None], settings=None) -> dict:
+              say: Callable[[str], None], settings=None,
+              cost_model: CostModel | None = None) -> dict:
     """Forecast metrics, rule A allocation and backtest of every setting (+ baselines) on
     the eval anchors of `p`, backtest window [start, end]. calib(model, method, alpha, fm,
     feats, sel) -> ({variant: calibrated frame}, regime info {} for non-regime methods).
     settings: only these setting ids (None = all 48); a calibrated one needs its `none`
-    twin in the set (the beats_raw criterion).
+    twin in the set (the beats_raw criterion). cost_model (Yahoo path): used instead of the
+    synced market config's.
     -> {forecast, alloc (with candidate / pass_*), regime, held, returns: daily net returns
     keyed (setting, variant), plus (spy / 6040, None)}."""
     start, end, anchors, members = p["start"], p["end"], p["anchors"], p["members"]
@@ -368,7 +386,8 @@ def _evaluate(p: dict, market: str, cfg: AllocConfig, u_tol: float, calib,
     say("correlations ...")
     corr = {(a, ws): ewm_corr(r_all[members[a][ws]], a, cfg.corr_span)
             for a in anchors for _, ws in VARIANTS}
-    cm = pipeline._cost_model(load_market(market), panel.meta)
+    cm = (cost_model if cost_model is not None
+          else pipeline._cost_model(load_market(market), panel.meta))
     cash_r = np.expm1(r_all[cfg.cash])
     returns = {}
 
@@ -461,24 +480,60 @@ def _summary(p: dict, ev: dict) -> dict:
             "last_anchor_label_end": pd.Timestamp(p["le"].max())}
 
 
+def _yahoo_inputs(market: str, cfg: AllocConfig, say: Callable[[str], None]) -> tuple:
+    """The Yahoo path's (YahooConfig, panel, cost model, skipped symbols) for the train run:
+    prices from `lab.history_start` through the yahoo train end."""
+    ycfg = yahoo.load_yahoo_config(market)
+    need = cfg.etfs + [cfg.cash]
+    wanted = need + [s for s in ycfg.stocks if s not in need]
+    say("Yahoo prices (cached after the first fetch) ...")
+    panel = yahoo.yahoo_panel(wanted, load_lab().history_start, ycfg.train[1])
+    skipped = [s for s in wanted if s not in panel.close.columns]
+    lacking = [s for s in need if s in skipped]
+    if lacking:
+        raise pipeline.LabError(f"Yahoo returned no prices for {', '.join(lacking)} (every "
+                                "ETF and the cash symbol are required): check the network "
+                                "and retry")
+    if skipped:
+        say(f"skipped (no Yahoo prices): {', '.join(skipped)}")
+    mc = replace(load_market_raw(market), commission_rate=ycfg.commission_rate)
+    return ycfg, panel, pipeline._cost_model(mc, panel.meta), skipped
+
+
 def train_run(market: str, progress: Callable[[str], None] | None = None,
-              upper_tol: float | None = None) -> dict:
+              upper_tol: float | None = None, source: str = "toss") -> dict:
     """See the module docstring. -> {forecast, alloc, fallbacks, fallbacks_by_model,
     closed_out_total, missing_dividends, no_dividend_history, regime, weight_symbols, train, n_anchors,
-    n_warmup_anchors, n_symbols, last_anchor_label_end, upper_tol, upper_tol_source}."""
+    n_warmup_anchors, n_symbols, last_anchor_label_end, upper_tol, upper_tol_source, source,
+    skipped_symbols (Yahoo symbols without prices; [] for toss), commission_rate (the Yahoo
+    path's assumed rate; None for toss)}."""
     say = progress or (lambda msg: None)
+    if source not in SOURCES:
+        raise pipeline.LabError(f"unknown source {source!r} (choose from "
+                                f"{', '.join(SOURCES)})")
     pipeline._check_market(market)
-    pipeline._refuse_limited(market)
+    if source == "yahoo" and market != yahoo.MARKET:
+        raise pipeline.LabError(f"the Yahoo source is {yahoo.MARKET} only, not {market}")
+    if source == "toss":
+        pipeline._refuse_limited(market)
     cfg = load_alloc_config(market)
     u_tol, u_src = resolve_upper_tol(upper_tol, cfg.upper_tol)
-    t0, t1 = _train_period(market)
-    p = _prepare(market, cfg, t0, t1, "train", say)
+    skipped, rate, cost_model = [], None, None
+    if source == "toss":
+        t0, t1 = _train_period(market)
+        p = _prepare(market, cfg, t0, t1, "train", say)
+    else:
+        ycfg, panel, cost_model, skipped = _yahoo_inputs(market, cfg, say)
+        (t0, t1), rate = ycfg.train, ycfg.commission_rate
+        p = _prepare(market, cfg, t0, t1, "train", say, panel=panel,
+                     dividend_dir=yahoo.dividend_dir())
 
     def calib(model, method, alpha, fm, feats, sel):
         return calibrate_setting(fm, feats, method, alpha, cfg, p["idx"], t1, sel)
-    ev = _evaluate(p, market, cfg, u_tol, calib, say)
+    ev = _evaluate(p, market, cfg, u_tol, calib, say, cost_model=cost_model)
     return {**_summary(p, ev), "regime": ev["regime"], "train": (t0, t1),
-            "upper_tol": u_tol, "upper_tol_source": u_src}
+            "upper_tol": u_tol, "upper_tol_source": u_src, "source": source,
+            "skipped_symbols": skipped, "commission_rate": rate}
 
 
 def _frozen_regime_h(market: str, cfg: AllocConfig, t0, t1,

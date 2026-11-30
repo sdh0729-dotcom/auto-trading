@@ -62,14 +62,17 @@ def _normalize(s: pd.Series) -> pd.Series:
     return out.groupby(level=0).sum().sort_index()
 
 
-def load_dividends(symbols: list[str], refresh: bool = False) -> dict[str, pd.Series]:
+def load_dividends(symbols: list[str], refresh: bool = False,
+                   directory: Path | None = None) -> dict[str, pd.Series]:
     """ex-date -> cash amount per symbol. Non-empty results are cached. A raised fetch gives
     an empty Series and is recorded in missing_dividends(); an empty-but-successful fetch is
     NOT cached and is recorded in no_dividend_history() (yfinance returns an empty Series on
-    network errors and bad tickers too). A missing yfinance (ImportError) propagates."""
+    network errors and bad tickers too). A missing yfinance (ImportError) propagates.
+    directory: the cache to read and write (default cache_dir()); the Yahoo reproduction
+    path keeps its own."""
     out: dict[str, pd.Series] = {}
     for sym in symbols:
-        path = cache_dir() / f"{sym}.parquet"
+        path = (directory or cache_dir()) / f"{sym}.parquet"
         if path.exists() and not refresh:
             out[sym] = pd.read_parquet(path)["dividend"]
             continue

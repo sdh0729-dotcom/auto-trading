@@ -31,4 +31,39 @@ uv run lab --help      # sync → collect → screen → validate → verify --f
   공시 데이터를 포함한 `data/`는 저장소에 올리지 않습니다. 설계: `docs/superpowers/specs/2026-11-24-disclosure-lab-design.md`
 - 설계: `docs/superpowers/specs/` · 선행 조사: `research/2026-11-19-prior-art.md`
 
+## 자산배분 연구 재현 (Yahoo 데이터)
+
+미국 ETF·대형주의 변동성 목표 자산배분 연구(설계: `docs/superpowers/specs/2026-11-29-vol-target-alloc-design.md`)는
+토스 키 없이 Yahoo Finance 공개 데이터로 다시 돌려 볼 수 있습니다. `.env`, `data/`,
+`config/synced.yaml`이 없어도 됩니다.
+
+설치([uv](https://docs.astral.sh/uv/)가 있어야 합니다):
+
+```
+brew install libomp          # macOS만: LightGBM이 쓰는 OpenMP 라이브러리
+uv sync --extra alloc        # yfinance 포함
+```
+
+실행:
+
+```
+uv run lab alloc forecast --market us --source yahoo
+```
+
+- **재현되는 것:** 학습 기간(2016-01-04~2022-07-13)의 전체 절차. 변동성 예측 6개 모형(hv, ewma, garch, har,
+  lgbm, qlgbm) × 보정 4가지(none, rolling, time, regime) × 목표 2개 = 48개 설정의 예측 지표(coverage, 구간 폭)와
+  배분 백테스트(목표 초과율, CVaR, 최대 낙폭, 샤프 등), SPY·60/40·동일비중 기준선 비교를 화면에 출력합니다.
+  `--upper-tol`로 상한 허용치를 바꿔 볼 수 있습니다.
+- **재현되지 않는 것:** 검증·봉인 판정과 전진 시험(`lab alloc validate`, `verify --final`, `forward`)은 Yahoo로
+  돌릴 수 없습니다. 데이터가 달라 숫자도 본 연구의 결과와 같지 않습니다.
+- **생존편향:** 개별 주식은 *지금의* 미국 대형주 30개를 고정한 목록(`config/alloc/us.yaml`의 `yahoo_stocks`)입니다.
+  상장폐지되거나 작아진 종목은 처음부터 빠져 있으므로 주식을 포함한 결과(with_stocks)는 실제보다 좋게 나올 수
+  있습니다. ETF만 쓴 결과(etf_only)를 함께 보세요.
+- **가정:** 수수료는 편도 0.1%(`yahoo_commission_rate`), 가격은 분할만 반영한 종가에 배당을 더한 총수익입니다.
+  받지 못한 종목은 건너뛰고 목록을 출력하며, ETF 10개나 BIL이 빠지면 중단합니다.
+- **저장 위치:** 받은 시세와 배당은 `~/.cache/autotrade-alloc/yahoo/`(환경변수 `AUTOTRADE_ALLOC_CACHE`로 변경)에만
+  저장하고, 저장소의 `data/`·`research/`에는 아무것도 쓰지 않습니다. 다시 실행하면 저장한 파일을 씁니다.
+- **실제 판정은 토스 데이터로 합니다.** 이 프로젝트의 기록과 판단은 토스증권 Open API 시세를 쓰며, 그 데이터는
+  공개하지 않습니다. Yahoo 경로의 결과는 어떤 결정에도 쓰지 않습니다.
+
 투자 권유가 아닙니다. 연구 결과는 과거 데이터 기반이며 미래 수익을 보장하지 않습니다.

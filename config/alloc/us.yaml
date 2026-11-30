@@ -15,3 +15,14 @@ horizon: 5
 # null = not chosen yet; chosen on train (`lab alloc forecast --upper-tol`), fixed before validate.
 # U=1.25 chosen by the user on the train period; fixed before validate, not a candidate.
 upper_tol: 1.25
+
+# --- Yahoo reproduction path only (`lab alloc forecast --source yahoo`, spec 6.9). Not used
+# for any decision; the Toss path ignores these keys.
+# Fixed list of 30 *current* US large caps: survivorship-biased (picked after the fact).
+yahoo_stocks: [AAPL, MSFT, NVDA, AMZN, GOOGL, META, BRK.B, LLY, AVGO, JPM,
+               TSLA, V, UNH, XOM, MA, COST, PG, JNJ, HD, WMT,
+               NFLX, ABBV, BAC, CRM, ORCL, CVX, MRK, KO, AMD, PEP]
+# train period: the same boundaries as the US swing split (spec 6.7)
+yahoo_train: [2016-01-04, 2022-07-13]
+# assumed commission per side (a fraction: 0.001 = 0.1%); no account sync needed
+yahoo_commission_rate: 0.001

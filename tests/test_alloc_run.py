@@ -371,7 +371,8 @@ def test_resolve_upper_tol():
 def _stub_cli(train, monkeypatch, source):
     seen = []
 
-    def stub(market, progress=None, upper_tol=None):
+    def stub(market, progress=None, upper_tol=None, **data):
+        assert data == {"source": "toss"}          # the CLI default data source
         seen.append(upper_tol)
         u, _ = alloc_run.resolve_upper_tol(upper_tol, 1.5 if source == "config" else None)
         return {**train["out"], "upper_tol": u,

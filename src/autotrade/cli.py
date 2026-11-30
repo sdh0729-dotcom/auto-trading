@@ -355,12 +355,23 @@ def alloc_forecast(market: str = typer.Option(..., help="us"),
                    upper_tol: str | None = typer.Option(
                        None, "--upper-tol", callback=_upper_tol_option,
                        help="rule A upper tolerance U to explore on train (> 1 or inf; "
-                            "default: config upper_tol, else inf = no check)")):
+                            "default: config upper_tol, else inf = no check)"),
+                   source: str = typer.Option(
+                       "toss", "--source",
+                       help="toss (stored Toss data) or yahoo (public reproduction: no keys "
+                            "or data/ needed, never used for decisions)")):
     """Forecast, calibrate and backtest every setting on the swing train period (nothing is
     written to research/)."""
     from autotrade.alloc.run import train_run
-    out = train_run(market, progress=lambda m: typer.echo(m, err=True), upper_tol=upper_tol)
+    out = train_run(market, progress=lambda m: typer.echo(m, err=True), upper_tol=upper_tol,
+                    source=source)
     t0, t1 = out["train"]
+    if out["source"] == "yahoo":
+        skipped = out["skipped_symbols"]
+        typer.echo("source: yahoo - reproduction only, not used for decisions; the stocks are "
+                   "a fixed list of current large caps (survivorship bias); assumed "
+                   f"commission {out['commission_rate']:g} per side")
+        typer.echo(f"skipped symbols ({len(skipped)}): {', '.join(skipped) or '-'}")
     typer.echo(f"alloc {market}: train {t0} ~ {t1} | {out['n_anchors']} anchors "
                f"(+{out['n_warmup_anchors']} warm-up anchors: fit / score history only) | "
                f"{out['n_symbols']} symbols")

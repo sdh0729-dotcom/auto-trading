@@ -148,6 +148,11 @@ def load_record(market: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def registered_config(rec: dict) -> AllocConfig:
+    """The alloc config frozen in a registration record."""
+    return AllocConfig(**{**rec["config"], "alphas": tuple(rec["config"]["alphas"])})
+
+
 def _last_bar(market: str, cfg: AllocConfig) -> pd.Timestamp:
     """The latest date stored for every ETF and the cash symbol (dates only)."""
     ends = {}
@@ -186,7 +191,7 @@ def run(market: str, progress: Callable[[str], None] | None = None) -> dict:
     pipeline._check_market(market)
     pipeline._refuse_limited(market)
     rec = load_record(market)
-    cfg = AllocConfig(**{**rec["config"], "alphas": tuple(rec["config"]["alphas"])})
+    cfg = registered_config(rec)
     start = pd.Timestamp(rec["start"])
     capital = float(rec["capital"])
     last = _last_bar(market, cfg)

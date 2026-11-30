@@ -11,9 +11,20 @@ seal ticket is opened (nothing is written then):
   record's validate_runs (a run whose rows are missing is not the latest one we can see);
   every row of it must carry upper_tol == the config's, and the setting must be one of its
   `recommended` (with_stocks) rows;
-- rule_id = alloc_rule_id(setting, upper_tol) must equal that row's logged rule_id.
-The train-frozen choices (regime h of a regime setting, via run.frozen_choices) are computed
-next - they read prices through the train end only.
+- rule_id = alloc_rule_id(setting, upper_tol) must equal that row's logged rule_id;
+- the seal is not already used for that rule_id, nor its quota (early SealReuseError /
+  SealLimitError; registry.open enforces both again);
+- cheap data checks that read no price: every ETF and the cash symbol is stored and its
+  stored dates (the `source` column only, store.stored_dates) reach the sealed end, the
+  trading calendar (dates only) ends its sealed part on the sealed end, and yfinance is
+  importable (a sealed-period stock without a cached dividend history needs a fetch);
+- preflight: the train-frozen choices (run.frozen_choices: data through the train end) and
+  run.evaluate_window over the VALID window (data through the valid end only) for the
+  setting and its `none` twin - the exact subset path the sealed run takes. Its with_stocks
+  and etf_only rows (validate's log layout) must reproduce the setting's rows of the latest
+  validate run (PREFLIGHT_METRICS within PREFLIGHT_REL_TOL / PREFLIGHT_ABS_TOL; NaN == NaN),
+  else the stored data or code changed since validate. Any preflight failure (dividends of
+  an ETF / cash not fetchable without a cache, no anchors, a crash) refuses too.
 
 Then SealRegistry(seal_path(), criteria.max_final_candidates).open("alloc", ...) (at most
 3 tickets per pocket x market and cycle, never twice for one rule_id; cycle >= 2 only the
@@ -30,6 +41,7 @@ ticket opened leaves the ticket (the look happened) and raises SealOpenedError.
 """
 from __future__ import annotations
 
+import importlib.util
 import math
 from collections.abc import Callable
 from pathlib import Path
@@ -44,7 +56,7 @@ from autotrade.alloc.calibrate import CALIBRATIONS
 from autotrade.alloc.config import load_alloc_config
 from autotrade.alloc.models import MODELS
 from autotrade.config import load_lab
-from autotrade.data.store import stored_symbols
+from autotrade.data.store import stored_dates, stored_symbols, trading_dates
 from autotrade.validate.experiments import ExperimentLog
 from autotrade.validate.periods import PeriodError
 from autotrade.validate.seal import SealLimitError, SealRegistry, SealReuseError
@@ -54,6 +66,11 @@ DECISION_VARIANT = "with_stocks"
 CARD_METRICS = ("exceed_rate", "cvar95", "mdd", "sharpe", "cagr", "turnover", "cash_share",
                 "check_bind_share", "closed_out")
 RAW_LOG_METRICS = ("exceed_rate", "cvar95", "mdd", "sharpe", "cagr")
+PREFLIGHT_METRICS = ("exceed_rate", "cvar95", "mdd", "sharpe", "cagr", "turnover",
+                     "cash_share", "check_bind_share", "coverage", "mean_width")
+# the log stores floats as json repr (exact round trip); the tolerance only absorbs
+# floating-point noise between processes, never a data or code change
+PREFLIGHT_REL_TOL, PREFLIGHT_ABS_TOL = 1e-6, 1e-9
 SURVIVORSHIP = ("생존편향(사용자 결정 A): 토스 저장소에 상장폐지 미국 주식이 거의 없어 인수·폐지된 "
                 "대형주가 빠진다. 판정은 주식 포함(with_stocks) 버전 기준이고, ETF만(etf_only) "
                 "버전을 같은 설정으로 나란히 보고해 편향의 크기를 잰다.")
@@ -158,9 +175,103 @@ def _refuse(market: str, setting: str) -> dict:
     logged = rec_rows.iloc[recommended.index(sid)]["rule_id"]
     if logged != rule_id:
         raise pipeline.LabError(f"rule_id mismatch for {sid}: logged {logged}, now {rule_id}")
+    logged_rows = {}
+    for p, m in zip(latest["params"], latest["metrics"]):
+        if _row_setting(p) == sid:
+            logged_rows[p.get("variant")] = m
+    missing = [v for v, _ in alloc_run.VARIANTS if v not in logged_rows]
+    if missing:
+        raise pipeline.LabError(f"the latest validate run has no {', '.join(missing)} row "
+                                f"for {sid}: re-run `lab alloc validate`")
     return {"cfg": cfg, "rec": rec, "model": model, "method": method, "alpha": alpha,
             "setting": sid, "twin": alloc_run.setting_id(model, "none", alpha),
-            "u_tol": u_tol, "rule_id": rule_id, "validate_runs": runs}
+            "u_tol": u_tol, "rule_id": rule_id, "validate_runs": runs,
+            "logged": logged_rows}
+
+
+def _yfinance_available() -> bool:
+    return importlib.util.find_spec("yfinance") is not None
+
+
+def _check_data(market: str, cfg, sealed) -> None:
+    """Pre-open data checks that read no price value (dates and file presence only)."""
+    s0, s1 = pd.Timestamp(sealed[0]), pd.Timestamp(sealed[1])
+    need = cfg.etfs + [cfg.cash]
+    stored = set(stored_symbols(market))
+    lacking = [s for s in need if s not in stored]
+    if lacking:
+        raise pipeline.LabError(f"no stored {market} prices for {', '.join(lacking)}: run "
+                                f"`lab collect --market {market}` first (the seal was NOT "
+                                "opened)")
+    short = []
+    for sym in need:
+        d = stored_dates(market, sym)
+        if d is None or not len(d) or d.max() < s1:
+            short.append(sym)
+    if short:
+        raise pipeline.LabError(f"stored dates of {', '.join(short)} do not reach the sealed "
+                                f"end {s1.date()} (the seal was NOT opened)")
+    cal = trading_dates(market, s0, s1)
+    if not len(cal) or cal.max() != s1:
+        raise pipeline.LabError(f"the stored trading calendar does not reach the sealed end "
+                                f"{s1.date()} (the seal was NOT opened)")
+    if not _yfinance_available():
+        raise pipeline.LabError("yfinance is not installed (dividends of sealed-period "
+                                "symbols may need a fetch): `uv sync --extra alloc` (the "
+                                "seal was NOT opened)")
+
+
+def _preflight_diffs(pre: dict, sid: str, logged: dict) -> list[str]:
+    """Differences between the preflight's rows of `sid` (validate's log layout) and the
+    logged validate rows, per variant and PREFLIGHT_METRICS."""
+    nan_pbo = {v: math.nan for v in pre["alloc"]["variant"].unique()}
+    rows = alloc_run._log_frame(pre["forecast"], pre["alloc"], nan_pbo)
+    rows = rows[rows["setting"] == sid]
+    diffs = []
+    for r in rows.to_dict("records"):
+        v = r["variant"]
+        m = logged.get(v, {})
+        for k in PREFLIGHT_METRICS:
+            if k not in m:
+                diffs.append(f"{v} {k}: not logged")
+                continue
+            a, b = r.get(k), m[k]
+            a = math.nan if a is None else float(a)
+            b = math.nan if b is None else float(b)
+            if math.isnan(a) and math.isnan(b):
+                continue
+            if math.isnan(a) or math.isnan(b) or not math.isclose(
+                    a, b, rel_tol=PREFLIGHT_REL_TOL, abs_tol=PREFLIGHT_ABS_TOL):
+                diffs.append(f"{v} {k}: now {a!r}, logged {b!r}")
+    if len(rows) != len(alloc_run.VARIANTS):
+        diffs.append(f"preflight produced {len(rows)} rows for {sid}")
+    return diffs
+
+
+def _preflight(market: str, info: dict, say) -> tuple[dict, dict]:
+    """Frozen choices + the valid-window re-run (see the module docstring); LabError
+    (nothing opened) on any failure or mismatch. -> (frozen, preflight result)."""
+    cfg, rec, sid = info["cfg"], info["rec"], info["setting"]
+    train, valid = rec.periods.train, rec.periods.valid
+    settings = [sid, info["twin"]]
+    try:
+        say("train-frozen choices (data through the train end) ...")
+        frozen = alloc_run.frozen_choices(market, cfg, train, settings, say)
+        say("preflight: the valid window again (data through the valid end) ...")
+        pre = alloc_run.evaluate_window(market, cfg, train, valid[0], valid[1],
+                                        info["u_tol"], settings, frozen, say,
+                                        "valid (preflight)")
+    except Exception as e:
+        raise pipeline.LabError(f"preflight on the valid window failed (the seal was NOT "
+                                f"opened): {type(e).__name__}: {e}") from e
+    diffs = _preflight_diffs(pre, sid, info["logged"])
+    if diffs:
+        raise pipeline.LabError(
+            f"the valid-window preflight of {sid} does not reproduce the latest validate run "
+            f"(the seal was NOT opened; stored data, dividends or code changed since "
+            f"validate): {'; '.join(diffs[:6])}{' ...' if len(diffs) > 6 else ''} - re-run "
+            "`lab alloc validate`")
+    return frozen, pre
 
 
 def _final_rows(ev: dict, setting: str, passed: bool, opened_at: str, extra: dict
@@ -267,14 +378,14 @@ def verify_final(market: str, setting: str, progress: Callable[[str], None] | No
     lab = load_lab()
     registry = SealRegistry(pipeline.seal_path(), lab.criteria.max_final_candidates)
     used = [t for t in registry.tickets(POCKET, market) if t.cycle == rec.cycle]
-    if any(t.rule_id == rule_id for t in used):     # early, before the slow train pass;
+    if any(t.rule_id == rule_id for t in used):     # early, before the slow preflight;
         raise SealReuseError(f"seal already opened for {POCKET}/{market} rule {rule_id} "
                              f"({sid})")             # registry.open enforces it again
     if len(used) >= registry.max_per_pocket_market:
         raise SealLimitError(f"{POCKET}/{market} already opened the seal {len(used)} times "
                              f"(max {registry.max_per_pocket_market})")
-    say("train-frozen choices (data through the train end) ...")
-    frozen = alloc_run.frozen_choices(market, cfg, train, settings, say)
+    _check_data(market, cfg, sealed)
+    frozen, pre = _preflight(market, info, say)
 
     allowed = None
     if rec.cycle > 1:        # spec 7.9: re-validate only the previous cycle's final candidates
@@ -319,4 +430,5 @@ def verify_final(market: str, setting: str, progress: Callable[[str], None] | No
             "card_path": out_path, "tickets_remaining": remaining, "sealed": sealed,
             "upper_tol": info["u_tol"], "n_log_rows": len(lines), "regime": ev["regime"],
             "n_anchors": ev["n_anchors"], "missing_dividends": ev["missing_dividends"],
-            "no_dividend_history": ev["no_dividend_history"]}
+            "no_dividend_history": ev["no_dividend_history"],
+            "preflight": pre["alloc"]}

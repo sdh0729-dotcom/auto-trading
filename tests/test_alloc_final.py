@@ -30,16 +30,42 @@ A, B, C, D = "hv|rolling|0.90", "ewma|time|0.95", "har|regime|0.90", "hv|time|0.
 NOT_REC = "garch|rolling|0.90"
 
 
+_VALID_METRICS: dict = {}       # (setting, variant) -> validate-layout metrics (same store)
+
+
+def _valid_metrics() -> dict:
+    """What validate logs for A..D on this synthetic store (deterministic, seed 11): the
+    valid window through run.evaluate_window with the train-frozen choices. The real
+    validate_run reproduction is test_preflight_reproduces_real_validate_run."""
+    if not _VALID_METRICS:
+        settings = [x for s in (A, B, C, D)
+                    for x in (s, "|".join([s.split("|")[0], "none", s.split("|")[2]]))]
+        frozen = alloc_run.frozen_choices("us", CFG, TRAIN, settings)
+        ev = alloc_run.evaluate_window("us", CFG, TRAIN, VALID[0], VALID[1], U, settings,
+                                       frozen)
+        nan_pbo = {"with_stocks": math.nan, "etf_only": math.nan}
+        rows = alloc_run._log_frame(ev["forecast"], ev["alloc"], nan_pbo)
+        for r in rows.to_dict("records"):
+            _VALID_METRICS[(r["setting"], r["variant"])] = {
+                k: v for k, v in r.items()
+                if k not in ("setting", "model", "method", "alpha", "variant")}
+    return _VALID_METRICS
+
+
 def _validate_rows(market="us", period=VALID, upper_tol=U, runs=1,
-                   recommended=(A, B, C, D), extra=(NOT_REC,)):
+                   recommended=(A, B, C, D), extra=(NOT_REC,), tweak=None):
     lines = []
+    known = _valid_metrics()
     for sid in list(recommended) + list(extra):
         model, method, alpha = sid.split("|")
         for variant in ("with_stocks", "etf_only"):
             params = {"model": model, "method": method, "alpha": float(alpha),
                       "upper_tol": float(upper_tol), "variant": variant}
-            metrics = {"sharpe": 1.0, "validate_runs": runs,
-                       "recommended": sid in recommended and variant == "with_stocks"}
+            metrics = dict(known.get((sid, variant), {"sharpe": 1.0}))
+            if tweak:
+                tweak(sid, variant, metrics)
+            metrics.update({"validate_runs": runs,
+                            "recommended": sid in recommended and variant == "with_stocks"})
             lines.append(ExperimentLog.format_row(
                 "alloc", market, "alloc", rec_mod.alloc_rule_id(sid, upper_tol), params,
                 "alloc_validate", (str(period[0]), str(period[1])), metrics))
@@ -140,16 +166,26 @@ def test_opens_one_ticket_then_reads_sealed_data(finals):
     assert loads and all(end <= s1 for end, _ in loads)            # never past the sealed end
     sealed_loads = [(end, n) for end, n in loads if end > v1]
     assert sealed_loads and all(n == 1 for _, n in sealed_loads)   # only after the ticket
+    pre = [(end, n) for end, n in loads if n == 0]                    # the preflight
+    assert pre and all(end <= v1 for end, _ in pre)
+    assert any(end == v1 for end, _ in pre)
     assert out["tickets_remaining"] == 2
 
 
 def test_evaluates_the_sealed_window_only(finals):
     s0, s1 = pd.Timestamp(SEALED[0]), pd.Timestamp(SEALED[1])
-    assert finals["bt_a"]
-    for keys, start, end, rmax, pmax in finals["bt_a"]:
+    v0, v1 = pd.Timestamp(VALID[0]), pd.Timestamp(VALID[1])
+    sealed = [c for c in finals["bt_a"] if c[1] == s0]
+    pre = [c for c in finals["bt_a"] if c[1] != s0]
+    assert sealed and pre
+    for keys, start, end, rmax, pmax in sealed:
         assert (start, end) == (s0, s1)
         assert all(s0 <= k <= s1 for k in keys)
         assert rmax <= s1 and pmax <= s1
+    for keys, start, end, rmax, pmax in pre:               # the valid-window preflight
+        assert (start, end) == (v0, v1)
+        assert all(v0 <= k <= v1 for k in keys)
+        assert rmax <= v1 and pmax <= v1
 
 
 def test_alloc_table_setting_twin_baselines(finals):
@@ -336,9 +372,12 @@ def test_refuses_data_cutoff_before_sealed_end(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- crash after the opening
 def test_crash_after_open_keeps_ticket_writes_no_rows(tmp_path, monkeypatch):
     research = _store(tmp_path, monkeypatch)
+    real = alloc_run.run_backtest
 
-    def boom(*a, **k):
-        raise RuntimeError("backtest exploded")
+    def boom(weights, panel, r_total, cm, start, end, **k):
+        if pd.Timestamp(start) == pd.Timestamp(SEALED[0]):     # the sealed run only
+            raise RuntimeError("backtest exploded")
+        return real(weights, panel, r_total, cm, start, end, **k)
     monkeypatch.setattr(alloc_run, "run_backtest", boom)
     with pytest.raises(alloc_final.SealOpenedError, match="seal WAS opened") as e:
         alloc_final.verify_final("us", A)
@@ -389,3 +428,175 @@ def test_model_subset_walk_forward_matches_all_models(tmp_path, monkeypatch):
         want = full[full["model"] == model].reset_index(drop=True)
         assert len(want) > 0, model
         pd.testing.assert_frame_equal(one.reset_index(drop=True), want, obj=model)
+
+
+# ---------------------------------------------------------------- preflight (fix round 1)
+def _no_ticket(research: Path, before: dict):
+    assert not pipeline.seal_path().exists()
+    assert _listing(research) == before
+
+
+def test_preflight_mismatch_refused(tmp_path, monkeypatch):
+    def tweak(sid, variant, m):
+        if sid == A and variant == "etf_only":
+            m["sharpe"] = m["sharpe"] + 1e-3
+    research = _store(tmp_path, monkeypatch, tweak=tweak)
+    before = _listing(research)
+    with pytest.raises(pipeline.LabError, match="does not reproduce") as e:
+        alloc_final.verify_final("us", A)
+    assert "etf_only sharpe" in str(e.value) and "re-run `lab alloc validate`" in str(e.value)
+    assert "NOT opened" in str(e.value)
+    _no_ticket(research, before)
+
+
+def test_preflight_missing_logged_metric_refused(tmp_path, monkeypatch):
+    def tweak(sid, variant, m):
+        if sid == A and variant == "with_stocks":
+            del m["mdd"]
+    research = _store(tmp_path, monkeypatch, tweak=tweak)
+    before = _listing(research)
+    with pytest.raises(pipeline.LabError, match="with_stocks mdd: not logged"):
+        alloc_final.verify_final("us", A)
+    _no_ticket(research, before)
+
+
+def test_preflight_within_tolerance_passes(tmp_path, monkeypatch):
+    def tweak(sid, variant, m):
+        if sid == A:
+            m["sharpe"] = m["sharpe"] * (1 + 1e-9)
+    _store(tmp_path, monkeypatch, tweak=tweak)
+    out = alloc_final.verify_final("us", A)
+    assert out["rule_id"] == rec_mod.alloc_rule_id(A, U)
+
+
+def test_preflight_crash_opens_nothing(tmp_path, monkeypatch):
+    research = _store(tmp_path, monkeypatch)
+    before = _listing(research)
+
+    def boom(*a, **k):
+        raise RuntimeError("walk-forward exploded")
+    monkeypatch.setattr(alloc_run, "walk_forward", boom)
+    with pytest.raises(pipeline.LabError, match="preflight on the valid window failed") as e:
+        alloc_final.verify_final("us", A)
+    assert "walk-forward exploded" in str(e.value) and "NOT opened" in str(e.value)
+    _no_ticket(research, before)
+
+
+def test_preflight_etf_dividend_failure_opens_nothing(tmp_path, monkeypatch):
+    from autotrade.alloc import dividends as dv
+    research = _store(tmp_path, monkeypatch)
+    before = _listing(research)
+    real = dv._fetch_dividends
+
+    def fetch(sym):
+        if sym == "GLD":
+            raise RuntimeError("no network")
+        return real(sym)
+    monkeypatch.setattr(dv, "_fetch_dividends", fetch)
+    with pytest.raises(pipeline.LabError, match="dividend fetch failed for GLD"):
+        alloc_final.verify_final("us", A)
+    _no_ticket(research, before)
+
+
+def _check_reads_no_price(monkeypatch):
+    """Cheap checks run before the preflight reads anything: fail loudly if a price file
+    is loaded while they run (they refuse before the preflight)."""
+    def no_prices(*a, **k):
+        raise AssertionError("a price was read by the cheap pre-open checks")
+    monkeypatch.setattr(store, "load_bars", no_prices)
+    monkeypatch.setattr(store, "load_daily", no_prices)
+    monkeypatch.setattr(alloc_run, "load_panel", no_prices)
+
+
+def test_check_missing_etf_opens_nothing(tmp_path, monkeypatch):
+    research = _store(tmp_path, monkeypatch)
+    (store._daily_dir("us") / "GLD.parquet").unlink()
+    before = _listing(research)
+    _check_reads_no_price(monkeypatch)
+    with pytest.raises(pipeline.LabError, match="no stored us prices for GLD"):
+        alloc_final.verify_final("us", A)
+    _no_ticket(research, before)
+
+
+def test_check_prices_short_of_sealed_end_opens_nothing(tmp_path, monkeypatch):
+    research = _store(tmp_path, monkeypatch)
+    df = store.load_daily("us", "TLT")
+    store.save_daily("us", "TLT", df[df.index <= pd.Timestamp("2017-06-20")])
+    before = _listing(research)
+    _check_reads_no_price(monkeypatch)
+    with pytest.raises(pipeline.LabError, match="TLT do not reach the sealed end"):
+        alloc_final.verify_final("us", A)
+    _no_ticket(research, before)
+
+
+def test_check_calendar_short_of_sealed_end_opens_nothing(tmp_path, monkeypatch):
+    research = _store(tmp_path, monkeypatch)
+    real = alloc_final.trading_dates
+    monkeypatch.setattr(alloc_final, "trading_dates",
+                        lambda m, s, e: real(m, s, pd.Timestamp("2017-06-20").date()))
+    before = _listing(research)
+    _check_reads_no_price(monkeypatch)
+    with pytest.raises(pipeline.LabError, match="calendar does not reach the sealed end"):
+        alloc_final.verify_final("us", A)
+    _no_ticket(research, before)
+
+
+def test_check_yfinance_missing_opens_nothing(tmp_path, monkeypatch):
+    research = _store(tmp_path, monkeypatch)
+    monkeypatch.setattr(alloc_final, "_yfinance_available", lambda: False)
+    before = _listing(research)
+    _check_reads_no_price(monkeypatch)
+    with pytest.raises(pipeline.LabError, match="yfinance is not installed"):
+        alloc_final.verify_final("us", A)
+    _no_ticket(research, before)
+
+
+# ---------------------------------------------------------------- the verdict both ways
+def _force_pass_all(monkeypatch, value: bool):
+    real = alloc_run._add_passes
+
+    def forced(alloc, baseline_alpha):
+        real(alloc, baseline_alpha)
+        sel = alloc["candidate"].astype(bool) & (alloc["variant"] == "with_stocks")
+        alloc.loc[sel, "pass_all"] = value
+    monkeypatch.setattr(alloc_run, "_add_passes", forced)
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_verdict_written_both_ways(tmp_path, monkeypatch, value):
+    _store(tmp_path, monkeypatch)
+    _force_pass_all(monkeypatch, value)
+    out = alloc_final.verify_final("us", A)
+    assert out["passed"] is value
+    rows = _final_rows()
+    assert len(rows) == 2
+    assert all(m["passed"] is value for m in rows["metrics"])
+    ws = [m for p, m in zip(rows["params"], rows["metrics"]) if p["variant"] == "with_stocks"]
+    assert ws[0]["pass_all"] is value
+    text = Path(out["card_path"]).read_text(encoding="utf-8")
+    want, other = ("PASS", "FAIL") if value else ("FAIL", "PASS")
+    assert f"**verdict: {want}**" in text and f"verdict: {other}" not in text
+
+
+# ---------------------------------------------------------------- real validate -> verify
+def test_preflight_reproduces_real_validate_run(tmp_path, monkeypatch):
+    """A real validate_run (recommendations forced to a pooled and a regime setting), then
+    verify --final for both: the preflight reproduces the logged rows and the seal opens."""
+    research = _env(tmp_path, monkeypatch)
+    picks = ["qlgbm|rolling|0.90", "har|regime|0.95"]
+    monkeypatch.setattr(alloc_run, "_recommend", lambda alloc, pbo, pbo_max, n=3: picks)
+    alloc_run.validate_run("us")
+    logged = ExperimentLog(pipeline.experiments_path()).rows("alloc", "us")
+    for sid in picks:
+        out = alloc_final.verify_final("us", sid)
+        pre = out["preflight"]
+        mine = [(p, m) for p, m in zip(logged["params"], logged["metrics"])
+                if alloc_run.setting_id(p["model"], p["method"], p["alpha"]) == sid]
+        assert len(mine) == 2
+        for p, m in mine:
+            r = pre[(pre["setting"] == sid) & (pre["variant"] == p["variant"])].iloc[0]
+            for k in ("sharpe", "exceed_rate", "mdd", "cvar95", "cagr"):
+                assert float(r[k]) == pytest.approx(m[k], rel=1e-12, nan_ok=True), (sid, k)
+    assert len(_registry().tickets("alloc", "us")) == 2
+    assert len(_final_rows()) == 4
+    assert (research / "cards").exists()

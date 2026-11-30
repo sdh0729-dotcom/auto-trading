@@ -63,6 +63,15 @@ def load_daily(market: Market, symbol: str) -> pd.DataFrame | None:
     return pd.read_parquet(path)
 
 
+def stored_dates(market: Market, symbol: str) -> pd.DatetimeIndex | None:
+    """The dates of a stored daily file, read without any price (only the `source` column,
+    as `calendar` does); None when the symbol has no file."""
+    path = _daily_dir(market) / f"{symbol}.parquet"
+    if not path.exists():
+        return None
+    return pd.DatetimeIndex(pd.read_parquet(path, columns=["source"]).index)
+
+
 def load_bars(market: Market, symbol: str) -> pd.DataFrame | None:
     """The bars research uses: the stored daily file, with (KR) the KRX regular-session
     overlay in place of the KRX+NXT combined rows from NXT_START (see data.krx_overlay)."""

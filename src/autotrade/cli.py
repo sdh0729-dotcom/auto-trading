@@ -476,3 +476,52 @@ def alloc_verify(final: bool = typer.Option(False, "--final",
     typer.echo(f"verdict (with_stocks pass_all): {'PASS' if out['passed'] else 'FAIL'} | "
                f"logged {out['n_log_rows']} rows (stage final)")
     typer.echo(f"card: {out['card_path']}")
+
+
+forward_app = typer.Typer(no_args_is_help=True,
+                          help="Paper forward test of the settings that passed verify --final.")
+alloc_app.add_typer(forward_app, name="forward")
+
+
+@forward_app.command("register")
+@_expected_errors
+def alloc_forward_register(market: str = typer.Option(..., help="us")):
+    """Freeze every setting with a passed `final` row for a paper forward test from today
+    (once per market)."""
+    from autotrade.alloc import forward as alloc_forward
+    rec = alloc_forward.register(market, progress=lambda m: typer.echo(m, err=True))
+    typer.echo(f"forward test alloc/{market} from {rec['start']}: "
+               + ", ".join(f"{s['setting']} ({s['rule_id']})" for s in rec["settings"])
+               + f" | upper_tol {rec['upper_tol']:g} | paper {rec['capital_krw']:,.0f} KRW = "
+                 f"{rec['capital']:,.2f} USD each, benchmark {rec['benchmark']}")
+
+
+@forward_app.command("run")
+@_expected_errors
+def alloc_forward_run(market: str = typer.Option(..., help="us")):
+    """Score the registered settings from the start to the latest stored bar (paper; prints
+    only, writes nothing to research/)."""
+    from autotrade.alloc import forward as alloc_forward
+    out = alloc_forward.run(market, progress=lambda m: typer.echo(m, err=True))
+    start, last = out["start"], out["last_bar"]
+    last = "-" if last is None else str(last.date())
+    if out["message"]:
+        typer.echo(f"alloc forward {market}: {out['message']} (start {start}, latest stored "
+                   f"bar {last}; run `lab collect --market {market}`)")
+        return
+    typer.echo(f"alloc forward {market}: {start} ~ {last} | {out['n_weeks']} filled weeks | "
+               f"paper {out['capital']:,.2f} USD each, net of costs")
+    rows = []
+    for s in out["settings"]:
+        for variant, d in (("with_stocks", s), ("etf_only", s["etf_only"])):
+            rows.append({"setting": s["setting"], "variant": variant,
+                         "equity": f"{d['equity'].iloc[-1]:,.2f}", **d["metrics"]})
+    rows.append({"setting": "SPY", "variant": "buy-and-hold",
+                 "equity": f"{out['spy_equity'].iloc[-1]:,.2f}", **out["spy_metrics"]})
+    _show3(pd.DataFrame(rows))
+    typer.echo("exceed_rate = share of the n_complete_weeks weeks (all 5 days stored) whose "
+               "realized vol exceeded the target; vol and sharpe are annualized")
+    miss = out["missing_dividends"]
+    typer.echo(f"dividend refresh failed ({len(miss)}; cached history used where there is "
+               f"one): {', '.join(miss) or '-'}")
+

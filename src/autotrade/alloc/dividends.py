@@ -66,7 +66,10 @@ def load_dividends(symbols: list[str], refresh: bool = False) -> dict[str, pd.Se
     """ex-date -> cash amount per symbol. Non-empty results are cached. A raised fetch gives
     an empty Series and is recorded in missing_dividends(); an empty-but-successful fetch is
     NOT cached and is recorded in no_dividend_history() (yfinance returns an empty Series on
-    network errors and bad tickers too). A missing yfinance (ImportError) propagates."""
+    network errors and bad tickers too). A missing yfinance (ImportError) propagates.
+    refresh=True refetches cached symbols too; when that fetch raises or comes back empty,
+    the cached history is returned (and kept) and the symbol is recorded in
+    missing_dividends()."""
     out: dict[str, pd.Series] = {}
     for sym in symbols:
         path = cache_dir() / f"{sym}.parquet"
@@ -81,7 +84,14 @@ def load_dividends(symbols: list[str], refresh: bool = False) -> dict[str, pd.Se
             log.warning("dividend fetch failed for %s: %r", sym, e)
             _MISSING.add(sym)
             _NO_HISTORY.discard(sym)
-            out[sym] = pd.Series(dtype=float, name="dividend")
+            out[sym] = (pd.read_parquet(path)["dividend"] if path.exists()
+                        else pd.Series(dtype=float, name="dividend"))
+            continue
+        if s.empty and path.exists():          # refresh came back empty: keep the cache
+            log.warning("dividend refresh of %s returned nothing: using the cache", sym)
+            _MISSING.add(sym)
+            _NO_HISTORY.discard(sym)
+            out[sym] = pd.read_parquet(path)["dividend"]
             continue
         _MISSING.discard(sym)
         if s.empty:

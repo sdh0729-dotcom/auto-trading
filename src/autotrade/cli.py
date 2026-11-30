@@ -478,6 +478,15 @@ def alloc_verify(final: bool = typer.Option(False, "--final",
     typer.echo(f"card: {out['card_path']}")
 
 
+@alloc_app.command("report")
+@_expected_errors
+def alloc_report(market: str = typer.Option(..., help="us")):
+    """Write research/alloc-report-<market>.md (metrics only) from the experiments log: the
+    latest `alloc validate` run, any `final` rows and the study's limits."""
+    from autotrade.alloc import report
+    typer.echo(f"report: {report.write_report(market)}")
+
+
 forward_app = typer.Typer(no_args_is_help=True,
                           help="Paper forward test of the settings that passed verify --final.")
 alloc_app.add_typer(forward_app, name="forward")

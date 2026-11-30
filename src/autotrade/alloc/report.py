@@ -250,12 +250,10 @@ def _q2(d: dict) -> list[str]:
         for m, a in _cells(d):
             reg = rows[(m, "regime", a, v)]
             body.append([m, f"{a:.2f}", *[_f(hv[(m, c, a)]) for c in CALIBRATIONS],
-                         _f(reg.get("regime_h"), 1), _f(reg.get("regime_twc_rows"), 0)])
-        out.append("coverage_high_vol (오른쪽 두 열은 regime 설정의 값: `regime_h`는 학습에서 고른 h, "
-                   "`regime_twc_rows`는 국면 값이 없거나 유효 표본이 부족해 시간 가중으로 대신한 행 수이며 준비(warm-up) "
-                   "구간의 행도 포함합니다):")
+                         _f(reg.get("regime_h"), 1)])
+        out.append("coverage_high_vol (`regime_h`는 regime 설정이 학습에서 고른 h):")
         out.append("")
-        out += _table(["model", "α", *CALIBRATIONS, "regime_h", "regime_twc_rows"], body)
+        out += _table(["model", "α", *CALIBRATIONS, "regime_h"], body)
 
         dist = {k: abs(x - k[2]) for k, x in hv.items()}
         common = [(m, a) for m, a in _cells(d)
@@ -295,7 +293,7 @@ def _q3(d: dict) -> list[str]:
     cands = _candidates(d)
     out = ["## 질문 3. 보정은 자산배분에 도움이 되는가", "",
            f"- `exceed_rate`: 배분일 다음 5거래일의 실현 변동성(연율)이 {target:.0%}를 넘은 주의 비율.",
-           "- `cvar95`: 일간 손실 하위 5%의 평균(클수록 나쁨). `mdd`: 최대 낙폭. `sharpe`: 현금성 자산"
+           "- `cvar95`: 일간 수익률 하위 5%(손실이 가장 큰 5%)의 평균 손실(클수록 나쁨). `mdd`: 최대 낙폭. `sharpe`: 현금성 자산"
            "(BIL) 초과수익 기준 연율. `cagr`: 연환산 수익률. `turnover`: 연환산 편도 회전율. "
            "`cash_share`: 평균 현금 비중.",
            "- 합격선: ① exceed_rate ≤ 1−α + 5%p(`pass_exceed`) ② mdd와 cvar95가 모두 SPY보다 "

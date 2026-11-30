@@ -148,7 +148,20 @@ def test_tables_are_well_formed(basic):
             counts = {x.replace("\\|", "").count("|") for x in block}
             assert len(counts) == 1 and len(block) >= 3, block[:3]
             block = []
-    assert "nan" not in t.lower().replace("regime_twc", "")
+    assert "nan" not in t.lower()
+
+
+def test_cvar95_is_defined_as_the_largest_losses(basic):
+    assert ("`cvar95`: 일간 수익률 하위 5%(손실이 가장 큰 5%)의 평균 손실(클수록 나쁨)"
+            in section(text(), "질문 3"))
+
+
+def test_twc_fallback_count_is_not_shown_per_variant(basic):
+    # the logged count covers all symbols and the whole forecast history, so it is not
+    # comparable with a variant's n and is left out
+    t = text()
+    assert "regime_twc_rows" not in t
+    assert "| model | α | none | rolling | time | regime | regime_h |" in section(t, "질문 2")
 
 
 def test_metrics_only(basic):

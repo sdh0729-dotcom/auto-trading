@@ -58,6 +58,7 @@ Data source (train_run only). source="toss" (default) is everything above. sourc
 yahoo_panel, the train period and commission rate from the config's yahoo_* keys and its
 own dividend cache, and reads or writes nothing under data/ or research/. Symbols Yahoo
 does not deliver are skipped and listed; every ETF and the cash symbol must be there.
+Symbols delivered only in part (yahoo.incomplete_symbols) are used and listed.
 
 Validate (validate_run). Periods come from research/periods-alloc-{market}.json (a copy of
 the swing record's train / valid / sealed; if it does not exist yet the copy is built in
@@ -481,13 +482,14 @@ def _summary(p: dict, ev: dict) -> dict:
 
 
 def _yahoo_inputs(market: str, cfg: AllocConfig, say: Callable[[str], None]) -> tuple:
-    """The Yahoo path's (YahooConfig, panel, cost model, skipped symbols) for the train run:
-    prices from `lab.history_start` through the yahoo train end."""
+    """The Yahoo path's (YahooConfig, panel, cost model, skipped symbols, incomplete symbols)
+    for the train run: prices from `lab.history_start` through the yahoo train end."""
     ycfg = yahoo.load_yahoo_config(market)
     need = cfg.etfs + [cfg.cash]
     wanted = need + [s for s in ycfg.stocks if s not in need]
     say("Yahoo prices (cached after the first fetch) ...")
-    panel = yahoo.yahoo_panel(wanted, load_lab().history_start, ycfg.train[1])
+    start = load_lab().history_start
+    panel = yahoo.yahoo_panel(wanted, start, ycfg.train[1])
     skipped = [s for s in wanted if s not in panel.close.columns]
     lacking = [s for s in need if s in skipped]
     if lacking:
@@ -496,8 +498,12 @@ def _yahoo_inputs(market: str, cfg: AllocConfig, say: Callable[[str], None]) -> 
                                 "and retry")
     if skipped:
         say(f"skipped (no Yahoo prices): {', '.join(skipped)}")
+    partial = yahoo.incomplete_symbols(panel, start, ycfg.train[1])
+    if partial:
+        say("warning: incomplete Yahoo prices: "
+            + ", ".join(f"{s} ({why})" for s, why in partial.items()))
     mc = replace(load_market_raw(market), commission_rate=ycfg.commission_rate)
-    return ycfg, panel, pipeline._cost_model(mc, panel.meta), skipped
+    return ycfg, panel, pipeline._cost_model(mc, panel.meta), skipped, partial
 
 
 def train_run(market: str, progress: Callable[[str], None] | None = None,
@@ -505,7 +511,8 @@ def train_run(market: str, progress: Callable[[str], None] | None = None,
     """See the module docstring. -> {forecast, alloc, fallbacks, fallbacks_by_model,
     closed_out_total, missing_dividends, no_dividend_history, regime, weight_symbols, train, n_anchors,
     n_warmup_anchors, n_symbols, last_anchor_label_end, upper_tol, upper_tol_source, source,
-    skipped_symbols (Yahoo symbols without prices; [] for toss), commission_rate (the Yahoo
+    skipped_symbols (Yahoo symbols without prices; [] for toss), incomplete_symbols
+    ({symbol: what is missing} among the Yahoo prices used; {} for toss), commission_rate (the Yahoo
     path's assumed rate; None for toss)}."""
     say = progress or (lambda msg: None)
     if source not in SOURCES:
@@ -518,12 +525,12 @@ def train_run(market: str, progress: Callable[[str], None] | None = None,
         pipeline._refuse_limited(market)
     cfg = load_alloc_config(market)
     u_tol, u_src = resolve_upper_tol(upper_tol, cfg.upper_tol)
-    skipped, rate, cost_model = [], None, None
+    skipped, partial, rate, cost_model = [], {}, None, None
     if source == "toss":
         t0, t1 = _train_period(market)
         p = _prepare(market, cfg, t0, t1, "train", say)
     else:
-        ycfg, panel, cost_model, skipped = _yahoo_inputs(market, cfg, say)
+        ycfg, panel, cost_model, skipped, partial = _yahoo_inputs(market, cfg, say)
         (t0, t1), rate = ycfg.train, ycfg.commission_rate
         p = _prepare(market, cfg, t0, t1, "train", say, panel=panel,
                      dividend_dir=yahoo.dividend_dir())
@@ -533,7 +540,8 @@ def train_run(market: str, progress: Callable[[str], None] | None = None,
     ev = _evaluate(p, market, cfg, u_tol, calib, say, cost_model=cost_model)
     return {**_summary(p, ev), "regime": ev["regime"], "train": (t0, t1),
             "upper_tol": u_tol, "upper_tol_source": u_src, "source": source,
-            "skipped_symbols": skipped, "commission_rate": rate}
+            "skipped_symbols": skipped, "incomplete_symbols": partial,
+            "commission_rate": rate}
 
 
 def _frozen_regime_h(market: str, cfg: AllocConfig, t0, t1,

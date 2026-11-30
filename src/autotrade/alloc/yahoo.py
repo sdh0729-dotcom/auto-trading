@@ -5,6 +5,11 @@ no .env, data/ directory, research/ file or config/synced.yaml, and writes only 
 <alloc cache>/yahoo/ (alloc cache: ~/.cache/autotrade-alloc, env AUTOTRADE_ALLOC_CACHE):
 prices/ and dividends/, apart from the Toss path's dividend caches.
 
+A response can be cut short without being empty. A price cache is stamped as covering a
+requested end only when its last bar is within MAX_GAP_DAYS of it (else only through that
+bar, so a later run refetches), a refetch lacking any cached date never replaces the cache,
+and incomplete_symbols lists what a panel is missing.
+
 Prices are yfinance's daily bars with auto_adjust=False: split-adjusted, not
 dividend-adjusted (`Adj Close` is not used: total_log_returns adds the dividends itself).
 Stocks are a fixed list of 30 *current* US large caps (config key `yahoo_stocks`), so the
@@ -32,6 +37,7 @@ from autotrade.data.store import CALENDAR_MIN_SHARE, PRICE_COLUMNS, write_parque
 from autotrade.types import META_COLUMNS, Panel
 
 MARKET = "us"       # the only market with an alloc config and a Yahoo stock list
+MAX_GAP_DAYS = 7    # calendar days: more than any ordinary market closure
 log = logging.getLogger(__name__)
 
 
@@ -115,17 +121,24 @@ def _normalize(raw: pd.DataFrame) -> pd.DataFrame:
     return out[~out.index.duplicated(keep="last")].sort_index()
 
 
+def _last_closed_day(end: date) -> date:
+    """`end`, but never today or later: today's bar may still be forming."""
+    return min(end, date.today() - timedelta(days=1))
+
+
 def _load_symbol(sym: str, start: date, end: date) -> pd.DataFrame | None:
     """The symbol's bars in [start, end]: from the cache when it was fetched for a range
     covering this one (no network), else fetched over the union of both ranges and cached.
-    None when the fetch fails or returns nothing (not cached: a later run retries)."""
+    None when the fetch fails or returns nothing (not cached: a later run retries). A
+    response lacking cached dates is discarded and the cached bars are returned (partial);
+    one ending early is cached as covering only through its last bar."""
     path = price_dir() / f"{sym}.parquet"
-    lo, hi = start, end
+    lo, hi, old = start, end, None
     if path.exists():
-        df = pd.read_parquet(path)
-        c0, c1 = (date.fromisoformat(df.attrs[k]) for k in ("start", "end"))
+        old = pd.read_parquet(path)
+        c0, c1 = (date.fromisoformat(old.attrs[k]) for k in ("start", "end"))
         if c0 <= start and end <= c1:
-            return df.loc[pd.Timestamp(start):pd.Timestamp(end)]
+            return old.loc[pd.Timestamp(start):pd.Timestamp(end)]
         lo, hi = min(c0, start), max(c1, end)
     try:
         df = _normalize(_fetch_ohlcv(sym, lo, hi))
@@ -137,8 +150,18 @@ def _load_symbol(sym: str, start: date, end: date) -> pd.DataFrame | None:
         return None
     if df.empty:
         return None
-    # today's bar may still be forming: never mark today or later as covered
-    covered = min(hi, date.today() - timedelta(days=1))
+    if old is not None:
+        lost = old.index.difference(df.index)
+        if len(lost):       # never mixed: a split between fetches rescales the history
+            log.warning("%s: the new Yahoo response lacks %d cached dates (first %s): kept "
+                        "the old cache and used it (delete %s to refetch from scratch)", sym,
+                        len(lost), lost[0].date(), path)
+            return old.loc[pd.Timestamp(start):pd.Timestamp(end)]
+    covered, last = _last_closed_day(hi), df.index[-1].date()
+    if (covered - last).days > MAX_GAP_DAYS:
+        log.warning("%s: Yahoo's prices end %s, requested through %s: cached only through "
+                    "the last bar (a later run refetches)", sym, last, covered)
+        covered = last
     df.attrs = {"start": lo.isoformat(), "end": covered.isoformat()}
     write_parquet_atomic(df, path)
     return df.loc[pd.Timestamp(start):pd.Timestamp(end)]
@@ -155,10 +178,34 @@ def _trading_days(frames: list[pd.DataFrame]) -> pd.DatetimeIndex:
     return union[present >= CALENDAR_MIN_SHARE * active]
 
 
+def incomplete_symbols(panel: Panel, start, end) -> dict[str, str]:
+    """{symbol: what is missing} for a yahoo_panel over [start, end]: any symbol whose last
+    bar is more than MAX_GAP_DAYS before the end, and an ETF (cash included) whose first bar
+    is that much after the start (a stock's late first bar can be its listing date)."""
+    s = pd.Timestamp(start).date()
+    e = _last_closed_day(pd.Timestamp(end).date())
+    out = {}
+    for sym in panel.close.columns:
+        close = panel.close[sym].dropna()
+        if close.empty:         # only stray dates, all outside the panel's calendar
+            out[sym] = "no bars"
+            continue
+        first, last = close.index[0].date(), close.index[-1].date()
+        why = []
+        if panel.meta.loc[sym, "product"] == "etf" and (first - s).days > MAX_GAP_DAYS:
+            why.append(f"starts {first}")
+        if (e - last).days > MAX_GAP_DAYS:
+            why.append(f"ends {last}")
+        if why:
+            out[sym] = ", ".join(why)
+    return out
+
+
 def yahoo_panel(symbols: list[str], start, end) -> Panel:
     """Daily OHLCV panel over [start, end] (inclusive) from the Yahoo cache / yfinance, with
     yahoo_meta. Symbols whose fetch fails or has no bar in the range are left out of the
-    columns (the caller lists them: requested minus panel.symbols)."""
+    columns (the caller lists them: requested minus panel.symbols); partial ones stay
+    (incomplete_symbols lists them)."""
     s, e = pd.Timestamp(start).date(), pd.Timestamp(end).date()
     frames: dict[str, pd.DataFrame] = {}
     for sym in symbols:

@@ -372,6 +372,8 @@ def alloc_forecast(market: str = typer.Option(..., help="us"),
                    "a fixed list of current large caps (survivorship bias); assumed "
                    f"commission {out['commission_rate']:g} per side")
         typer.echo(f"skipped symbols ({len(skipped)}): {', '.join(skipped) or '-'}")
+        partial = [f"{s} ({why})" for s, why in out["incomplete_symbols"].items()]
+        typer.echo(f"incomplete symbols ({len(partial)}): {', '.join(partial) or '-'}")
     typer.echo(f"alloc {market}: train {t0} ~ {t1} | {out['n_anchors']} anchors "
                f"(+{out['n_warmup_anchors']} warm-up anchors: fit / score history only) | "
                f"{out['n_symbols']} symbols")

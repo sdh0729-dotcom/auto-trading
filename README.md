@@ -61,6 +61,8 @@ uv run lab alloc forecast --market us --source yahoo
   있습니다. ETF만 쓴 결과(etf_only)를 함께 보세요.
 - **가정:** 수수료는 편도 0.1%(`yahoo_commission_rate`), 가격은 분할만 반영한 종가에 배당을 더한 총수익입니다.
   받지 못한 종목은 건너뛰고 목록을 출력하며, ETF 10개나 BIL이 빠지면 중단합니다.
+  기간 일부만 받은 종목은 `incomplete symbols`로 표시한 채 계산에 쓰므로, 목록이 나오면 다시 실행하거나
+  아래 저장 폴더를 지우고 새로 받으세요.
 - **저장 위치:** 받은 시세와 배당은 `~/.cache/autotrade-alloc/yahoo/`(환경변수 `AUTOTRADE_ALLOC_CACHE`로 변경)에만
   저장하고, 저장소의 `data/`·`research/`에는 아무것도 쓰지 않습니다. 다시 실행하면 저장한 파일을 씁니다.
 - **실제 판정은 토스 데이터로 합니다.** 이 프로젝트의 기록과 판단은 토스증권 Open API 시세를 쓰며, 그 데이터는

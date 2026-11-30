@@ -55,6 +55,22 @@ def _fake_prices(mp, symbols, calls=None, broken=(), empty=()):
     return panel
 
 
+def _cut(mp, src, calls=None, first=None, last=None):
+    """From now on every response is cut to [first, last]: truncated but not empty."""
+    def fetch(sym, start, end):
+        if calls is not None:
+            calls.append((sym, start, end))
+        lo = max(start, first.get(sym, start)) if first else start
+        hi = min(end, last.get(sym, end)) if last else end
+        return _raw(src, sym, lo, hi)
+    mp.setattr(yahoo, "_fetch_ohlcv", fetch)
+
+
+def _stamp(cache, sym):
+    attrs = pd.read_parquet(cache / "yahoo" / "prices" / f"{sym}.parquet").attrs
+    return attrs["start"], attrs["end"]
+
+
 def _no_network(mp):
     def boom(*a, **k):
         raise AssertionError("a cached symbol was fetched again")
@@ -159,6 +175,78 @@ def test_panel_drops_stray_dates(cache, monkeypatch):
     assert pd.Timestamp("2016-01-09") not in p.close.index
 
 
+# ---------------------------------------------------------------- truncated responses
+def test_truncated_new_fetch_is_not_stamped_as_covering(cache, monkeypatch, caplog):
+    src = _fake_prices(monkeypatch, ["SPY", "AAPL"])
+    _cut(monkeypatch, src, last={"SPY": date(2016, 3, 31)})
+    s, e = date(2016, 1, 4), date(2016, 6, 30)
+    p = yahoo.yahoo_panel(["SPY", "AAPL"], s, e)
+    assert p.close["SPY"].last_valid_index() == pd.Timestamp("2016-03-31")
+    assert _stamp(cache, "SPY") == ("2016-01-04", "2016-03-31")
+    assert _stamp(cache, "AAPL") == ("2016-01-04", "2016-06-30")
+    assert "SPY" in caplog.text and "2016-03-31" in caplog.text
+    assert yahoo.incomplete_symbols(p, s, e) == {"SPY": "ends 2016-03-31"}
+    calls = []
+    _cut(monkeypatch, src, calls)                       # the next run gets the full answer
+    p = yahoo.yahoo_panel(["SPY", "AAPL"], s, e)
+    assert [c[0] for c in calls] == ["SPY"]
+    assert p.close["SPY"].last_valid_index() == pd.Timestamp("2016-06-30")
+    assert _stamp(cache, "SPY") == ("2016-01-04", "2016-06-30")
+    assert yahoo.incomplete_symbols(p, s, e) == {}
+
+
+def test_a_few_missing_days_at_the_end_are_covered(cache, monkeypatch):
+    """A holiday-sized gap before the requested end is not a truncation."""
+    _fake_prices(monkeypatch, ["SPY"])
+    s, e = date(2016, 1, 4), date(2016, 7, 4)            # the fake's last bar here: 07-04
+    src = _fake_prices(monkeypatch, ["SPY"])
+    _cut(monkeypatch, src, last={"SPY": date(2016, 6, 30)})
+    p = yahoo.yahoo_panel(["SPY"], s, e)
+    assert _stamp(cache, "SPY") == ("2016-01-04", "2016-07-04")
+    assert yahoo.incomplete_symbols(p, s, e) == {}
+
+
+@pytest.mark.parametrize("cut", [
+    {"last": {"SPY": date(2016, 3, 31)}},       # shorter at the end than the cache
+    {"first": {"SPY": date(2016, 3, 1)}}])      # loses the cache's early dates
+def test_widening_refetch_never_loses_cached_dates(cache, monkeypatch, caplog, cut):
+    src = _fake_prices(monkeypatch, ["SPY"])
+    s = date(2016, 1, 4)
+    yahoo.yahoo_panel(["SPY"], s, date(2016, 6, 30))
+    path = cache / "yahoo" / "prices" / "SPY.parquet"
+    good = path.read_bytes()
+    _cut(monkeypatch, src, **cut)
+    p = yahoo.yahoo_panel(["SPY"], s, date(2016, 9, 30))
+    assert path.read_bytes() == good
+    assert p.close.index.min() == pd.Timestamp(s)       # this run: the cached bars
+    assert p.close.index.max() == pd.Timestamp("2016-06-30")
+    assert "SPY" in caplog.text and "kept" in caplog.text
+    assert yahoo.incomplete_symbols(p, s, date(2016, 9, 30)) == {"SPY": "ends 2016-06-30"}
+
+
+def test_widening_refetch_truncated_but_longer_extends_without_full_stamp(cache, monkeypatch):
+    src = _fake_prices(monkeypatch, ["SPY"])
+    s = date(2016, 1, 4)
+    yahoo.yahoo_panel(["SPY"], s, date(2016, 6, 30))
+    _cut(monkeypatch, src, last={"SPY": date(2016, 7, 29)})
+    p = yahoo.yahoo_panel(["SPY"], s, date(2016, 9, 30))
+    assert p.close.index.max() == pd.Timestamp("2016-07-29")
+    assert _stamp(cache, "SPY") == ("2016-01-04", "2016-07-29")
+
+
+def test_late_first_bar_is_reported_for_etfs_only(cache, monkeypatch):
+    src = _fake_prices(monkeypatch, ["SPY", "BIL", "AAPL"])
+    late = date(2016, 3, 1)
+    _cut(monkeypatch, src, first={"SPY": late, "BIL": late, "AAPL": late})
+    s, e = date(2016, 1, 4), date(2016, 6, 30)
+    want = {"SPY": "starts 2016-03-01", "BIL": "starts 2016-03-01"}
+    p = yahoo.yahoo_panel(["SPY", "BIL", "AAPL"], s, e)
+    assert yahoo.incomplete_symbols(p, s, e) == want
+    _no_network(monkeypatch)                            # still reported from the cache
+    assert yahoo.incomplete_symbols(yahoo.yahoo_panel(["SPY", "BIL", "AAPL"], s, e),
+                                    s, e) == want
+
+
 def test_fetch_calls_yfinance_unadjusted(monkeypatch):
     seen = {}
 
@@ -177,7 +265,8 @@ def test_fetch_calls_yfinance_unadjusted(monkeypatch):
 
 
 # ---------------------------------------------------------------- train_run / CLI
-def _yahoo_env(root: Path, mp: pytest.MonkeyPatch, broken=(), empty=()) -> dict:
+def _yahoo_env(root: Path, mp: pytest.MonkeyPatch, broken=(), empty=(),
+               short=None) -> dict:
     """A machine without Toss keys: no data/, no research/, no synced.yaml; a short
     yahoo_train; yfinance prices and dividends faked."""
     cfg_root = root / "config"
@@ -195,7 +284,15 @@ def _yahoo_env(root: Path, mp: pytest.MonkeyPatch, broken=(), empty=()) -> dict:
     mp.delenv("AUTOTRADE_SYNCED", raising=False)
     mp.setenv("AUTOTRADE_ALLOC_CACHE", str(paths["cache"]))
     symbols = ETFS_CASH + yahoo.load_yahoo_config("us").stocks
-    _fake_prices(mp, symbols, broken=broken, empty=empty)
+    src = _fake_prices(mp, symbols, broken=broken, empty=empty)
+    if short:                     # truncated responses for these symbols
+        full = yahoo._fetch_ohlcv
+
+        def fetch(sym, start, end):
+            if sym in short:
+                return _raw(src, sym, start, min(end, short[sym]))
+            return full(sym, start, end)
+        mp.setattr(yahoo, "_fetch_ohlcv", fetch)
     mp.setattr(dv, "_fetch_dividends",
                lambda sym: pd.Series([0.1], index=pd.to_datetime(["2016-03-18"])))
     dv.reset_missing()
@@ -207,7 +304,8 @@ def yahoo_run(tmp_path_factory):
     """One `lab alloc forecast --source yahoo` with one broken and one empty stock."""
     root = tmp_path_factory.mktemp("alloc-yahoo")
     with pytest.MonkeyPatch.context() as mp:
-        paths = _yahoo_env(root, mp, broken=[BROKEN], empty=[EMPTY])
+        paths = _yahoo_env(root, mp, broken=[BROKEN], empty=[EMPTY],
+                           short={"TLT": date(2016, 10, 31)})
         # a Toss-path dividend cache that must survive untouched
         paths["cache"].mkdir(parents=True)
         toss_cache = paths["cache"] / "SPY.parquet"
@@ -252,6 +350,8 @@ def test_yahoo_cli_says_what_it_is(yahoo_run):
     assert "not used for decisions" in text
     assert "commission 0.001" in text
     assert f"skipped symbols (2): {BROKEN}, {EMPTY}" in text
+    assert "incomplete symbols (1): TLT (ends 2016-10-31)" in text
+    assert yahoo_run["out"]["incomplete_symbols"] == {"TLT": "ends 2016-10-31"}
 
 
 def test_yahoo_missing_etf_fails_with_yahoo_message(tmp_path, monkeypatch):

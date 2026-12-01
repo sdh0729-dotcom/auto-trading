@@ -79,6 +79,7 @@ dependencies = [
     { name = "pyyaml" },
     { name = "scipy" },
     { name = "setuptools" },
+    { name = "starlette" },
     { name = "typer" },
     { name = "uvicorn" },
 ]
@@ -121,6 +122,7 @@ requires-dist = [
     { name = "safetensors", marker = "extra == 'kronos'" },
     { name = "scipy" },
     { name = "setuptools", specifier = "<81" },
+    { name = "starlette", specifier = "<1.11" },
     { name = "torch", marker = "extra == 'kronos'" },
     { name = "tqdm", marker = "extra == 'kronos'" },
     { name = "typer" },

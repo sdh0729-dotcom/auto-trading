@@ -124,9 +124,21 @@ def revoke_sessions() -> None:
             _write(replace(auth, generation=auth.generation + 1))
 
 
-def check_password(pw: str) -> bool:
+class PasswordChanged(RuntimeError):
+    """The password was set again between checking it and signing the session."""
+
+
+def verify_password(pw: str) -> bytes | None:
+    """The salt of the password `pw` was checked against, when it is right; else None. Hand
+    it to `make_session`, so that a cookie is only signed for the password that was checked."""
     auth = _load()
-    return auth is not None and hmac.compare_digest(_hash(pw, auth.salt), auth.hash)
+    if auth is None or not hmac.compare_digest(_hash(pw, auth.salt), auth.hash):
+        return None
+    return auth.salt
+
+
+def check_password(pw: str) -> bool:
+    return verify_password(pw) is not None
 
 
 def _sign(key: bytes, payload: str) -> str:
@@ -139,12 +151,15 @@ def _session_mac(auth: _Auth, payload: str) -> str:
     return _sign(auth.session_key, f"session|{auth.generation}|{payload}")
 
 
-def make_session(now: float) -> str:
+def make_session(now: float, verified: bytes | None = None) -> str:
     """A cookie value `<expiry>.<random>.<HMAC-SHA256>`, valid for 12 hours from `now` and
-    until the next logout."""
+    until the next logout. With `verified` (from `verify_password`) it raises PasswordChanged
+    when the stored password is no longer the one that was checked."""
     auth = _load()
     if auth is None:
         raise RuntimeError("no password is set")
+    if verified is not None and not hmac.compare_digest(auth.salt, verified):
+        raise PasswordChanged("the password changed after it was checked")
     payload = f"{int(now) + SESSION_S}.{secrets.token_hex(16)}"
     return f"{payload}.{_session_mac(auth, payload)}"
 
@@ -195,7 +210,11 @@ class LoginLimiter:
     """5 failed logins in a row lock every login: 5 minutes, then 15 minutes, then an hour
     for each further lockout in a row. A correct login resets the escalation, and so does a
     new password (`lab app set-password` on the Mac), which also lifts a running lock. One
-    counter for everybody: behind the proxy all requests come from this Mac. Kept in memory."""
+    counter for everybody: behind the proxy all requests come from this Mac. Kept in memory.
+
+    A new password is a stamp (salt) other than the last one read. A read that fails (None:
+    no file, a broken one, no file descriptor left) changes nothing, so that failing reads
+    cannot be used to clear the lock; the first stamp read is taken as it is."""
 
     def __init__(self, clock: Callable[[], float] = time.time,
                  stamp: Callable[[], object] = _password_stamp):
@@ -208,7 +227,11 @@ class LoginLimiter:
 
     def _follow_password(self) -> None:
         stamp = self._stamp()
-        if stamp != self._seen:
+        if stamp is None:
+            return
+        if self._seen is None:
+            self._seen = stamp
+        elif stamp != self._seen:
             self._seen = stamp
             self._failures, self._lockouts, self._locked_until = 0, 0, None
 

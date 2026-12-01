@@ -33,6 +33,7 @@ COOKIE = "session"
 MAX_LOGIN_BODY = 4096
 MAX_FORM_BODY = 16_384       # any other form; the order forms are a few fields
 CSRF_FIELD = "csrf"
+FORM_TYPE = "application/x-www-form-urlencoded"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 # localhost, 127.0.0.1 or a Tailscale name, each with an optional port
 HOST_RE = re.compile(r"(localhost|127\.0\.0\.1|([a-z0-9_-]+\.)+ts\.net)(:[0-9]{1,5})?",
@@ -227,6 +228,10 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         """Why a state-changing request (not the login) may not go on: its body must be a
         form, at most MAX_FORM_BODY long, whose `csrf` field belongs to the session cookie.
         The route gets the same body."""
+        media_type = request.headers.get("content-type", "").partition(";")[0]
+        if media_type.strip().lower() != FORM_TYPE:
+            return message(request, "요청 거부", "이 형식의 요청은 받지 않습니다", 415,
+                           logged_in=False)
         body = await _read_body(request, MAX_FORM_BODY)
         if body is None:
             return message(request, "요청 거부", "입력이 너무 깁니다", 413, logged_in=False)
@@ -298,9 +303,16 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
             return failed("입력이 너무 깁니다", 413)
         fields = parse_qs(body.decode("utf-8", "replace"))
         password = fields.get("password", [""])[0]
+        verified: list[bytes] = []
+
+        def check() -> bool:
+            salt = security.verify_password(password)
+            if salt is not None:
+                verified.append(salt)
+            return salt is not None
+
         # in a thread: scrypt is slow on purpose and must not stop other requests
-        outcome = await run_in_threadpool(
-            limiter.attempt, lambda: security.check_password(password))
+        outcome = await run_in_threadpool(limiter.attempt, check)
         if outcome == "locked":
             minutes = max(1, math.ceil(limiter.locked_for() / 60))
             return failed(f"로그인에 여러 번 실패해 잠겼습니다. {minutes}분 뒤에 다시 시도해 "
@@ -308,8 +320,13 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                           "정하면 바로 풀립니다", 429)
         if outcome == "wrong":
             return failed("비밀번호가 맞지 않습니다", 401)
+        try:
+            # signed only for the password that was checked, not one set in between
+            cookie = security.make_session(clock(), verified[0])
+        except security.PasswordChanged:
+            return failed("비밀번호가 방금 바뀌었습니다. 새 비밀번호로 로그인해 주십시오", 401)
         response = RedirectResponse("/", status_code=303)
-        response.set_cookie(COOKIE, security.make_session(clock()),
+        response.set_cookie(COOKIE, cookie,
                             max_age=security.SESSION_S, **_cookie_flags(request))
         return response
 

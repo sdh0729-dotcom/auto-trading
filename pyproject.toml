@@ -19,6 +19,7 @@ dependencies = [
     "setuptools<81",  # pykrx imports pkg_resources
     "exchange-calendars>=4.13.3",
     "fastapi",
+    "starlette<1.11",  # the app's CSRF guard hands its read body on via request._body
     "uvicorn",
     "jinja2",
 ]

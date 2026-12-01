@@ -428,3 +428,106 @@ def test_template_failure_in_the_500_path_gives_a_plain_500(web, monkeypatch, ca
             assert leak not in response.text
         assert_secure_headers(response)
     assert "123-45" not in caplog.text
+
+
+# ------------------------------------------------------------------ review fixes (round 1)
+class Stamps:
+    """A password stamp that a test can make fail (None) or change."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+
+def test_an_unreadable_password_file_does_not_clear_the_lock(clock):
+    stamps = Stamps(b"salt-1")
+    limiter = security.LoginLimiter(clock, stamp=stamps)
+    lock_out(limiter)
+    clock.now += 300
+    lock_out(limiter)                            # second lockout: 900 s
+    for _ in range(3):
+        stamps.value = None                      # e.g. no file descriptor left
+        assert limiter.attempt(lambda: True) == "locked"
+        stamps.value = b"salt-1"
+        assert limiter.attempt(lambda: True) == "locked"
+    assert limiter.locked_for() == 900
+    clock.now += 900
+    for _ in range(4):
+        limiter.attempt(lambda: False)
+    stamps.value = None
+    assert limiter.attempt(lambda: False) == "wrong"   # failures kept: the 5th locks
+    stamps.value = b"salt-1"
+    assert limiter.locked_for() == 3600              # escalation kept too
+    stamps.value = b"salt-2"                         # a real new password still clears
+    assert limiter.locked_for() == 0
+
+
+def test_a_failed_first_read_does_not_clear_the_lock_later(clock):
+    stamps = Stamps(None)
+    limiter = security.LoginLimiter(clock, stamp=stamps)
+    lock_out(limiter)
+    stamps.value = b"salt-1"
+    assert limiter.attempt(lambda: True) == "locked"
+
+
+def test_a_broken_auth_file_for_a_moment_keeps_the_lock(web, clock):
+    client = browser(web)
+    for _ in range(5):
+        login(client, "wrong password")
+    good = auth_file().read_bytes()
+    auth_file().write_bytes(b"broken")
+    assert login(client).status_code == 429
+    auth_file().write_bytes(good)
+    assert login(client).status_code == 429
+
+
+def test_session_is_refused_when_the_password_changed_after_the_check():
+    security.set_password(PASSWORD)
+    verified = security.verify_password(PASSWORD)
+    assert verified is not None
+    assert security.verify_password("wrong password") is None
+    assert security.valid_session(security.make_session(5000.0, verified), 5000.0)
+    security.set_password(NEW_PASSWORD)
+    with pytest.raises(security.PasswordChanged):
+        security.make_session(5000.0, verified)
+
+
+def test_login_racing_set_password_gets_no_cookie(web, monkeypatch):
+    real = security.verify_password
+
+    def then_changed(password):
+        verified = real(password)
+        security.set_password(NEW_PASSWORD)      # `lab app set-password` right after the check
+        return verified
+    monkeypatch.setattr(security, "verify_password", then_changed)
+    client = browser(web)
+    response = login(client)
+    assert response.status_code == 401
+    assert "set-cookie" not in response.headers
+    assert "새 비밀번호" in response.text
+    assert client.get("/").status_code == 303
+
+
+@pytest.mark.parametrize("content_type", [
+    None, "application/json", "multipart/form-data; boundary=x", "text/plain",
+    "application/x-www-form-urlencoded-evil"])
+def test_guarded_posts_need_a_urlencoded_form(web, content_type):
+    client = logged_in(web)
+    token = page_csrf(client)
+    headers = dict(SAME) if content_type is None else {**SAME, "content-type": content_type}
+    response = client.post("/logout", content=urlencode({"csrf": token}), headers=headers)
+    assert response.status_code == 415
+    assert "set-cookie" not in response.headers
+    assert_secure_headers(response)
+    assert client.get("/").status_code == 200
+
+
+@pytest.mark.parametrize("content_type", [
+    "application/x-www-form-urlencoded; charset=UTF-8", "Application/X-WWW-Form-Urlencoded"])
+def test_urlencoded_form_with_parameters_is_accepted(web, content_type):
+    client = logged_in(web)
+    response = client.post("/logout", content=urlencode({"csrf": page_csrf(client)}),
+                           headers={**SAME, "content-type": content_type})
+    assert response.status_code == 303

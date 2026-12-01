@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "tickets": [
+    {
+      "pocket": "alloc",
+      "market": "us",
+      "rule_id": "alloc:bf8de61e",
+      "opened_at": "2026-12-01T03:21:50.597200+00:00",
+      "token": "696861b50f626d6ab646be5a0de5c8bb",
+      "sealed_start": "2024-09-17",
+      "sealed_end": "2026-11-20",
+      "data_cutoff": "2026-11-20",
+      "n_symbols": 10313,
+      "cycle": 1
+    },
+    {
+      "pocket": "alloc",
+      "market": "us",
+      "rule_id": "alloc:b4fb6fc6",
+      "opened_at": "2026-12-01T03:26:23.304664+00:00",
+      "token": "42fef4c49ae1b27060cfc84a98304cbe",
+      "sealed_start": "2024-09-17",
+      "sealed_end": "2026-11-20",
+      "data_cutoff": "2026-11-20",
+      "n_symbols": 10313,
+      "cycle": 1
+    }
+  ]
+}

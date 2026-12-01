@@ -21,7 +21,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from autotrade.app import history, security
+from autotrade.app import history, security, stocks
 from autotrade.app.account import KST, LOADING, AccountCache
 from autotrade.app.charts import line_svg
 
@@ -45,6 +45,7 @@ UNKNOWN = "확인 불가"
 # data older than this without a failure to blame is labelled as being refreshed
 OLD_AFTER_S = 90
 CHART_WIDTH = 340        # about a phone's card, so that the labels keep their size
+SEARCH_SHOWN = 30
 log = logging.getLogger(__name__)
 
 
@@ -105,6 +106,16 @@ def _shares(value: Decimal | None) -> str:
     return UNKNOWN if value is None else f"{_number(value, 0, 6)}주"
 
 
+def _index_value(value: Decimal | None) -> str:
+    """A market index: points, not money."""
+    return UNKNOWN if value is None else _number(value, 2, 2)
+
+
+def _close(value: float) -> str:
+    """A stored closing price in won."""
+    return _price(Decimal(str(value)), "KRW")
+
+
 def _kst(at: datetime | None, form: str = "%Y-%m-%d %H:%M:%S") -> str:
     if at is None:
         return UNKNOWN
@@ -112,7 +123,8 @@ def _kst(at: datetime | None, form: str = "%Y-%m-%d %H:%M:%S") -> str:
 
 
 FILTERS = {"won": _won, "signed_won": _signed_won, "signed_percent": _signed_percent,
-           "price": _price, "rate": _rate, "shares": _shares, "kst": _kst}
+           "price": _price, "rate": _rate, "shares": _shares, "kst": _kst,
+           "index_value": _index_value, "close": _close}
 
 
 # ---------------------------------------------------------------- requests
@@ -162,6 +174,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                ) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     app.state.cache, app.state.client = cache, client
+    toss_calls = stocks.TossCalls()
     limiter = security.LoginLimiter(clock)
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters.update(FILTERS)
@@ -258,8 +271,27 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                     unknown=UNKNOWN, later=LATER)
 
     @app.get("/stocks")
-    def stocks(request: Request):
-        return message(request, "종목", "화면을 준비하고 있습니다", tab="stocks")
+    def stock_search(request: Request, q: str = ""):
+        q = q.strip()[:stocks.MAX_QUERY]
+        # one more than is shown, to know whether the list was cut
+        results = stocks.search(q, SEARCH_SHOWN + 1)
+        more = results is not None and len(results) > SEARCH_SHOWN
+        return page(request, "stocks.html", tab="stocks", logged_in=True, q=q,
+                    results=None if results is None else results[:SEARCH_SHOWN], more=more,
+                    indices=stocks.indices(client, toss_calls),
+                    max_query=stocks.MAX_QUERY, unknown=UNKNOWN)
+
+    # `:path`, so that a symbol with slashes gets the same answer as any other unknown one
+    @app.get("/stocks/{symbol:path}")
+    def stock_detail(request: Request, symbol: str):
+        # the route's pattern lets a trailing newline through without it being in `symbol`
+        exact = request.scope["path"] == f"/stocks/{symbol}"
+        stock = stocks.detail(symbol, client, toss_calls) if exact else None
+        if stock is None:
+            return message(request, "종목", "종목을 찾을 수 없습니다", 404, tab="stocks")
+        return page(request, "stock.html", tab="stocks", logged_in=True, stock=stock,
+                    chart=line_svg(stock["closes"] or [], width=CHART_WIDTH),
+                    unknown=UNKNOWN)
 
     @app.get("/orders")
     def orders(request: Request):

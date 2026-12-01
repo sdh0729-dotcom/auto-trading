@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}{{ stock.name }}{% endblock %}
+{% block content %}
+<section class="card" id="price">
+  <h1>{{ stock.name }}</h1>
+  <p class="muted">{{ stock.symbol }}</p>
+  {% if stock.delisted %}<p class="error">상장폐지된 종목입니다</p>{% endif %}
+  <p class="line"><span>현재가</span> <strong>{{ stock.price|price(stock.currency) }}</strong></p>
+  {% if stock.price_at %}<p class="muted">{{ stock.price_at|kst }} 기준</p>{% endif %}
+</section>
+
+<section class="card" id="warnings">
+  <h2>매수 유의사항</h2>
+  {% if stock.warnings is none %}
+  <p>{{ unknown }}</p>
+  {% elif not stock.warnings %}
+  <p>매수 유의사항이 없습니다</p>
+  {% else %}
+  <ul>{% for label in stock.warnings %}<li class="error">{{ label }}</li>{% endfor %}</ul>
+  {% endif %}
+</section>
+
+<section class="card" id="chart">
+  {% if stock.closes %}
+  <h2>일봉 종가 (저장된 마지막 날짜: {{ stock.closes[-1][0].isoformat() }})</h2>
+  {% if chart %}
+  <p class="muted">단위: 원 · 최근 {{ stock.closes|length }}거래일</p>
+  {{ chart|safe }}
+  {% else %}
+  <p>종가 {{ stock.closes[-1][1]|close }}</p>
+  <p class="muted">가격이 이틀 이상 저장되면 그래프가 표시됩니다.</p>
+  {% endif %}
+  {% else %}
+  <h2>일봉 종가</h2>
+  <p>{% if stock.closes is none %}{{ unknown }}{% else %}저장된 가격이 없습니다{% endif %}</p>
+  {% endif %}
+</section>
+
+<section class="card" id="filings">
+  <h2>최근 공시</h2>
+  {% if stock.filings is none %}
+  <p>{{ unknown }}</p>
+  {% elif not stock.filings %}
+  <p>저장된 공시가 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for f in stock.filings %}
+    <li>
+      <div>{{ f.title or unknown }}</div>
+      <div class="line muted">
+        <span>{{ f.filed_date.isoformat() if f.filed_date else unknown }}</span>
+        <span>{{ f.filer }}</span>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endblock %}

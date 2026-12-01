@@ -36,6 +36,30 @@
       "data_cutoff": "2026-11-20",
       "n_symbols": 4388,
       "cycle": 1
+    },
+    {
+      "pocket": "swing",
+      "market": "kr",
+      "rule_id": "etf_rotation:c0246197",
+      "opened_at": "2026-12-01T06:26:45.107781+00:00",
+      "token": "f3efc0b18a2d6f8760c61c837ec403f0",
+      "sealed_start": "2024-09-06",
+      "sealed_end": "2026-11-20",
+      "data_cutoff": "2026-11-20",
+      "n_symbols": 4388,
+      "cycle": 1
+    },
+    {
+      "pocket": "swing",
+      "market": "kr",
+      "rule_id": "etf_rotation:f04c8cb9",
+      "opened_at": "2026-12-01T06:37:03.024790+00:00",
+      "token": "f198818ccb3c505b60219ea1c6405f4d",
+      "sealed_start": "2024-09-06",
+      "sealed_end": "2026-11-20",
+      "data_cutoff": "2026-11-20",
+      "n_symbols": 4388,
+      "cycle": 1
     }
   ]
 }

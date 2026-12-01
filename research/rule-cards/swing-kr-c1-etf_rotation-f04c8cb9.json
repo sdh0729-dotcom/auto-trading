@@ -1,0 +1,220 @@
+{
+  "pocket": "swing",
+  "market": "kr",
+  "rule_id": "etf_rotation:f04c8cb9",
+  "family": "etf_rotation",
+  "params": {
+    "lookback": 252,
+    "rebalance": 20,
+    "top_k": 2,
+    "k": 3.0
+  },
+  "confidence_formula": "(미기재)",
+  "periods": {
+    "train": [
+      "2016-01-04",
+      "2022-07-07"
+    ],
+    "valid": [
+      "2022-07-08",
+      "2024-09-05"
+    ],
+    "sealed": [
+      "2024-09-06",
+      "2026-11-20"
+    ]
+  },
+  "metrics_by_stage": {
+    "screen": {
+      "n_trades": 107,
+      "mean_net_r": 0.3571301981139236,
+      "t_stat": 2.7215766397846983,
+      "profit_factor": 0.9394120383325191,
+      "win_rate": 0.5420560747663551,
+      "sum_net_return": -0.13774959580530155,
+      "n_data_end": 0
+    },
+    "validate": {
+      "screen_mean_net_r": 0.3571301981139236,
+      "valid_segments": [
+        [
+          "2022-07-08",
+          "2023-01-20"
+        ],
+        [
+          "2023-01-21",
+          "2023-08-06"
+        ],
+        [
+          "2023-08-07",
+          "2024-02-20"
+        ],
+        [
+          "2024-02-21",
+          "2024-09-05"
+        ]
+      ],
+      "valid_segment_net_sums": [
+        0.051955636931351856,
+        0.6504068833590723,
+        -0.29576651947780297,
+        -0.22515074513756284
+      ],
+      "valid_segments_positive": 2,
+      "valid_n_trades": 17,
+      "valid_net_pnl": 1445340.4213784738,
+      "valid_return": 0.28906808427569475,
+      "benchmark": "069500",
+      "benchmark_return": 0.16517561875587417,
+      "valid_daily_sharpe": 0.04925768280010004,
+      "valid_sharpe_annual": 0.7819414730902106,
+      "valid_mdd": 0.16911112141890772,
+      "scenario": "paper",
+      "capital_krw": 5000000,
+      "currency": "KRW",
+      "pbo": 0.3423465423465423,
+      "pbo_candidates": 158,
+      "in_top": true,
+      "recommended": true,
+      "recommended_ids": [
+        "etf_rotation:8656c8b6",
+        "etf_rotation:c0246197",
+        "etf_rotation:f04c8cb9"
+      ],
+      "validate_run": 3
+    }
+  },
+  "scenarios": {
+    "paper": {
+      "capital_krw": 5000000,
+      "currency": "KRW",
+      "amount_ccy": "KRW",
+      "fractional": false,
+      "passed": false,
+      "failed": [
+        "dsr",
+        "top_removed",
+        "mdd",
+        "min_trades"
+      ],
+      "sr_var_trials_source": "validate_daily_sharpes",
+      "mean_cost_r": 0.011272531795751368,
+      "n_data_end": 0,
+      "valid_n_trades": 17,
+      "metrics": {
+        "n_trades": 4,
+        "t_stat": 2.1793022043815484,
+        "dsr": 0.010710201929423803,
+        "pbo": 0.3423465423465423,
+        "top_removed": 0.0,
+        "profit_factor": Infinity,
+        "mdd": 0.156331898193806,
+        "valid_net_pnl": 1445158.8134284732,
+        "sealed_net_pnl": 481237.0,
+        "sharpe": 0.5077326734631669,
+        "sr": 0.03198415205917865,
+        "skew": 1.5706977773868658,
+        "kurt": 44.80633971899772,
+        "n_obs": 533,
+        "n_trials": 361,
+        "sr_var_trials": 0.0019305025972316933
+      }
+    },
+    "real": {
+      "capital_krw": 50000,
+      "currency": "KRW",
+      "amount_ccy": "KRW",
+      "fractional": false,
+      "passed": false,
+      "failed": [
+        "t_stat",
+        "dsr",
+        "top_removed",
+        "profit_factor",
+        "mdd",
+        "sealed_positive",
+        "min_trades"
+      ],
+      "sr_var_trials_source": "validate_daily_sharpes",
+      "mean_cost_r": 0.028535372050940984,
+      "n_data_end": 0,
+      "valid_n_trades": 11,
+      "metrics": {
+        "n_trades": 16,
+        "t_stat": -1.0321393165620365,
+        "dsr": 4.133907397008552e-06,
+        "pbo": 0.3423465423465423,
+        "top_removed": -11409.0,
+        "profit_factor": 0.3232535717416075,
+        "mdd": 0.1713959508819417,
+        "valid_net_pnl": 4725.566116205711,
+        "sealed_net_pnl": -7721.0,
+        "sharpe": -0.9295294546039907,
+        "sr": -0.05855485174265862,
+        "skew": -1.0886324731275403,
+        "kurt": 16.113100835503616,
+        "n_obs": 533,
+        "n_trials": 361,
+        "sr_var_trials": 0.0019305025972316933
+      }
+    }
+  },
+  "verdict": {
+    "② 모의 자격": false,
+    "실돈 자격": false
+  },
+  "parity": {
+    "paper": {
+      "n_ours": 4,
+      "n_naut": 4,
+      "matched": 4,
+      "matched_share": 1.0,
+      "exit_reason_agreement": 1.0,
+      "net_pnl_ours": 481237.1196999997,
+      "net_pnl_naut": 481237.0,
+      "net_pnl_diff": -0.11969999969005585,
+      "net_pnl_rel_diff": -2.487339292627221e-07,
+      "n_mismatches": 0,
+      "mismatches": []
+    },
+    "real": {
+      "n_ours": 16,
+      "n_naut": 16,
+      "matched": 16,
+      "matched_share": 1.0,
+      "exit_reason_agreement": 1.0,
+      "net_pnl_ours": -7718.395388585479,
+      "net_pnl_naut": -7721.0,
+      "net_pnl_diff": -2.6046114145210595,
+      "net_pnl_rel_diff": -0.00033745503869534165,
+      "n_mismatches": 2,
+      "mismatches": [
+        {
+          "symbol": "371460",
+          "entry_date": "2025-03-06T00:00:00",
+          "exit_date": "2025-03-25T00:00:00",
+          "field": "exit_price",
+          "ours": null,
+          "naut": null
+        },
+        {
+          "symbol": "371160",
+          "entry_date": "2025-09-26T00:00:00",
+          "exit_date": "2025-10-17T00:00:00",
+          "field": "exit_price",
+          "ours": null,
+          "naut": null
+        }
+      ]
+    }
+  },
+  "limitations": [
+    "상장폐지 종목(kr): 2026-12-01 수집의 pykrx 일봉 보충 — 대상 477, 받음 458, 빈 응답 10, 실패 8, 건너뜀 1. 대상 목록은 KIND 상장폐지 현황(코스피·코스닥 보통주만 — 상장폐지 ETF·우선주는 없음)이다. 받지 못한 상장폐지 종목은 빠져 있어 생존 편향이 남을 수 있다.",
+    "미국 시세는 NBBO(전 거래소 최우선 호가)가 아니다 — 토스 제공 시세 기준.",
+    "과거 거래정지·투자유의(관리)종목 이력이 없다 — 당시 매매할 수 없던 날·종목이 포함됐을 수 있다.",
+    "국내 일봉: 2025-03-04 이후는 KRX 정규장 시세(pykrx)로 대체 — 2026-12-01 수집 기준 대상 3928, 대체 3864, 척도 불일치 47, 빈 응답 0, 실패 0. 대체하지 못한 종목은 토스 KRX+NXT 통합 시세(NXT 시간대 체결 포함)로 남아 있다."
+  ],
+  "validate_runs": 3,
+  "currency": "KRW",
+  "cycle": 1
+}

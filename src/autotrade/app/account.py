@@ -139,7 +139,10 @@ def _read_cash(client, currency: str) -> Decimal:
 
 
 def _read_rate(client) -> Decimal:
-    rate = _dec(client.get_exchange_rate()["rate"])
+    """KRW per USD for valuation: the mid (base) rate, or the buying rate without one."""
+    response = client.get_exchange_rate()
+    raw = response.get("midRate")
+    rate = _dec(response["rate"] if raw is None else raw)
     if rate is None or rate <= 0:
         raise ValueError("unreadable exchange rate")
     return rate
@@ -245,23 +248,46 @@ def _reason(error: Exception) -> str:
 
 class AccountCache:
     """The last good snapshot, refreshed at most once per `ttl` seconds, whether the last
-    attempt succeeded or failed. One fetch runs at a time; other callers wait for it."""
+    attempt succeeded or failed.
+
+    One fetch runs at a time, in the thread of the caller that found the data old, and
+    outside the lock: while it runs, other callers get the previous snapshot and reason at
+    once. Only when there is no snapshot yet do they wait for it."""
 
     def __init__(self, fetch: Callable[[], Snapshot], ttl: float = 30.0,
                  clock: Callable[[], float] = time.monotonic):
         self._fetch, self._ttl, self._clock = fetch, ttl, clock
-        self._lock = threading.Lock()
+        self._changed = threading.Condition()       # guards everything below
+        self._refreshing = False
         self._snapshot: Snapshot | None = None
         self._error: str | None = None
         self._tried_at: float | None = None
 
     def get(self) -> tuple[Snapshot | None, str | None]:
-        """(last good snapshot or None, why the latest attempt failed or None)."""
-        with self._lock:
-            if self._tried_at is None or self._clock() - self._tried_at >= self._ttl:
-                try:
-                    self._snapshot, self._error = self._fetch(), None
-                except Exception as e:
-                    self._error = _reason(e)
-                self._tried_at = self._clock()    # after the fetch, which may be slow
-            return self._snapshot, self._error
+        """(last good snapshot or None, why the latest finished attempt failed or None)."""
+        with self._changed:
+            while self._refreshing and self._snapshot is None:
+                self._changed.wait()
+            if self._refreshing or (self._tried_at is not None
+                                    and self._clock() - self._tried_at < self._ttl):
+                return self._snapshot, self._error
+            self._refreshing = True
+
+        snapshot, error, finished = None, None, False
+        try:
+            try:
+                snapshot = self._fetch()
+            except Exception as e:
+                error = _reason(e)
+            finished = True
+        finally:        # also when the fetch is aborted: nobody may be left waiting
+            with self._changed:
+                if finished:
+                    if error is None:
+                        self._snapshot = snapshot
+                    self._error = error
+                    self._tried_at = self._clock()    # after the fetch, which may be slow
+                self._refreshing = False
+                self._changed.notify_all()
+                result = self._snapshot, self._error
+        return result

@@ -63,10 +63,10 @@ class FakeClient:
     """Any attribute set to an exception instance is raised by the matching call."""
 
     def __init__(self, holdings=None, krw="100000", usd="0", rate="1400", orders=(),
-                 accounts=None, account_seq=7):
+                 accounts=None, account_seq=7, mid=None):
         self.holdings = overview() if holdings is None else holdings
         self.krw, self.usd, self.rate, self.orders = krw, usd, rate, orders
-        self.accounts = accounts
+        self.accounts, self.mid = accounts, mid
         self.account_seq = account_seq
         self.calls: list = []
 
@@ -87,6 +87,8 @@ class FakeClient:
 
     def get_exchange_rate(self):
         value = self.rate if isinstance(self.rate, Exception) else {"rate": self.rate}
+        if self.mid is not None:
+            value["midRate"] = self.mid
         return self._out("rate", value)
 
     def list_closed_orders(self, day):
@@ -162,6 +164,30 @@ def test_rate_failure_only_blanks_what_needs_it(rate):
     assert kr.value_krw == D("720000")
     assert us.value_krw is None and us.pnl_krw is None
     assert us.last_price == D("200.5")
+
+
+def test_mid_rate_is_used_for_valuation_when_present():
+    snap = fetch_snapshot(FakeClient(mixed(), usd="10", rate="1400", mid="1390"), TODAY)
+    assert snap.usd_krw == D("1390")
+    assert snap.cash_krw == D("100000") + 10 * 1390
+    assert snap.total_krw == D("720000") + 401 * 1390 + D("100000") + 10 * 1390
+    assert snap.day_pnl_krw == D("5000") + D("-3.5") * 1390
+    assert snap.holdings[1].value_krw == D("401") * 1390
+    assert snap.holdings[1].pnl_krw == D("101") * 1390
+
+
+@pytest.mark.parametrize("response", [{"rate": "1400"}, {"rate": "1400", "midRate": None}])
+def test_rate_is_used_without_a_mid_rate(response):
+    client = FakeClient(overview(), usd="1")
+    client.get_exchange_rate = lambda: response
+    assert fetch_snapshot(client, TODAY).usd_krw == D("1400")
+
+
+@pytest.mark.parametrize("mid", ["0", "abc"])
+def test_an_unreadable_mid_rate_is_not_replaced(mid):
+    snap = fetch_snapshot(FakeClient(overview(), usd="1", mid=mid), TODAY)
+    assert snap.usd_krw is None and snap.total_krw is None
+    assert snap.problems == ("환율: 토스 응답을 처리하지 못했습니다",)
 
 
 def test_missing_amounts_are_none_not_zero():
@@ -434,6 +460,109 @@ def test_cache_ttl_counts_from_the_end_of_a_slow_fetch():
     cache.get()
     cache.get()
     assert len(calls) == 1
+
+
+class Stuck:
+    """A fetch whose calls after the first `ready` ones block until `release` is set, then
+    return or raise `outcome`."""
+
+    def __init__(self, outcome, ready=()):
+        self.outcome, self.ready, self.calls = outcome, list(ready), 0
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def __call__(self):
+        self.calls += 1
+        if self.ready:
+            r = self.ready.pop(0)
+        else:
+            self.entered.set()
+            self.release.wait(5)
+            r = self.outcome
+        if isinstance(r, BaseException):
+            raise r
+        return r
+
+
+@pytest.mark.parametrize("earlier,reason", [((), None), ((boom(403),), R403)])
+def test_cache_answers_at_once_while_a_refresh_is_stuck(earlier, reason):
+    clock, old, new = Clock(), snap(D("1")), snap(D("2"))
+    fetch = Stuck(new, ready=(old, *earlier))
+    cache = AccountCache(fetch, clock=clock)
+    for _ in range(1 + len(earlier)):
+        cache.get()
+        clock.now += 31
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            refresher = pool.submit(cache.get)
+            assert fetch.entered.wait(2)
+            assert pool.submit(cache.get).result(1) == (old, reason)
+            assert not refresher.done()
+        finally:
+            fetch.release.set()
+        assert refresher.result(2) == (new, None)
+    assert cache.get() == (new, None)
+    assert fetch.calls == 2 + len(earlier)
+
+
+@pytest.mark.parametrize("outcome,expected", [
+    (snap(D("4")), (snap(D("4")), None)), (boom(403), (None, R403))])
+def test_cache_first_callers_wait_for_the_result(outcome, expected):
+    fetch = Stuck(outcome)
+    cache = AccountCache(fetch)
+    with ThreadPoolExecutor(4) as pool:
+        try:
+            futures = [pool.submit(cache.get) for _ in range(4)]
+            assert fetch.entered.wait(2)
+            time.sleep(0.1)
+            assert not any(f.done() for f in futures)
+        finally:
+            fetch.release.set()
+        assert [f.result(2) for f in futures] == [expected] * 4
+    assert fetch.calls == 1
+
+
+def test_cache_is_not_stuck_after_a_raising_refresh():
+    clock, old, new = Clock(), snap(D("1")), snap(D("2"))
+    fetch = Fetch(old, boom(500), new)
+    cache = AccountCache(fetch, clock=clock)
+    cache.get()
+    clock.now += 31
+    assert cache.get() == (old, "토스 오류(500)")
+    clock.now += 31
+    assert cache.get() == (new, None)
+
+
+class Abort(BaseException):
+    pass
+
+
+def test_cache_recovers_when_the_fetch_is_aborted():
+    """Not an Exception: it reaches the caller, and a waiter takes over the refresh."""
+    good = snap(D("5"))
+    calls, entered, release = [], threading.Event(), threading.Event()
+
+    def fetch():
+        calls.append(1)
+        if len(calls) == 1:
+            entered.set()
+            release.wait(5)
+            raise Abort
+        return good
+
+    cache = AccountCache(fetch)
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            first = pool.submit(cache.get)
+            assert entered.wait(2)
+            waiter = pool.submit(cache.get)
+            time.sleep(0.1)
+            assert not waiter.done()
+        finally:
+            release.set()
+        with pytest.raises(Abort):
+            first.result(2)
+        assert waiter.result(2) == (good, None)
+    assert len(calls) == 2
 
 
 # --- history ------------------------------------------------------------------

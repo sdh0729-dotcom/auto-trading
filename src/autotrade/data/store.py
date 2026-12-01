@@ -74,13 +74,16 @@ def stored_dates(market: Market, symbol: str) -> pd.DatetimeIndex | None:
 
 def load_bars(market: Market, symbol: str) -> pd.DataFrame | None:
     """The bars research uses: the stored daily file, with (KR) the KRX regular-session
-    overlay in place of the KRX+NXT combined rows from NXT_START (see data.krx_overlay)."""
+    overlay in place of the KRX+NXT combined rows from NXT_START (see data.krx_overlay).
+    A KR row with a price <= 0 (KRX returns O/H/L = 0 on some halted days) is left out like
+    a day without trades; the stored files are not changed."""
     df = load_daily(market, symbol)
     if df is None or market != "kr":
         return df
     from autotrade.data.krx_overlay import apply_overlay, load_overlay
 
-    return apply_overlay(df, load_overlay(symbol))
+    out = apply_overlay(df, load_overlay(symbol))
+    return out[~(out[["open", "high", "low", "close"]] <= 0).any(axis=1)]
 
 
 def save_meta(market: Market, df: pd.DataFrame) -> None:

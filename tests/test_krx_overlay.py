@@ -168,3 +168,32 @@ def test_rounding_overshoot_is_absorbed_but_real_errors_stay(tmp_data, monkeypat
     assert df.loc[d2, "high"] == 101                       # not hidden
     assert any("ohlc" in i for i in hard_issues(df))
     assert hard_issues(df.drop(d2)) == []
+
+
+@pytest.mark.parametrize("zeroed", [["시가", "고가", "저가"], ["종가"], ["저가"]])
+def test_krx_rows_with_a_zero_price_but_volume_become_holes(tmp_data, monkeypatch, zeroed):
+    """Seen in real data: open/high/low 0 with traded volume. Not a fillable bar, and the
+    event simulator refuses it, so it is treated like a day without trades."""
+    save_daily("kr", "A", toss_df())
+    raw = pykrx_raw()
+    bad = pd.Timestamp("2025-03-12")
+    raw.loc[bad, zeroed] = 0
+    monkeypatch.setattr(krx_overlay, "_pykrx_ohlcv", lambda *a, **k: raw)
+    refresh_overlay("A", TODAY)
+    bars = load_bars("kr", "A")
+    assert bad not in bars.index
+    assert (bars[["open", "high", "low", "close"]] > 0).all().all()
+    save_daily("kr", "B", toss_df())
+    panel = load_panel("kr", ["A", "B"], date(2025, 3, 1), date(2025, 3, 31))
+    assert bad in panel.close.index                       # the trading day itself stays
+    for f in (panel.open, panel.high, panel.low, panel.close, panel.volume):
+        assert pd.isna(f.at[bad, "A"]) and pd.notna(f.at[bad, "B"])
+
+
+def test_stored_kr_file_with_a_zero_price_is_a_hole_too(tmp_data):
+    df = toss_df()
+    bad = pd.Timestamp("2025-03-12")
+    df.loc[bad, "high"] = 0.0
+    save_daily("kr", "A", df)
+    assert bad not in load_bars("kr", "A").index
+    assert bad in load_daily("kr", "A").index             # the stored file is not rewritten

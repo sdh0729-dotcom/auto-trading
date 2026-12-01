@@ -16,6 +16,13 @@ def _plist() -> dict:
     return plistlib.loads(PLIST.read_bytes())
 
 
+def _section(heading: str) -> str:
+    """The text under one `## ` heading of the guide, up to the next one."""
+    [body] = re.findall(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)",
+                        DOC.read_text(encoding="utf-8"), re.M | re.S)
+    return body
+
+
 def test_app_plist():
     d = _plist()
     assert d["Label"] == "com.autotrade.app"
@@ -97,6 +104,40 @@ def test_app_doc_installs_the_job_from_the_template(tmp_path):
     d = plistlib.loads(installed.read_bytes())
     assert Path(d["WorkingDirectory"]).resolve() == tmp_path.resolve()
     assert "__ROOT__" not in installed.read_text()
+
+
+def test_app_doc_lists_every_file_the_app_writes():
+    body = _section("저장되는 것")
+    for needed in ("data/app/", "data/toss.token.json", ".lock", "data/logs/app.log"):
+        assert needed in body, needed
+    assert "아래에만" not in body
+
+
+def test_app_doc_can_turn_the_stopped_job_on_again():
+    rows = [line for line in _section("5. 자동으로 켜 두기 (launchd)").splitlines()
+            if line.startswith("|")]
+    [restart] = [r for r in rows if "launchctl kickstart" in r]
+    assert restart.startswith("| 재시작")
+    [stop] = [i for i, r in enumerate(rows) if "launchctl bootout" in r]
+    again = rows[stop + 1]
+    assert again.startswith("| 다시 켜기")
+    assert ("`launchctl bootstrap gui/$(id -u) "
+            "~/Library/LaunchAgents/com.autotrade.app.plist`") in again
+
+
+def test_app_doc_has_a_first_run_checklist():
+    body = _section("처음 한 번 확인할 것")
+    for needed in ("대기 중인 주문", "총 평가금액", "현금(매수 가능 금액)", "원화", "달러", "두 번",
+                   "알려 주십시오", "rm data/app/value-history.json", ".ts.net",
+                   "data/logs/kr-done-", "data/logs/us-done-"):
+        assert needed in body, needed
+    assert len(re.findall(r"^- \[ \] ", body, re.M)) == 3
+
+
+def test_readme_says_the_app_cannot_place_or_change_orders():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "주문 API를 호출하지 않" not in readme
+    assert "주문을 넣거나 바꾸거나 취소할 수 없" in readme
 
 
 def test_readme_links_the_guide():

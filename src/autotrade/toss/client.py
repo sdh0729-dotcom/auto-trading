@@ -22,6 +22,7 @@ __all__ = ["BASE", "TossApiError", "TossClient", "CandlePage", "make_client_from
 STOCKS_PER_CALL = 200
 PRICES_PER_CALL = 200
 MAX_ORDER_PAGES = 20
+ORDERS_PER_PAGE = 100
 SYMBOL_RE = re.compile(r"[A-Za-z0-9.\-]+")
 RATES = {"MARKET_DATA_CHART": 20, "MARKET_DATA": 15, "STOCK_ALL": 1, "STOCK": 5,
          "ORDER_INFO": 6, "MARKET_INFO": 3, "AUTH": 5,
@@ -175,10 +176,11 @@ class TossClient:
         return out
 
     def list_closed_orders(self, day: date) -> list[dict]:
-        """Closed orders placed on `day` (KST), following `nextCursor` for at most
-        MAX_ORDER_PAGES pages."""
+        """Closed orders placed on `day` (KST), ORDERS_PER_PAGE per call (the API maximum),
+        following `nextCursor` for at most MAX_ORDER_PAGES pages."""
         headers = self._account_headers()
-        params = {"status": "CLOSED", "from": day.isoformat(), "to": day.isoformat()}
+        params = {"status": "CLOSED", "from": day.isoformat(), "to": day.isoformat(),
+                  "limit": ORDERS_PER_PAGE}
         out: list[dict] = []
         for _ in range(MAX_ORDER_PAGES):
             res = self._get("/api/v1/orders", "ORDER_HISTORY", params, headers=headers)

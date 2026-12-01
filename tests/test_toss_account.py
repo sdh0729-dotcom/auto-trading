@@ -188,7 +188,8 @@ def test_list_closed_orders(tmp_path, respx_mock):
     c, limiter = _client(tmp_path)
     assert c.list_closed_orders(date(2026, 12, 1)) == [{"orderId": "a"}]
     _check(route, limiter, "ORDER_HISTORY", "/api/v1/orders",
-           {"status": ["CLOSED"], "from": ["2026-12-01"], "to": ["2026-12-01"]}, account=True)
+           {"status": ["CLOSED"], "from": ["2026-12-01"], "to": ["2026-12-01"],
+            "limit": ["100"]}, account=True)
 
 
 def test_list_closed_orders_follows_cursor(tmp_path, respx_mock):
@@ -202,6 +203,7 @@ def test_list_closed_orders_follows_cursor(tmp_path, respx_mock):
     first, second = (call.request for call in route.calls)
     assert "cursor" not in _query(first)
     assert _query(second)["cursor"] == ["c+1="]
+    assert _query(first)["limit"] == _query(second)["limit"] == ["100"]
     assert second.headers[ACCOUNT_HEADER] == "7"
     assert limiter.groups == ["ORDER_HISTORY"] * 2
 

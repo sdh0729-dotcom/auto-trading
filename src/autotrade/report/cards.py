@@ -36,7 +36,7 @@ class RuleCard:
     parity: dict            # Scenario -> parity_report summary
     limitations: list[str]
     validate_runs: int = 1  # `lab validate` runs on these periods before the seal opened
-    currency: str = "KRW"   # the market's currency: P&L and capital_ccy are in it
+    currency: str = "KRW"   # the currency P&L amounts are recorded in (KRW; pipeline)
     cycle: int = 1          # period cycle the seal was opened in (validate.periods)
 
 
@@ -64,7 +64,7 @@ LABELS = {"valid_segments_positive": "검증 기간 구간 안정성 (valid_segm
                                       "검증 기간 4개 구간 중 순수익 > 0 구간 수)"}
 # amounts in the market's currency (labelled "(USD)" / "(KRW)" in the markdown)
 MONEY_KEYS = {"valid_net_pnl", "sealed_net_pnl", "top_removed", "net_pnl_ours",
-              "net_pnl_naut", "net_pnl_diff", "capital_ccy"}
+              "net_pnl_naut", "net_pnl_diff", "capital_ccy"}   # capital_ccy: old cards
 
 
 def _label(k: str, currency: str) -> str:

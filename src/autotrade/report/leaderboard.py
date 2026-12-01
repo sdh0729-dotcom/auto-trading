@@ -84,7 +84,7 @@ def write_leaderboard(log: ExperimentLog, pocket: str, market: str, out: Path,
                          f"{_fmt(_num(m, 'valid_daily_sharpe'))} | "
                          f"{f'{seg}/{n_seg}' if seg is not None else '-'} | "
                          f"{_fmt(_num(m, 'pbo'))} | {'예' if m.get('recommended') else ''} |")
-        lines.append("")
+        lines += ["", "검증 순수익은 원화입니다. 2026-12-01 이전에 기록한 US 행은 USD입니다.", ""]
 
     lines += ["## 봉인 최종 판정", ""]
     if fin.empty:

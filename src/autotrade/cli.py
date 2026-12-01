@@ -191,6 +191,7 @@ def validate(pocket: str = typer.Option("swing"),
     recommendations."""
     res = pipeline.validate(pocket, market, top)
     _show(res.table)
+    typer.echo("valid_net_pnl = 원화(KRW)")
     typer.echo(f"valid_segments_positive = 검증 기간 구간 안정성: 검증 기간 "
                f"{pipeline.VALID_SEGMENTS}개 구간 중 순수익 > 0인 구간 수")
     typer.echo(f"PBO = {res.pbo:.3f} over {res.n_pool} candidates (all screened rules with "

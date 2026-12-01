@@ -519,6 +519,43 @@ def _currency_per_krw(market: MarketConfig, synced: SyncedValues) -> float:
     return 1.0 if market.currency == "KRW" else 1.0 / synced.usd_krw
 
 
+# ---------------------------------------------------------------- published amounts
+# research/ is public and the synced usd_krw is Toss data: recorded money amounts are in
+# KRW (the configured capital's currency), so no record holds the rate, or a
+# market-currency amount next to a ratio it can be derived from.
+AMOUNT_KEYS = ("valid_net_pnl", "sealed_net_pnl", "top_removed", "net_pnl_ours",
+               "net_pnl_naut", "net_pnl_diff")
+RATE_VALUE_FIELDS = ("entry_price", "exit_price", "qty", "net_pnl")   # parity mismatches
+
+
+def _amounts_krw(d: dict, cpk: float) -> dict:
+    """Copy of `d` with its market-currency amounts converted to KRW."""
+    return {k: v / cpk if k in AMOUNT_KEYS else v for k, v in d.items()}
+
+
+def _published_validate(m: dict) -> dict:
+    """A stored validate row as a rule card may repeat it. Rows logged before amounts were
+    KRW lose capital_ccy, and their net_pnl is restated from valid_return (else dropped)."""
+    out = {k: v for k, v in m.items() if k != "capital_ccy"}
+    if out.get("amount_ccy") == "KRW" or out.get("currency", "KRW") == "KRW":
+        return out
+    out.pop("valid_net_pnl", None)
+    if "valid_return" in m and "capital_krw" in m:
+        out["valid_net_pnl"] = m["valid_return"] * m["capital_krw"]
+        out["amount_ccy"] = "KRW"
+    return out
+
+
+def _published_parity(p: dict, cpk: float) -> dict:
+    """Parity summary for the card: amounts in KRW; a mismatch keeps which trade and field
+    differ but not prices, quantities or amounts (Toss prices; they also imply the rate)."""
+    out = _amounts_krw(p, cpk)
+    out["mismatches"] = [{**x, "ours": None, "naut": None}
+                         if x.get("field") in RATE_VALUE_FIELDS else x
+                         for x in p.get("mismatches", [])]
+    return out
+
+
 def _iso(p: tuple[date, date]) -> tuple[str, str]:
     return p[0].isoformat(), p[1].isoformat()
 
@@ -1130,13 +1167,13 @@ def validate(pocket: str, market: str, top: int) -> ValidateResult:
             "valid_segment_net_sums": seg_sums,
             "valid_segments_positive": int(sum(x > 0 for x in seg_sums)),
             "valid_n_trades": int(len(res.fills)),
-            "valid_net_pnl": float(res.fills["net_pnl"].astype(float).sum()),
+            "valid_net_pnl": float(res.fills["net_pnl"].astype(float).sum()) / cpk,  # KRW
             "valid_return": float(res.fills["net_pnl"].astype(float).sum()) / (capital * cpk),
             "benchmark": bench, "benchmark_return": bench_ret,
             "valid_daily_sharpe": sharpe(rets.to_numpy(), periods_per_year=1),
             "valid_sharpe_annual": sharpe(rets.to_numpy()),
             "valid_mdd": max_drawdown(eq), "scenario": "paper", "capital_krw": capital,
-            "capital_ccy": capital * cpk, "currency": s.market.currency, **extra,
+            "amount_ccy": "KRW", "currency": s.market.currency, **extra,
         }
         if fam in EVENT_FAMILIES:
             metrics[rid]["events_table"] = table
@@ -1256,7 +1293,8 @@ def _final_scenarios(rule, panel: Panel, s: Setup, pbo: float, n_trials: int,
         ours = run_portfolio(simulate(panel, sig, elig, s0, s1), panel, cm, s.pocket, capital,
                              cpk, frac, entry_at=sig.entry_at, exit_at=sig.exit_at,
                              equal_weight=sig.equal_weight)
-        parity[scen] = _parity_summary(parity_report(ours.fills, naut))
+        parity[scen] = _published_parity(_parity_summary(parity_report(ours.fills, naut)),
+                                         cpk)
         sealed_res = nautilus_result(naut, panel, cm, cap0, s0, s1)
         valid_res = run_portfolio(simulate(vpanel, vsig, velig, v0, v1), vpanel, cm, s.pocket,
                                   capital, cpk, frac, entry_at=vsig.entry_at,
@@ -1272,14 +1310,13 @@ def _final_scenarios(rule, panel: Panel, s: Setup, pbo: float, n_trials: int,
         cost_r = [cm.round_trip_cost_pct(sym, px) / sp for sym, px, sp in
                   zip(naut["symbol"], naut["entry_price"], naut["stop_pct"])]
         scenarios[scen] = {
-            "capital_krw": capital, "capital_ccy": cap0, "currency": s.market.currency,
-            "currency_per_krw": cpk,
+            "capital_krw": capital, "currency": s.market.currency, "amount_ccy": "KRW",
             "fractional": frac, "passed": v.passed, "failed": list(v.failed),
             "sr_var_trials_source": var_src,
             "mean_cost_r": float(np.mean(cost_r)) if cost_r else math.nan,
             "n_data_end": int((naut["exit_reason"] == "data_end").sum()),
             "valid_n_trades": int(len(valid_res.fills)),
-            "metrics": v.metrics,
+            "metrics": _amounts_krw(v.metrics, cpk),    # after the verdict
         }
     return scenarios, parity
 
@@ -1344,6 +1381,7 @@ def verify_final(pocket: str, market: str, rule_id: str) -> tuple[RuleCard, Path
     verdict = {VERDICT_PAPER: scenarios["paper"]["passed"],
                real_label: scenarios["paper"]["passed"] and scenarios["real"]["passed"]}
     final_metrics = {scen: {"passed": d["passed"], "failed": d["failed"], **d["metrics"],
+                            "amount_ccy": "KRW",
                             "sr_var_trials_source": d["sr_var_trials_source"]}
                      for scen, d in scenarios.items()}
     final_metrics["verdict"] = verdict
@@ -1356,10 +1394,11 @@ def verify_final(pocket: str, market: str, rule_id: str) -> tuple[RuleCard, Path
         pocket=pocket, market=market, rule_id=rule_id, family=family, params=params,
         confidence_formula=CONFIDENCE_FORMULAS.get(family, "(미기재)"),
         periods={k: list(_iso(getattr(s.periods, k))) for k in ("train", "valid", "sealed")},
-        metrics_by_stage={"screen": scr.iloc[-1]["metrics"], "validate": vrow["metrics"]},
+        metrics_by_stage={"screen": scr.iloc[-1]["metrics"],
+                          "validate": _published_validate(vrow["metrics"])},
         scenarios=scenarios, verdict=verdict, parity=parity,
         limitations=limitations(s.market, family=family, pocket=pocket),
-        validate_runs=s.record.validate_runs, currency=s.market.currency, cycle=cycle)
+        validate_runs=s.record.validate_runs, currency="KRW", cycle=cycle)
     md, js = write_rule_card(card, cards_dir())
     return card, md, js
 

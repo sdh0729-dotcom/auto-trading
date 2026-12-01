@@ -117,7 +117,7 @@ def test_cli_end_to_end_on_synthetic(cli_env):
     assert card["scenarios"].keys() == {"paper", "real"}
     assert card["scenarios"]["paper"]["capital_krw"] == 5_000_000
     assert card["scenarios"]["real"]["capital_krw"] == 50_000
-    assert card["scenarios"]["real"]["capital_ccy"] == 50_000
+    assert card["scenarios"]["real"]["amount_ccy"] == "KRW"
     assert card["scenarios"]["real"]["currency"] == "KRW" and card["currency"] == "KRW"
     assert set(card["verdict"]) >= {"② 모의 자격", "실돈 자격"}
     assert card["parity"]["paper"]["matched_share"] == 1.0
@@ -492,15 +492,33 @@ def test_verify_scenarios_wiring_us(cli_env, monkeypatch):
     assert all(c[3] == timing for c in port_calls)
     assert card.scenarios["real"]["fractional"] is True
     assert card.scenarios["paper"]["n_data_end"] == 1           # data_end exits counted
-    # I8: KRW capital and its USD conversion are labelled; P&L is in USD
+    # research/ is public: nothing from which the synced (Toss) usd_krw can be derived;
+    # amounts are recorded in KRW
     assert card.scenarios["real"]["capital_krw"] == 50_000
-    assert card.scenarios["real"]["capital_ccy"] == pytest.approx(50_000 / 1380.0)
-    assert card.scenarios["real"]["currency"] == "USD" and card.currency == "USD"
+    assert card.scenarios["real"]["currency"] == "USD" and card.currency == "KRW"
+    assert card.scenarios["real"]["amount_ccy"] == "KRW"
+    assert card.scenarios["paper"]["metrics"]["sealed_net_pnl"] == pytest.approx(-0.01 * 1380.0)
+    assert card.parity["paper"]["net_pnl_naut"] == pytest.approx(-0.01 * 1380.0)
+    assert card.parity["paper"]["mismatches"]            # kept: which trade and field ...
+    assert all(m["ours"] is None and m["naut"] is None   # ... but no price/qty/amount value
+               for m in card.parity["paper"]["mismatches"] if m["field"] in
+               ("entry_price", "exit_price", "qty", "net_pnl"))
+    published = _md.read_text(encoding="utf-8") + _.read_text(encoding="utf-8") \
+        + (cli_env.research / "experiments.jsonl").read_text(encoding="utf-8")
+    assert not any(k in published for k in ("capital_ccy", "currency_per_krw", "usd_krw"))
+    final = ExperimentLog(cli_env.research / "experiments.jsonl").rows("swing", "us")
+    final = final[final["stage"] == "final"].iloc[-1]["metrics"]
+    assert final["paper"]["sealed_net_pnl"] == pytest.approx(-0.01 * 1380.0)
+    assert final["paper"]["amount_ccy"] == "KRW"
+    val = ExperimentLog(cli_env.research / "experiments.jsonl").rows("swing", "us")
+    for m in val[val["stage"] == "validate"]["metrics"]:
+        assert m["amount_ccy"] == "KRW"
+        assert m["valid_net_pnl"] == pytest.approx(m["valid_return"] * m["capital_krw"])
     assert "capital" not in card.scenarios["real"]
     # I7: the US real scenario is reference only until plan 2
     assert set(card.verdict) == {"② 모의 자격", "참고용(계획 2에서 확정)"}
     text = Path(_md).read_text(encoding="utf-8")
-    assert "실돈 자격" not in text and "sealed_net_pnl (USD)" in text
+    assert "실돈 자격" not in text and "sealed_net_pnl (KRW)" in text
     # the whole screened pool was validated -> trial variance from its validate Sharpes
     assert card.scenarios["paper"]["sr_var_trials_source"] == "validate_daily_sharpes"
 
@@ -1210,7 +1228,7 @@ def test_validate_reports_the_benchmark_and_recommends_only_rules_beating_it(cli
     for m in val["metrics"]:
         assert m["benchmark"] == "069500"
         assert m["benchmark_return"] == pytest.approx(expected)
-        assert m["valid_return"] == pytest.approx(m["valid_net_pnl"] / m["capital_ccy"])
+        assert m["valid_return"] == pytest.approx(m["valid_net_pnl"] / m["capital_krw"])
         if m["recommended"]:
             assert m["valid_return"] > m["benchmark_return"] and m["valid_net_pnl"] > 0
     assert "benchmark 069500 buy-and-hold" in r.output
@@ -1240,3 +1258,17 @@ def test_collect_minute_shard_option_parsed(monkeypatch):
     assert r.exit_code == 0 and got == [("us", None, (2, 3))]
     r = CliRunner().invoke(app, ["collect-minute", "--market", "us", "--shard", "two"])
     assert r.exit_code != 0 and "expected i/n" in r.output and len(got) == 1
+
+
+def test_published_validate_metrics_hides_the_rate_of_old_rows():
+    """A card copies the stored validate row; rows logged before the fix carry USD amounts."""
+    old = {"valid_net_pnl": 3.0, "valid_return": 0.001, "capital_krw": 5_000_000,
+           "capital_ccy": 3000.0, "currency": "USD", "pbo": 0.2}
+    out = pipeline._published_validate(old)
+    assert "capital_ccy" not in out and out["amount_ccy"] == "KRW"
+    assert out["valid_net_pnl"] == pytest.approx(5_000.0) and out["pbo"] == 0.2
+    assert "valid_net_pnl" not in pipeline._published_validate(
+        {k: v for k, v in old.items() if k != "valid_return"})
+    new = {**out}
+    assert pipeline._published_validate(new) == new
+    assert old["capital_ccy"] == 3000.0                  # input untouched

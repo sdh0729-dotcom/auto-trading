@@ -73,7 +73,7 @@ def fetch_krx_daily(symbol: str, start: date, end: date) -> pd.DataFrame:
 def same_scale(toss: pd.DataFrame, krx: pd.DataFrame) -> bool:
     """True when the two adjusted series share >= MIN_SHARED_DAYS dates and their median
     relative close difference is <= SCALE_TOL."""
-    common = toss.index.intersection(krx.index)
+    common = toss.index.intersection(krx.index[krx["close"] > 0])   # 0 is no price
     if len(common) < MIN_SHARED_DAYS:
         return False
     a = toss.loc[common, "close"].to_numpy(dtype=float)

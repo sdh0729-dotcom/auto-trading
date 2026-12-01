@@ -207,7 +207,8 @@ def test_fills_names_and_filtering():
                                      orders=orders), TODAY)
     assert [f.name for f in snap.fills] == ["삼성전자", "카카오", "000001", "TSLA"]
     assert snap.fills[0] == Fill("005930", "삼성전자", "BUY", D("3"), D("70000"),
-                                 datetime(2026, 12, 1, 9, 31, 15, tzinfo=KST))
+                                 datetime(2026, 12, 1, 9, 31, 15, tzinfo=KST), "KRW")
+    assert [f.currency for f in snap.fills] == ["KRW", "KRW", "KRW", "USD"]
     assert snap.fills[1].side == "SELL" and snap.fills[1].quantity == D("1")
     assert snap.fills[2].avg_price is None and snap.fills[2].filled_at is None
     assert snap.fills[3].avg_price == D("250.5")
@@ -233,6 +234,66 @@ def test_dataclasses_are_frozen_and_have_no_account_number():
         snap.total_krw = D("1")
     for cls in (Holding, Fill, Snapshot):
         assert not any("account" in f.name for f in dataclasses.fields(cls))
+
+
+# --- partial failures are named ------------------------------------------------
+
+BUSY = "요청이 너무 잦습니다"
+UNREADABLE = "토스 응답을 처리하지 못했습니다"
+
+
+def test_a_complete_snapshot_has_no_problems():
+    snap = fetch_snapshot(FakeClient(mixed(), usd="1"), TODAY)
+    assert snap.problems == ()
+
+
+@pytest.mark.parametrize("error,reason", [
+    (boom(403), "토스 연결 거부(403): 집 IP가 바뀌었을 수 있습니다"),
+    (boom(429), BUSY),
+    (boom(500), "토스 오류(500)"),
+    (httpx.ReadTimeout("slow"), "토스에 연결하지 못했습니다"),
+    (KeyError("cashBuyingPower"), UNREADABLE),
+])
+@pytest.mark.parametrize("part,label", [
+    ("krw", "매수 가능 금액"), ("usd", "매수 가능 금액"), ("rate", "환율"),
+    ("orders", "체결 내역")])
+def test_each_failed_part_is_named_with_its_reason(part, label, error, reason):
+    snap = fetch_snapshot(FakeClient(mixed(), **{part: error}), TODAY)
+    assert snap.problems == (f"{label}: {reason}",)
+    assert len(snap.holdings) == 2
+
+
+def test_all_failed_parts_are_listed_once_each():
+    client = FakeClient(mixed(), krw=boom(429), usd=boom(429), rate=boom(500),
+                        orders=httpx.ConnectError("down"))
+    assert fetch_snapshot(client, TODAY).problems == (
+        f"매수 가능 금액: {BUSY}", "환율: 토스 오류(500)",
+        "체결 내역: 토스에 연결하지 못했습니다")
+
+
+@pytest.mark.parametrize("part,value,label", [
+    ("krw", "abc", "매수 가능 금액"), ("usd", None, "매수 가능 금액"),
+    ("rate", "0", "환율"), ("rate", None, "환율"),
+    ("orders", [{"symbol": "005930"}], "체결 내역")])
+def test_unreadable_values_are_named_too(part, value, label):
+    snap = fetch_snapshot(FakeClient(mixed(), **{part: value}), TODAY)
+    assert snap.problems == (f"{label}: {UNREADABLE}",)
+
+
+def test_problems_never_repeat_error_text():
+    secret = TossApiError(500, f"body-{ACCOUNT_NO}", "token-secret")
+    client = FakeClient(mixed(), krw=secret, usd=ValueError(ACCOUNT_NO), rate=secret,
+                        orders=RuntimeError("Bearer token-secret"))
+    text = " ".join(fetch_snapshot(client, TODAY).problems)
+    assert ACCOUNT_NO not in text and "secret" not in text and "body" not in text
+
+
+def test_cache_gives_no_reason_for_a_partial_failure():
+    client = FakeClient(krw=boom(429))
+    cache = AccountCache(lambda: fetch_snapshot(client, TODAY))
+    got, reason = cache.get()
+    assert reason is None
+    assert got.total_krw is None and got.problems == (f"매수 가능 금액: {BUSY}",)
 
 
 # --- account sequence ---------------------------------------------------------

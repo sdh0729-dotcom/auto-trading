@@ -51,17 +51,21 @@ class Fill:
     quantity: Decimal | None
     avg_price: Decimal | None      # in the order's own currency
     filled_at: datetime | None
+    currency: str                  # of avg_price: "KRW" or "USD", as the order reports it
 
 
 @dataclass(frozen=True)
 class Snapshot:
+    """`fills` is None when the order query failed (확인 불가); () means there were none.
+    `problems` has one line per failed part (cash, exchange rate, fills): its name and why."""
     total_krw: Decimal | None
     day_pnl_krw: Decimal | None
     cash_krw: Decimal | None
     holdings: tuple[Holding, ...]
-    fills: tuple[Fill, ...] | None     # None: the order list could not be read
+    fills: tuple[Fill, ...] | None
     usd_krw: Decimal | None            # None: not needed, or not available
     taken_at: datetime                 # timezone-aware, KST
+    problems: tuple[str, ...] = ()
 
 
 def resolve_account_seq(client) -> int:
@@ -92,11 +96,13 @@ def _dec(value) -> Decimal | None:
     return number if number.is_finite() else None
 
 
-def _try(part: Callable):
-    """The result of one optional part of the snapshot, None when it fails."""
+def _optional(label: str, part: Callable, problems: list[str]):
+    """The result of one optional part of the snapshot. When it fails: None, and a line
+    naming the part and the reason is added to `problems`."""
     try:
         return part()
-    except Exception:
+    except Exception as e:
+        problems.append(f"{label}: {_reason(e)}")
         return None
 
 
@@ -125,9 +131,18 @@ def _by_currency(overview: dict, field: str, currencies: set[str]) -> tuple:
     return _dec(amount.get("krw")), _dec(usd)
 
 
-def _read_rate(client) -> Decimal | None:
+def _read_cash(client, currency: str) -> Decimal:
+    amount = _dec(client.get_buying_power(currency))
+    if amount is None:
+        raise ValueError("unreadable buying power")
+    return amount
+
+
+def _read_rate(client) -> Decimal:
     rate = _dec(client.get_exchange_rate()["rate"])
-    return rate if rate is not None and rate > 0 else None
+    if rate is None or rate <= 0:
+        raise ValueError("unreadable exchange rate")
+    return rate
 
 
 def _holding(item: dict, rate: Decimal | None) -> Holding:
@@ -147,7 +162,10 @@ def _holding(item: dict, rate: Decimal | None) -> Holding:
 def _stored_name(market: str | None, symbol: str) -> str | None:
     if market is None:
         return None
-    name = _try(lambda: load_meta(market).at[symbol, "name"])
+    try:
+        name = load_meta(market).at[symbol, "name"]
+    except Exception:             # no meta file or unknown symbol: only the name is lost
+        return None
     return name if isinstance(name, str) and name else None
 
 
@@ -160,13 +178,12 @@ def _fills(client, today: date, names: dict[str, str]) -> tuple[Fill, ...]:
         quantity = _dec(execution.get("filledQuantity"))
         if quantity is not None and quantity <= 0:
             continue
-        symbol = order["symbol"]
-        name = (names.get(symbol)
-                or _stored_name(MARKET_OF.get(order.get("currency")), symbol) or symbol)
+        symbol, currency = order["symbol"], order["currency"]
+        name = names.get(symbol) or _stored_name(MARKET_OF.get(currency), symbol) or symbol
         at = execution.get("filledAt")
         out.append(Fill(symbol, name, order["side"], quantity,
                         _dec(execution.get("averageFilledPrice")),
-                        datetime.fromisoformat(at) if at else None))
+                        datetime.fromisoformat(at) if at else None, currency))
     return tuple(out)
 
 
@@ -175,7 +192,7 @@ def fetch_snapshot(client, today: date) -> Snapshot:
 
     A failure to determine the account or to read the holdings raises, so that the caller
     keeps its previous snapshot. Cash, the exchange rate and the fills are optional: when
-    one fails, what depends on it is None."""
+    one fails, what depends on it is None and `problems` says which and why."""
     if client.account_seq is None:
         client.account_seq = resolve_account_seq(client)
     overview = client.get_holdings()
@@ -183,8 +200,9 @@ def fetch_snapshot(client, today: date) -> Snapshot:
     currencies = {i["currency"] for i in items}
     value_krw, value_usd = _by_currency(overview, "marketValue", currencies)
     day_krw, day_usd = _by_currency(overview, "dailyProfitLoss", currencies)
-    krw = _try(lambda: _dec(client.get_buying_power("KRW")))
-    usd = _try(lambda: _dec(client.get_buying_power("USD")))
+    problems: list[str] = []
+    krw = _optional("매수 가능 금액", lambda: _read_cash(client, "KRW"), problems)
+    usd = _optional("매수 가능 금액", lambda: _read_cash(client, "USD"), problems)
 
     usd_amounts = [value_usd, day_usd, usd]
     for i in items:
@@ -192,19 +210,23 @@ def fetch_snapshot(client, today: date) -> Snapshot:
             usd_amounts += [_dec((i.get("marketValue") or {}).get("amount")),
                             _dec((i.get("profitLoss") or {}).get("amount"))]
     # None and 0 are both falsy: only a known, non-zero USD amount needs the rate
-    rate = _try(lambda: _read_rate(client)) if any(usd_amounts) else None
+    rate = (_optional("환율", lambda: _read_rate(client), problems)
+            if any(usd_amounts) else None)
 
     cash = _sum(krw, _to_krw(usd, "USD", rate))
     holdings = tuple(_holding(i, rate) for i in items)
     names = {h.symbol: h.name for h in holdings}
+    fills = _optional("체결 내역", lambda: _fills(client, today, names), problems)
     return Snapshot(
         total_krw=_sum(value_krw, _to_krw(value_usd, "USD", rate), cash),
         day_pnl_krw=_sum(day_krw, _to_krw(day_usd, "USD", rate)),
         cash_krw=cash,
         holdings=holdings,
-        fills=_try(lambda: _fills(client, today, names)),
+        fills=fills,
         usd_krw=rate,
-        taken_at=datetime.now(KST))
+        taken_at=datetime.now(KST),
+        # both cash calls share a name, so the same failure of both is listed once
+        problems=tuple(dict.fromkeys(problems)))
 
 
 def _reason(error: Exception) -> str:

@@ -14,7 +14,9 @@ from autotrade.disclosure.dart import DartError
 from autotrade.disclosure.edgar import EdgarError
 from autotrade.validate.seal import SealViolation
 
+# no local variables in tracebacks: they can hold passwords, keys and account data
 app = typer.Typer(no_args_is_help=True, add_completion=False,
+                  pretty_exceptions_show_locals=False,
                   help="Auto-trading research lab (read-only market data, no orders).")
 
 EXPECTED_ERRORS = (pipeline.LabError, ConfigError, SealViolation, DartError, EdgarError)
@@ -555,3 +557,54 @@ def alloc_forward_run(market: str = typer.Option(..., help="us")):
     typer.echo(f"dividend refresh failed ({len(miss)}; cached history used where there is "
                f"one): {', '.join(miss) or '-'}")
 
+
+# ---------------------------------------------------------------- web app
+web_app = typer.Typer(no_args_is_help=True, help="Read-only account dashboard (this Mac only).")
+app.add_typer(web_app, name="app")
+
+APP_HOST = "127.0.0.1"          # never another address: phones come in through Tailscale
+APP_LIMITS = {"timeout": 10.0, "max_attempts": 2, "max_retry_wait": 10.0}
+
+
+def _fail(message: str) -> None:
+    typer.echo(f"error: {message}", err=True)
+    raise typer.Exit(1)
+
+
+@web_app.command("set-password")
+def app_set_password():
+    """Set the dashboard password (asked twice, never shown). Ends existing sessions."""
+    from autotrade.app import security
+
+    first = typer.prompt("새 비밀번호 (8자 이상)", hide_input=True)
+    if typer.prompt("한 번 더 입력해 주십시오", hide_input=True) != first:
+        _fail("두 비밀번호가 서로 다릅니다")
+    try:
+        security.set_password(first)
+    except ValueError as e:
+        _fail(str(e))
+    typer.echo("비밀번호를 저장했습니다. 다시 로그인해 주십시오")
+
+
+@web_app.command("run")
+def app_run(port: int = typer.Option(8765, min=1, max=65535)):
+    """Serve the dashboard on 127.0.0.1."""
+    import uvicorn
+
+    from autotrade.app import account, security
+    from autotrade.app.web import create_app
+
+    if not security.has_password():
+        _fail("비밀번호가 없습니다. 먼저 `uv run lab app set-password`를 실행해 주십시오")
+    try:
+        # the daily jobs' token cache and lock: a second token would revoke theirs
+        client = pipeline.make_client_from_env(pipeline.token_path(), **APP_LIMITS)
+    except ValueError as e:                      # names the variable, not its value
+        _fail(str(e))
+    except RuntimeError as e:
+        _fail(f"토스 설정이 없습니다. .env 파일을 확인해 주십시오 ({e})")
+    cache = account.AccountCache(
+        lambda: account.fetch_snapshot(client, datetime.now(account.KST).date()))
+    typer.echo(f"http://{APP_HOST}:{port} 에서 실행합니다 (종료: Ctrl+C)")
+    uvicorn.run(create_app(cache, client), host=APP_HOST, port=port, access_log=False,
+                server_header=False, ws="none")

@@ -46,9 +46,13 @@ class TossClient:
     the account methods need `account_seq`."""
 
     def __init__(self, auth: TossAuth, http: httpx.Client, limiter: RateLimiter,
-                 account_seq: int | None = None):
+                 account_seq: int | None = None, max_attempts: int = MAX_ATTEMPTS,
+                 max_retry_wait: float | None = None):
+        """`max_attempts` calls per request at most. With `max_retry_wait`, a 429 asking for
+        a longer (or unusable) wait is raised at once; without it the wait is honoured."""
         self._auth, self._http, self._limiter = auth, http, limiter
         self._account_seq = account_seq
+        self._max_attempts, self._max_retry_wait = max_attempts, max_retry_wait
 
     @property
     def account_seq(self) -> int | None:
@@ -66,10 +70,10 @@ class TossClient:
     def _get(self, path: str, group: str, params: dict | None = None,
              headers: dict | None = None):
         """GET with retries: 429 waits Retry-After, 5xx and timeouts back off 1, 2, 4, 8 s
-        (at most MAX_ATTEMPTS calls); a 401 drops the cached token and retries once."""
+        (at most `max_attempts` calls); a 401 drops the cached token and retries once."""
         reauthed = False
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            last = attempt == MAX_ATTEMPTS
+        for attempt in range(1, self._max_attempts + 1):
+            last = attempt == self._max_attempts
             self._limiter.acquire(group)
             token = self._auth.token()
             try:
@@ -86,6 +90,9 @@ class TossClient:
                     wait = float(resp.headers.get("Retry-After", 1))
                 except ValueError:
                     wait = 1.0
+                cap = self._max_retry_wait
+                if cap is not None and not 0 <= wait <= cap:      # also inf and nan
+                    raise parse_error(resp)
                 time.sleep(int(wait) if wait == int(wait) else wait)
                 continue
             if resp.status_code >= 500 and not last:
@@ -199,7 +206,12 @@ class TossClient:
         return out
 
 
-def make_client_from_env(token_path: Path) -> TossClient:
+def make_client_from_env(token_path: Path, *, timeout: float = 30.0,
+                         max_attempts: int = MAX_ATTEMPTS,
+                         max_retry_wait: float | None = None) -> TossClient:
+    """A client from TOSS_CLIENT_ID, TOSS_CLIENT_SECRET and the optional TOSS_ACCOUNT_SEQ.
+    `timeout` (seconds) applies to every request, the token request included. Messages
+    name variables, never their values."""
     from autotrade.config import env_path, repo_root
 
     load_dotenv(env_path("AUTOTRADE_DOTENV", repo_root() / ".env"), override=False)
@@ -210,8 +222,14 @@ def make_client_from_env(token_path: Path) -> TossClient:
             raise RuntimeError(f"missing environment variable {name}")
         vals[name] = v
     seq = os.environ.get("TOSS_ACCOUNT_SEQ")
-    http = httpx.Client(timeout=30.0)
+    try:
+        account_seq = int(seq) if seq else None
+    except ValueError:
+        # `from None`: the original message would repeat the value
+        raise ValueError("TOSS_ACCOUNT_SEQ 값이 숫자가 아닙니다. .env 파일을 확인해 주십시오"
+                         ) from None
+    http = httpx.Client(timeout=timeout)
     limiter = RateLimiter(RATES)
     auth = TossAuth(vals["TOSS_CLIENT_ID"], vals["TOSS_CLIENT_SECRET"], Path(token_path),
                     http, limiter)
-    return TossClient(auth, http, limiter, int(seq) if seq else None)
+    return TossClient(auth, http, limiter, account_seq, max_attempts, max_retry_wait)

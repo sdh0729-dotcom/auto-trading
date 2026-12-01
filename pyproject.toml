@@ -18,6 +18,9 @@ dependencies = [
     "lightgbm",
     "setuptools<81",  # pykrx imports pkg_resources
     "exchange-calendars>=4.13.3",
+    "fastapi",
+    "uvicorn",
+    "jinja2",
 ]
 
 [project.optional-dependencies]

@@ -1,0 +1,49 @@
+:root {
+  --bg: #f5f6f8; --card: #fff; --text: #1c1e21; --muted: #6b7280; --line: #e3e5e8;
+  --accent: #2f6fe0; --warn: #b42318;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111315; --card: #1b1e21; --text: #e8eaed; --muted: #9aa0a6; --line: #2d3136;
+    --accent: #5b8def; --warn: #ff8a80;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text); overflow-wrap: anywhere;
+  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+}
+header, nav, main { max-width: 1100px; margin: 0 auto; padding: 0 16px; }
+header { display: flex; justify-content: space-between; align-items: center; padding-top: 12px; }
+header form { margin: 0; }
+.badge {
+  border: 1px solid var(--accent); color: var(--accent); border-radius: 999px;
+  padding: 2px 10px; font-size: 13px; font-weight: 600;
+}
+nav { display: flex; gap: 4px; margin-top: 12px; }
+nav a {
+  flex: 1; text-align: center; padding: 10px 0; text-decoration: none; color: var(--muted);
+  border-bottom: 2px solid var(--line);
+}
+nav a.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+main { padding-top: 16px; padding-bottom: 32px; }
+.card {
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 16px; margin-bottom: 12px; min-width: 0;
+}
+.narrow { max-width: 360px; margin-left: auto; margin-right: auto; }
+h1 { font-size: 20px; margin: 0 0 8px; }
+label { display: block; margin-bottom: 4px; color: var(--muted); }
+input, button { font: inherit; }
+input {
+  width: 100%; padding: 10px; margin-bottom: 12px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--bg); color: var(--text);
+}
+button {
+  width: 100%; padding: 10px; border: 0; border-radius: 8px; background: var(--accent);
+  color: #fff; font-weight: 600; cursor: pointer;
+}
+button.plain { width: auto; background: none; color: var(--muted); font-weight: 400; }
+.error { color: var(--warn); }
+img, svg, table { max-width: 100%; }

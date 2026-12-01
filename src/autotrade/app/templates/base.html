@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}자동매매{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <header>
+    <span class="badge">보기 전용</span>
+    {% if logged_in %}
+    <form method="post" action="/logout">
+      <button type="submit" class="plain">로그아웃</button>
+    </form>
+    {% endif %}
+  </header>
+  {% if logged_in %}
+  <nav>
+    {% for key, href, label in [("home", "/", "홈"), ("stocks", "/stocks", "종목"),
+                                ("orders", "/orders", "주문"), ("auto", "/auto", "자동")] %}
+    <a href="{{ href }}"{% if tab == key %} class="on" aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

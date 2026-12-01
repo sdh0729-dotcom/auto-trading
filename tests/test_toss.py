@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
@@ -294,3 +295,117 @@ def test_get_stocks_batches_200_symbols_per_call(respx_mock, client):
     rows = client.get_stocks([f"S{i}" for i in range(450)])
     assert route.call_count == 3
     assert len(rows) == 450 and rows[7]["leverageFactor"] == "-3"
+
+
+def test_ratelimiter_is_thread_safe(monkeypatch):
+    """Concurrent callers of one group are spaced one interval apart, and a group that is
+    waiting does not hold up another group."""
+    clock = threading.Lock()
+    now = [100.0]
+    real_sleep = time.sleep
+
+    def sleep(s):
+        until = now[0] + s
+        real_sleep(0.002)                 # lets other threads in while this one waits
+        with clock:
+            now[0] = max(now[0], until)
+
+    passed = []
+
+    def monotonic():
+        value = now[0]
+        real_sleep(0.0005)                # widens the read-then-write window
+        return value
+
+    monkeypatch.setattr("time.monotonic", monotonic)
+    monkeypatch.setattr("time.sleep", sleep)
+    rl = RateLimiter({"STOCK_ALL": 1, "MARKET_DATA_CHART": 20})
+    barrier = threading.Barrier(8)
+
+    def call():
+        barrier.wait()
+        rl.acquire("STOCK_ALL")
+        passed.append(now[0])
+
+    threads = [threading.Thread(target=call) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert len(passed) == 8
+    assert now[0] >= 100.0 + 7 - 1e-9     # 8 calls at 1/s take at least 7 s
+
+
+def _app_client(tmp_path, monkeypatch, **kwargs) -> TossClient:
+    monkeypatch.setattr("autotrade.toss.client.load_dotenv", lambda *a, **k: None)
+    monkeypatch.setenv("TOSS_CLIENT_ID", "cid")
+    monkeypatch.setenv("TOSS_CLIENT_SECRET", "csec")
+    monkeypatch.delenv("TOSS_ACCOUNT_SEQ", raising=False)
+    return make_client_from_env(tmp_path / "t.json", **kwargs)
+
+
+def test_make_client_defaults_are_unchanged(tmp_path, monkeypatch):
+    c = _app_client(tmp_path, monkeypatch)
+    assert c._http.timeout == httpx.Timeout(30.0)
+    assert (c._max_attempts, c._max_retry_wait) == (5, None)
+
+
+def test_make_client_with_short_limits(tmp_path, monkeypatch):
+    c = _app_client(tmp_path, monkeypatch, timeout=10.0, max_attempts=2,
+                    max_retry_wait=10.0)
+    assert c._http.timeout == httpx.Timeout(10.0)
+    assert c._auth._http is c._http                       # the token request too
+    assert (c._max_attempts, c._max_retry_wait) == (2, 10.0)
+
+
+def _limited_client(tmp_path, respx_mock, monkeypatch, **kwargs):
+    respx_mock.post(f"{BASE}/oauth2/token").respond(
+        json={"access_token": "tok", "expires_in": 86400})
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", sleeps.append)
+    http = httpx.Client()
+    c = TossClient(TossAuth("id", "sec", tmp_path / "t.json", http), http,
+                   RateLimiter({"ACCOUNT": 1e9}), **kwargs)
+    return c, sleeps
+
+
+@pytest.mark.parametrize("failure", [httpx.ConnectTimeout("t"), httpx.Response(500),
+                                     httpx.Response(429), httpx.Response(401)])
+def test_two_attempts_only(tmp_path, respx_mock, monkeypatch, failure):
+    c, _ = _limited_client(tmp_path, respx_mock, monkeypatch,
+                           max_attempts=2, max_retry_wait=10.0)
+    route = respx_mock.get(f"{BASE}/api/v1/accounts").mock(
+        side_effect=[failure, failure, failure])
+    with pytest.raises((TossApiError, httpx.TimeoutException)):
+        c.get_accounts()
+    assert route.call_count == 2
+
+
+@pytest.mark.parametrize("retry_after", ["11", "3600", "inf", "nan"])
+def test_long_retry_after_is_not_waited_for(tmp_path, respx_mock, monkeypatch, retry_after):
+    c, sleeps = _limited_client(tmp_path, respx_mock, monkeypatch,
+                                max_attempts=2, max_retry_wait=10.0)
+    route = respx_mock.get(f"{BASE}/api/v1/accounts").respond(
+        429, headers={"Retry-After": retry_after})
+    with pytest.raises(TossApiError) as e:
+        c.get_accounts()
+    assert e.value.status == 429
+    assert route.call_count == 1 and sleeps == []
+
+
+def test_default_client_still_waits_the_full_retry_after(tmp_path, respx_mock, monkeypatch):
+    c, sleeps = _limited_client(tmp_path, respx_mock, monkeypatch)
+    respx_mock.get(f"{BASE}/api/v1/accounts").mock(side_effect=[
+        httpx.Response(429, headers={"Retry-After": "60"}),
+        httpx.Response(200, json={"result": []})])
+    assert c.get_accounts() == []
+    assert sleeps == [60]
+
+
+def test_make_client_bad_account_seq_is_not_echoed(tmp_path, monkeypatch):
+    _app_client(tmp_path, monkeypatch)
+    monkeypatch.setenv("TOSS_ACCOUNT_SEQ", "123-45-678901")
+    with pytest.raises(ValueError, match="TOSS_ACCOUNT_SEQ") as e:
+        make_client_from_env(tmp_path / "t.json")
+    assert "123-45" not in str(e.value)
+    assert e.value.__suppress_context__ and e.value.__cause__ is None

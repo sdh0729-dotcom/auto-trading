@@ -24,6 +24,18 @@
       "data_cutoff": "2026-11-20",
       "n_symbols": 10313,
       "cycle": 1
+    },
+    {
+      "pocket": "swing",
+      "market": "kr",
+      "rule_id": "etf_rotation:8656c8b6",
+      "opened_at": "2026-12-01T05:25:27.434398+00:00",
+      "token": "6b704c0fd65bbd506f4e5776f0fdfaa4",
+      "sealed_start": "2024-09-06",
+      "sealed_end": "2026-11-20",
+      "data_cutoff": "2026-11-20",
+      "n_symbols": 4388,
+      "cycle": 1
     }
   ]
 }

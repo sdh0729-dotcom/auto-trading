@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.autotrade.app</string>
+  <!-- bash expands $HOME; launchd's own PATH does not contain uv -->
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>-c</string><string>exec "$HOME/.local/bin/uv" run lab app run</string></array>
+  <key>WorkingDirectory</key><string>__ROOT__</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>__ROOT__/data/logs/app.log</string>
+  <key>StandardErrorPath</key><string>__ROOT__/data/logs/app.log</string>
+</dict>
+</plist>

@@ -1,7 +1,8 @@
 # auto-trading
 
 한국·미국 주식 스윙 전략을 토스증권 Open API 시세로 연구·백테스트하는 Python 연구실입니다.
-연구실은 주문 API를 호출하지 않으며, 계좌 API는 매매 수수료 조회에만 씁니다.
+연구실과 앱은 주문 API를 호출하지 않으며, 계좌 API는 매매 수수료 조회와 보기 전용 화면의 잔고·체결 확인에만
+씁니다.
 
 ```
 uv sync
@@ -30,6 +31,11 @@ uv run lab --help      # sync → collect → screen → validate → verify --f
   `--family all`은 가격 규칙군만 돌립니다. `.env`에 `DART_API_KEY`(국내)·`SEC_USER_AGENT`(미국)가 필요합니다.
   공시 데이터를 포함한 `data/`는 저장소에 올리지 않습니다. 설계: `docs/superpowers/specs/2026-11-24-disclosure-lab-design.md`
 - 설계: `docs/superpowers/specs/` · 선행 조사: `research/2026-11-19-prior-art.md`
+
+## 계좌 보기 앱 (보기 전용)
+
+평가금액·보유 종목·오늘 체결을 Mac과 휴대폰(Tailscale)에서 봅니다. 주문 기능은 없습니다.
+비밀번호 설정, 실행, 휴대폰 접속, 자동 실행 방법: [앱 실행과 휴대폰 접속 안내](docs/app.md)
 
 ## 자산배분 연구 재현 (Yahoo 데이터)
 

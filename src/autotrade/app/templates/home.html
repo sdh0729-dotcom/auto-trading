@@ -43,16 +43,17 @@
       {% else %}
       <ul class="rows">
         {% for h in snapshot.holdings %}
-        <li>
-          <div class="line">
+        <li class="holding">
+          <span class="avatar" aria-hidden="true">{{ h.name[:1] }}</span>
+          <div class="who">
             <strong>{{ h.name }}</strong>
             <span class="muted">{{ h.symbol }} · {{ {"KR": "국내", "US": "미국"}.get(h.market, h.market) }}</span>
           </div>
-          <div class="line">
-            <span>평가금액 {{ h.value_krw|won }}</span>
-            <span>{{ change(h.pnl_krw|signed_won) }} ({{ change(h.pnl_rate|signed_percent) }})</span>
+          <div class="money">
+            <span class="value">평가금액 {{ h.value_krw|won }}</span>
+            <span class="pnl">{{ change(h.pnl_krw|signed_won) }} ({{ change(h.pnl_rate|signed_percent) }})</span>
           </div>
-          <div class="line muted">
+          <div class="facts muted">
             <span>수량 {{ h.quantity|shares }}</span>
             <span>평균 매입가 {{ h.avg_price|price(h.currency) }}</span>
             <span>현재가 {{ h.last_price|price(h.currency) }}</span>
@@ -85,7 +86,7 @@
           <li>
             <div class="line">
               <strong>{{ f.name }}</strong>
-              <span>{{ {"BUY": "매수", "SELL": "매도"}.get(f.side, f.side) }}</span>
+              <span class="side-tag {{ {"BUY": "buy", "SELL": "sell"}.get(f.side, "") }}">{{ {"BUY": "매수", "SELL": "매도"}.get(f.side, f.side) }}</span>
             </div>
             <div class="line muted">
               <span>{{ f.quantity|shares }} · 평균 {{ f.avg_price|price(f.currency) }}</span>

@@ -2,13 +2,14 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{% block title %}자동매매{% endblock %}</title>
   <link rel="stylesheet" href="/static/app.css">
   {% block head %}{% endblock %}
 </head>
 <body>
   <header>
+    <span class="brand">내 자산</span>
     <span class="badge">보기 전용</span>
     {% if logged_in %}
     <form method="post" action="/logout">
@@ -18,9 +19,15 @@
   </header>
   {% if logged_in %}
   <nav>
-    {% for key, href, label in [("home", "/", "홈"), ("stocks", "/stocks", "종목"),
-                                ("orders", "/orders", "주문"), ("auto", "/auto", "자동")] %}
-    <a href="{{ href }}"{% if tab == key %} class="on" aria-current="page"{% endif %}>{{ label }}</a>
+    {% for key, href, label, icon in [
+        ("home", "/", "홈", "M3 11.5 12 4l9 7.5M5.5 10v9.5h13V10"),
+        ("stocks", "/stocks", "종목", "M4 19V5M4 19h16M7.5 15l4-4.5 3 3L20 7"),
+        ("orders", "/orders", "주문", "M7 4v13m0 0-3.5-3.5M7 17l3.5-3.5M17 20V7m0 0-3.5 3.5M17 7l3.5 3.5"),
+        ("auto", "/auto", "자동", "M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4v4h-4")] %}
+    <a href="{{ href }}"{% if tab == key %} class="on" aria-current="page"{% endif %}>
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="{{ icon }}"/></svg>
+      <span>{{ label }}</span>
+    </a>
     {% endfor %}
   </nav>
   {% endif %}

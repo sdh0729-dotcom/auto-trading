@@ -284,7 +284,7 @@ def test_no_meta_file_is_404():
 
 def test_no_bars(market):
     text = page("/stocks/000020", Toss())
-    assert NO_BARS in section(text, "chart") and "<svg" not in text
+    assert NO_BARS in section(text, "chart") and 'class="chart"' not in text
 
 
 def test_one_bar_shows_its_date_and_close(market):

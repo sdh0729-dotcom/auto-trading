@@ -37,6 +37,8 @@ def line_svg(points: list[tuple[date, float]], width: int = 600, height: int = 1
         f'<svg class="chart" viewBox="0 0 {width} {height}" width="100%" role="img" '
         f'aria-label="{first}부터 {last}까지의 추이">'
         f'<text x="{PAD}" y="12">최고 {_label(high)}</text>'
+        f'<polygon fill="currentColor" points="{PAD:.1f},{TOP + span:.1f} {line} '
+        f'{width - PAD:.1f},{TOP + span:.1f}"/>'
         f'<polyline fill="none" stroke="currentColor" stroke-width="2" points="{line}"/>'
         f'<text x="{PAD}" y="{height - 22}">최저 {_label(low)}</text>'
         f'<text x="{PAD}" y="{height - 5}">{first}</text>'

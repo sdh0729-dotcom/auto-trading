@@ -302,7 +302,8 @@ def test_graph_of_the_stored_history():
 def test_wide_screens_use_columns():
     css = open_home(AccountCache(Fetch())).get("/static/app.css").text
     assert "@media (min-width: 900px)" in css
-    assert "#d83a3a" in css and "#2f6fe0" in css
+    assert "--up: #f04452" in css and "--down: #4593fc" in css   # dark palette
+    assert "color-scheme: dark" in css and "prefers-color-scheme" not in css
 
 
 # ------------------------------------------------------------------ line_svg

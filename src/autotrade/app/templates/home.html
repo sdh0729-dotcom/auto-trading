@@ -47,15 +47,15 @@
           <span class="avatar" aria-hidden="true">{{ h.name[:1] }}</span>
           <div class="who">
             <strong>{{ h.name }}</strong>
-            <span class="muted">{{ h.symbol }} · {{ {"KR": "국내", "US": "미국"}.get(h.market, h.market) }}</span>
+            <span class="muted">{{ h.quantity|shares }} · {{ {"KR": "국내", "US": "미국"}.get(h.market, h.market) }}</span>
           </div>
           <div class="money">
-            <span class="value">평가금액 {{ h.value_krw|won }}</span>
+            <span class="value">{{ h.value_krw|won }}</span>
             <span class="pnl">{{ change(h.pnl_krw|signed_won) }} ({{ change(h.pnl_rate|signed_percent) }})</span>
           </div>
           <div class="facts muted">
-            <span>수량 {{ h.quantity|shares }}</span>
-            <span>평균 매입가 {{ h.avg_price|price(h.currency) }}</span>
+            <span>{{ h.symbol }}</span>
+            <span>평균 {{ h.avg_price|price(h.currency) }}</span>
             <span>현재가 {{ h.last_price|price(h.currency) }}</span>
           </div>
         </li>

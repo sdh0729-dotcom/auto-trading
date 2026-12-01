@@ -260,7 +260,8 @@ class AccountCache:
 
     With `first_wait` the fetch runs in a background thread and a slow one holds nobody:
     a snapshot is returned at once. Without a snapshot a caller waits at most that many
-    seconds for the running fetch and then gets (None, LOADING).
+    seconds for the running fetch and then gets (None, reason of the latest finished
+    attempt), or (None, LOADING) when no attempt has finished yet.
 
     `on_fresh` is called with every newly fetched snapshot before anyone is given it. Its
     failure is logged by type and changes nothing."""
@@ -290,9 +291,9 @@ class AccountCache:
             if background:
                 if due:
                     self._start()
-                ended = self._snapshot is not None or self._changed.wait_for(
-                    lambda: not self._refreshing, self._first_wait)
-                if self._snapshot is None and (not ended or self._error is None):
+                if self._snapshot is None:
+                    self._changed.wait_for(lambda: not self._refreshing, self._first_wait)
+                if self._snapshot is None and self._error is None:
                     return None, LOADING
             if background or not due:
                 return self._snapshot, self._error

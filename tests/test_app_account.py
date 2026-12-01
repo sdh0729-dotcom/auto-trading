@@ -628,6 +628,24 @@ def test_background_serves_the_snapshot_at_once_while_refreshing(earlier, reason
     assert fetch.calls == 2 + len(earlier)
 
 
+def test_background_slow_retry_after_a_failure_keeps_its_reason():
+    clock, new = Clock(), snap(D("2"))
+    fetch = Stuck(new, ready=(boom(403),))
+    cache = AccountCache(fetch, clock=clock, first_wait=0.05)
+    cache.get()
+    idle(cache)
+    clock.now += 31
+    try:
+        assert cache.get() == (None, R403)          # the retry outlasts first_wait
+        assert fetch.entered.wait(2)
+        assert cache.get() == (None, R403)
+        assert fetch.calls == 2
+    finally:
+        fetch.release.set()
+    idle(cache)
+    assert cache.get() == (new, None)
+
+
 def test_background_failure_keeps_the_last_snapshot():
     clock, old = Clock(), snap(D("1"))
     cache = AccountCache(Fetch(old, boom(403)), clock=clock, first_wait=30)

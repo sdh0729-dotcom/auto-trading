@@ -393,8 +393,15 @@ def test_tampered_and_non_ascii_cookie_is_rejected(user, web):
     assert browser(web).get("/", headers={"cookie": f"session={good}"}).status_code == 200
 
 
+def csrf_of(client) -> str:
+    """The token as the page renders it."""
+    import re
+    return re.search(r'name="csrf" value="([^"]+)"', client.get("/").text).group(1)
+
+
 def test_logout_removes_the_cookie(user):
-    response = user.post("/logout", headers=SAME)
+    response = user.post("/logout", content=urlencode({"csrf": csrf_of(user)}),
+                         headers={"content-type": "application/x-www-form-urlencoded", **SAME})
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
     parts = cookie_header(response)

@@ -1,11 +1,14 @@
 """The app's web server: read-only pages behind a login.
 
 Every request passes `_guard`: allowed Host, same origin for anything that is not a read,
-a valid session everywhere but the login page and the style sheet. Nothing here sends
+a valid session everywhere but the login page and the style sheet, and for anything that is
+not a read (but the login) a form field `csrf` that belongs to the session. Only HTTP (and the
+server's lifespan) gets in: websockets are refused before any route. Nothing here sends
 anything to Toss."""
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 from datetime import datetime
@@ -28,6 +31,8 @@ from autotrade.app.charts import line_svg
 HERE = Path(__file__).parent
 COOKIE = "session"
 MAX_LOGIN_BODY = 4096
+MAX_FORM_BODY = 16_384       # any other form; the order forms are a few fields
+CSRF_FIELD = "csrf"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 # localhost, 127.0.0.1 or a Tailscale name, each with an optional port
 HOST_RE = re.compile(r"(localhost|127\.0\.0\.1|([a-z0-9_-]+\.)+ts\.net)(:[0-9]{1,5})?",
@@ -40,6 +45,7 @@ HEADERS = {
     # not "no-referrer": browsers would then send `Origin: null` with the forms
     "Referrer-Policy": "same-origin",
 }
+PLAIN_ERROR = "오류가 났습니다. 잠시 뒤에 다시 시도해 주십시오"
 LATER = "다음 단계에서 열립니다"
 UNKNOWN = "확인 불가"
 # data older than this without a failure to blame is labelled as being refreshed
@@ -170,6 +176,24 @@ async def _read_body(request: Request, limit: int) -> bytes | None:
     return body
 
 
+class _HttpOnly:
+    """The outermost layer: lets HTTP requests and the server's lifespan through and nothing
+    else. A websocket would pass by `_guard` (an HTTP middleware) without Host or session
+    checks, so it is closed before it reaches any route."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "lifespan"):
+            await self.app(scope, receive, send)
+        elif scope["type"] == "websocket":
+            await receive()                          # websocket.connect
+            await send({"type": "websocket.close", "code": 1008})
+        else:
+            raise RuntimeError(f"refused ASGI scope type {scope['type']!r}")
+
+
 def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = time.time
                ) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -183,6 +207,11 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     cache.on_fresh = history.record
 
     def page(request: Request, name: str, status: int = 200, **context) -> HTMLResponse:
+        # the token of the forms (logout, later the orders) on every logged-in page
+        cookie = request.cookies.get(COOKIE)
+        context["csrf"] = (security.csrf_token(cookie)
+                           if context.get("logged_in") and cookie
+                           and security.valid_session(cookie, clock()) else None)
         return templates.TemplateResponse(request, name, context, status_code=status)
 
     def message(request: Request, title: str, text: str, status: int = 200,
@@ -190,14 +219,33 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         return page(request, "soon.html", status, title=title, text=text, tab=tab,
                     logged_in=logged_in)
 
+    def forged(request: Request) -> HTMLResponse:
+        return message(request, "요청 거부", "다른 곳에서 보낸 요청은 받지 않습니다", 403,
+                       logged_in=False)
+
+    async def without_token(request: Request) -> Response | None:
+        """Why a state-changing request (not the login) may not go on: its body must be a
+        form, at most MAX_FORM_BODY long, whose `csrf` field belongs to the session cookie.
+        The route gets the same body."""
+        body = await _read_body(request, MAX_FORM_BODY)
+        if body is None:
+            return message(request, "요청 거부", "입력이 너무 깁니다", 413, logged_in=False)
+        # what Request.body() would have kept: the middleware's request then hands the same
+        # bytes to the route (tested by test_a_checked_form_still_reaches_the_route)
+        request._body = body
+        fields = parse_qs(body.decode("utf-8", "replace"))
+        token = fields.get(CSRF_FIELD, [None])[0]
+        if not security.check_csrf(request.cookies.get(COOKIE), token):
+            return forged(request)
+        return None
+
     def refusal(request: Request) -> Response | None:
         """Why this request may not go further, as the response to send."""
         host = _allowed_host(request)
         if host is None:
             return Response(status_code=400)
         if request.method not in SAFE_METHODS and not _same_origin(request, host):
-            return message(request, "요청 거부", "다른 곳에서 보낸 요청은 받지 않습니다", 403,
-                           logged_in=False)
+            return forged(request)
         # scope["path"] is what the router matches; it does not depend on the Host header
         path = request.scope["path"]
         if path == "/login" or path.startswith("/static/"):
@@ -210,13 +258,22 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     async def _guard(request: Request, call_next):
         try:
             response = refusal(request)
+            if (response is None and request.method not in SAFE_METHODS
+                    and (request.method, request.scope["path"]) != ("POST", "/login")):
+                response = await without_token(request)
             if response is None:
                 response = await call_next(request)
         except Exception as e:
             # only the type: a message or traceback could carry account data
             log.error("request failed: %s", type(e).__name__)
-            response = message(request, "오류", "화면을 만드는 중에 오류가 났습니다", 500,
-                               logged_in=False)
+            try:
+                response = message(request, "오류", "화면을 만드는 중에 오류가 났습니다", 500,
+                                   logged_in=False)
+            except Exception as again:
+                # the error page itself failed (a template): plain text, still no details
+                log.error("error page failed: %s", type(again).__name__)
+                response = Response(PLAIN_ERROR, status_code=500,
+                                    media_type="text/plain; charset=utf-8")
         response.headers.update(HEADERS)
         return response
 
@@ -245,7 +302,10 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         outcome = await run_in_threadpool(
             limiter.attempt, lambda: security.check_password(password))
         if outcome == "locked":
-            return failed("로그인에 여러 번 실패해 잠겼습니다. 5분 뒤에 다시 시도해 주십시오", 429)
+            minutes = max(1, math.ceil(limiter.locked_for() / 60))
+            return failed(f"로그인에 여러 번 실패해 잠겼습니다. {minutes}분 뒤에 다시 시도해 "
+                          "주십시오. Mac에서 `uv run lab app set-password`로 비밀번호를 새로 "
+                          "정하면 바로 풀립니다", 429)
         if outcome == "wrong":
             return failed("비밀번호가 맞지 않습니다", 401)
         response = RedirectResponse("/", status_code=303)
@@ -255,6 +315,8 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
 
     @app.post("/logout")
     def logout(request: Request):
+        # every device: a copied or forgotten cookie ends here too
+        security.revoke_sessions()
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie(COOKIE, **_cookie_flags(request))
         return response
@@ -302,4 +364,5 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         return message(request, "자동", LATER, tab="auto")
 
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    app.add_middleware(_HttpOnly)          # added last: the outermost layer
     return app

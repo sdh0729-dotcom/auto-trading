@@ -574,7 +574,8 @@ def _fail(message: str) -> None:
 
 @web_app.command("set-password")
 def app_set_password():
-    """Set the dashboard password (asked twice, never shown). Ends existing sessions."""
+    """Set the dashboard password (asked twice, never shown). Ends existing sessions and lifts
+    a login lock of the running server at once."""
     from autotrade.app import security
 
     first = typer.prompt("새 비밀번호 (8자 이상)", hide_input=True)
@@ -584,7 +585,7 @@ def app_set_password():
         security.set_password(first)
     except ValueError as e:
         _fail(str(e))
-    typer.echo("비밀번호를 저장했습니다. 다시 로그인해 주십시오")
+    typer.echo("비밀번호를 저장했습니다. 다시 로그인해 주십시오 (모든 기기, 로그인 잠금도 풀렸습니다)")
 
 
 @web_app.command("run")

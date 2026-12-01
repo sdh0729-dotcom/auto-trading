@@ -551,7 +551,7 @@ def test_cli_run_binds_loopback_without_access_log(cli, monkeypatch, args, port)
     from autotrade.app import account
 
     security.set_password(PASSWORD)
-    built, fetched, caches = [], [], []
+    built, fetched, caches, options_seen = [], [], [], []
 
     def make(path, **kwargs):
         built.append((path, kwargs))
@@ -562,7 +562,8 @@ def test_cli_run_binds_loopback_without_access_log(cli, monkeypatch, args, port)
                         lambda client, today: fetched.append((client, today)))
     real = account.AccountCache
     monkeypatch.setattr(account, "AccountCache",
-                        lambda fetch: caches.append(real(fetch)) or caches[-1])
+                        lambda fetch, **kw: caches.append(real(fetch, **kw))
+                        or options_seen.append(kw) or caches[-1])
     result = cli("run", *args)
     assert result.exit_code == 0, result.output
     assert built == [(pipeline.token_path(), {"timeout": 10.0, "max_attempts": 2,
@@ -574,6 +575,7 @@ def test_cli_run_binds_loopback_without_access_log(cli, monkeypatch, args, port)
     assert options["ws"] == "none"
     assert "reload" not in options and "workers" not in options
     assert positional[0].state.cache is caches[0]
+    assert options_seen == [{"first_wait": 15.0}]  # a slow Toss must not hold the page
     assert positional[0].state.client == "client"
     assert fetched == []                                   # nothing is read at startup
     from datetime import datetime

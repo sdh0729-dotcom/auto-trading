@@ -47,3 +47,28 @@ button {
 button.plain { width: auto; background: none; color: var(--muted); font-weight: 400; }
 .error { color: var(--warn); }
 img, svg, table { max-width: 100%; }
+h2 { font-size: 16px; margin: 0 0 8px; }
+.muted { color: var(--muted); font-size: 14px; }
+.notice { margin-bottom: 12px; }
+.notice p { margin: 0; }
+.total { font-size: 28px; font-weight: 700; margin: 0; }
+.line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.line > * { min-width: 0; }
+p.line { margin: 4px 0; }
+.rows { list-style: none; margin: 0; padding: 0; }
+.rows li { padding: 10px 0; border-top: 1px solid var(--line); }
+.cash { border-top: 1px solid var(--line); padding-top: 8px; }
+.up { color: #d83a3a; }
+.down { color: #2f6fe0; }
+.chart {
+  display: block; height: auto; max-width: 440px; margin: 0 auto; color: var(--accent);
+}
+.chart text { fill: var(--muted); font-size: 12px; }
+footer { text-align: center; }
+footer p { margin: 0; }
+@media (min-width: 900px) {
+  .columns {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px;
+    align-items: start;
+  }
+}

@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}홈{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
+{% macro change(pair) %}<span class="num {{ pair[0] }}">{{ pair[1] }}</span>{% endmacro %}
+{% block content %}
+<div class="home">
+  {% if snapshot is none %}
+  <div class="notice" role="status">
+    {% if loading %}<p>{{ loading_text }}</p>
+    {% else %}<p class="error">계좌 정보를 가져오지 못했습니다: {{ reason }}</p>{% endif %}
+  </div>
+  {% elif reason %}
+  <div class="notice" role="status">
+    <p class="error">새 데이터를 가져오지 못했습니다: {{ reason }}. 아래는 {{ snapshot.taken_at|kst }} 기준 데이터입니다.</p>
+  </div>
+  {% elif old %}
+  <div class="notice" role="status">
+    <p>{{ snapshot.taken_at|kst }} 기준 데이터입니다. 새 데이터를 불러오는 중입니다. 잠시 뒤 화면이 자동으로 갱신됩니다.</p>
+  </div>
+  {% endif %}
+  {% if snapshot and snapshot.problems %}
+  <div class="notice error">
+    <p>일부 정보를 가져오지 못했습니다.</p>
+    <ul>{% for line in snapshot.problems %}<li>{{ line }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+
+  <section class="card" id="summary">
+    <h1>총 평가금액</h1>
+    <p class="total">{{ snapshot.total_krw|won if snapshot else unknown }}</p>
+    <p class="line"><span>오늘 손익</span>
+      {% if snapshot %}{{ change(snapshot.day_pnl_krw|signed_won) }}{% else %}<span>{{ unknown }}</span>{% endif %}</p>
+    {% if snapshot %}<p class="muted">{{ snapshot.taken_at|kst }} 기준</p>{% endif %}
+  </section>
+
+  <div class="columns">
+    <section class="card" id="holdings">
+      <h2>보유 종목</h2>
+      {% if snapshot is none %}
+      <p>{{ unknown }}</p>
+      {% elif not snapshot.holdings %}
+      <p>보유 종목이 없습니다</p>
+      {% else %}
+      <ul class="rows">
+        {% for h in snapshot.holdings %}
+        <li>
+          <div class="line">
+            <strong>{{ h.name }}</strong>
+            <span class="muted">{{ h.symbol }} · {{ {"KR": "국내", "US": "미국"}.get(h.market, h.market) }}</span>
+          </div>
+          <div class="line">
+            <span>평가금액 {{ h.value_krw|won }}</span>
+            <span>{{ change(h.pnl_krw|signed_won) }} ({{ change(h.pnl_rate|signed_percent) }})</span>
+          </div>
+          <div class="line muted">
+            <span>수량 {{ h.quantity|shares }}</span>
+            <span>평균 매입가 {{ h.avg_price|price(h.currency) }}</span>
+            <span>현재가 {{ h.last_price|price(h.currency) }}</span>
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      <div class="cash">
+        <p class="line"><span>현금(매수 가능 금액)</span>
+          <strong>{{ snapshot.cash_krw|won if snapshot else unknown }}</strong></p>
+        {% if snapshot and snapshot.usd_krw is not none %}
+        <p class="muted">달러 금액은 1달러당 {{ snapshot.usd_krw|rate }}으로 환산했습니다.</p>
+        {% endif %}
+      </div>
+    </section>
+
+    <div class="side">
+      <section class="card" id="fills">
+        <h2>오늘 체결</h2>
+        {% if snapshot is none or snapshot.fills is none %}
+        <p>{{ unknown }}</p>
+        {% else %}
+        <p class="muted">주문일 기준입니다 (주문일 {{ snapshot.taken_at|kst("%Y-%m-%d") }}).</p>
+        {% if not snapshot.fills %}
+        <p>이날 주문한 것 중 체결된 내역이 없습니다</p>
+        {% else %}
+        <ul class="rows">
+          {% for f in snapshot.fills %}
+          <li>
+            <div class="line">
+              <strong>{{ f.name }}</strong>
+              <span>{{ {"BUY": "매수", "SELL": "매도"}.get(f.side, f.side) }}</span>
+            </div>
+            <div class="line muted">
+              <span>{{ f.quantity|shares }} · 평균 {{ f.avg_price|price(f.currency) }}</span>
+              <span>체결 {{ f.filled_at|kst("%m-%d %H:%M") }}</span>
+            </div>
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        {% endif %}
+      </section>
+
+      <section class="card" id="auto">
+        <h2>자동 매도</h2>
+        <p class="muted">{{ later }}</p>
+      </section>
+
+      <section class="card" id="trend">
+        <h2>평가금액 추이 (입출금 포함)</h2>
+        {% if chart %}
+        <p class="muted">단위: 원</p>
+        {{ chart|safe }}
+        {% else %}
+        <p class="muted">기록이 이틀 이상 쌓이면 그래프가 표시됩니다.</p>
+        {% endif %}
+      </section>
+    </div>
+  </div>
+
+  <footer class="muted">
+    <p>갱신 {{ snapshot.taken_at|kst("%H:%M:%S") if snapshot else unknown }} · 60초마다 자동으로 갱신합니다</p>
+    <p>수익을 보장하지 않는 도구입니다</p>
+  </footer>
+</div>
+{% endblock %}

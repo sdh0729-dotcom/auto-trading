@@ -4,6 +4,7 @@ An amount that could not be obtained is None (shown as 확인 불가), never 0. 
 number returned by the accounts lookup is never kept, logged or put in a message."""
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
@@ -22,6 +23,9 @@ from autotrade.types import TZ
 KST = ZoneInfo(TZ["kr"])
 SEQ_ENV = "TOSS_ACCOUNT_SEQ"
 MARKET_OF = {"KRW": "kr", "USD": "us"}
+# the reason given while the first snapshot is still being fetched
+LOADING = "아직 계좌 정보를 불러오는 중입니다. 잠시 뒤 화면이 자동으로 갱신됩니다"
+log = logging.getLogger(__name__)
 
 
 class AccountError(Exception):
@@ -248,15 +252,25 @@ def _reason(error: Exception) -> str:
 
 class AccountCache:
     """The last good snapshot, refreshed at most once per `ttl` seconds, whether the last
-    attempt succeeded or failed.
+    attempt succeeded or failed. One fetch runs at a time, outside the lock.
 
-    One fetch runs at a time, in the thread of the caller that found the data old, and
-    outside the lock: while it runs, other callers get the previous snapshot and reason at
-    once. Only when there is no snapshot yet do they wait for it."""
+    Without `first_wait` the fetch runs in the thread of the caller that found the data
+    old: while it runs, other callers get the previous snapshot and reason at once, and
+    only when there is no snapshot yet do they wait for it.
+
+    With `first_wait` the fetch runs in a background thread and a slow one holds nobody:
+    a snapshot is returned at once. Without a snapshot a caller waits at most that many
+    seconds for the running fetch and then gets (None, LOADING).
+
+    `on_fresh` is called with every newly fetched snapshot before anyone is given it. Its
+    failure is logged by type and changes nothing."""
 
     def __init__(self, fetch: Callable[[], Snapshot], ttl: float = 30.0,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic,
+                 first_wait: float | None = None,
+                 on_fresh: Callable[[Snapshot], None] | None = None):
         self._fetch, self._ttl, self._clock = fetch, ttl, clock
+        self._first_wait, self.on_fresh = first_wait, on_fresh
         self._changed = threading.Condition()       # guards everything below
         self._refreshing = False
         self._snapshot: Snapshot | None = None
@@ -265,20 +279,59 @@ class AccountCache:
 
     def get(self) -> tuple[Snapshot | None, str | None]:
         """(last good snapshot or None, why the latest finished attempt failed or None)."""
+        background = self._first_wait is not None
         with self._changed:
-            while self._refreshing and self._snapshot is None:
+            while not background and self._refreshing and self._snapshot is None:
                 self._changed.wait()
-            if self._refreshing or (self._tried_at is not None
-                                    and self._clock() - self._tried_at < self._ttl):
+            due = not self._refreshing and (
+                self._tried_at is None or self._clock() - self._tried_at >= self._ttl)
+            if due:
+                self._refreshing = True
+            if background:
+                if due:
+                    self._start()
+                ended = self._snapshot is not None or self._changed.wait_for(
+                    lambda: not self._refreshing, self._first_wait)
+                if self._snapshot is None and (not ended or self._error is None):
+                    return None, LOADING
+            if background or not due:
                 return self._snapshot, self._error
-            self._refreshing = True
+        return self._refresh()
 
+    def _start(self) -> None:
+        """Run the refresh just claimed in a thread; give the claim back if there is none."""
+        try:
+            threading.Thread(target=self._background, daemon=True,
+                             name="account-refresh").start()
+        except BaseException:
+            self._refreshing = False
+            raise
+
+    def _background(self) -> None:
+        try:
+            self._refresh()
+        except BaseException as e:
+            # only the type: a message or traceback could carry account data
+            log.error("account refresh aborted: %s", type(e).__name__)
+
+    def _fresh(self, snapshot: Snapshot) -> None:
+        if self.on_fresh is None:
+            return
+        try:
+            self.on_fresh(snapshot)
+        except Exception as e:
+            log.error("keeping a new snapshot failed: %s", type(e).__name__)
+
+    def _refresh(self) -> tuple[Snapshot | None, str | None]:
+        """The one fetch of whoever set `_refreshing`."""
         snapshot, error, finished = None, None, False
         try:
             try:
                 snapshot = self._fetch()
             except Exception as e:
                 error = _reason(e)
+            else:
+                self._fresh(snapshot)
             finished = True
         finally:        # also when the fetch is aborted: nobody may be left waiting
             with self._changed:

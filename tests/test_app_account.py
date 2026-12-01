@@ -15,8 +15,8 @@ import pandas as pd
 import pytest
 
 from autotrade.app import history
-from autotrade.app.account import (AccountCache, AccountError, Fill, Holding, Snapshot,
-                                   fetch_snapshot, resolve_account_seq)
+from autotrade.app.account import (LOADING, AccountCache, AccountError, Fill, Holding,
+                                   Snapshot, fetch_snapshot, resolve_account_seq)
 from autotrade.data.store import data_root, save_meta
 from autotrade.toss.auth import TossApiError
 
@@ -563,6 +563,137 @@ def test_cache_recovers_when_the_fetch_is_aborted():
             first.result(2)
         assert waiter.result(2) == (good, None)
     assert len(calls) == 2
+
+
+# --- background refresh (first_wait) ------------------------------------------
+
+def idle(cache):
+    """Wait for the background refresh to finish, so no test leaves a thread behind."""
+    with cache._changed:
+        assert cache._changed.wait_for(lambda: not cache._refreshing, 5)
+
+
+def test_background_first_load_gives_up_waiting_but_keeps_one_fetch():
+    new = snap(D("2"))
+    fetch = Stuck(new)
+    cache = AccountCache(fetch, first_wait=0.05)
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            results = [f.result(2) for f in [pool.submit(cache.get) for _ in range(4)]]
+        assert results == [(None, LOADING)] * 4
+        assert cache.get() == (None, LOADING)
+        assert fetch.calls == 1
+    finally:
+        fetch.release.set()
+    idle(cache)
+    assert cache.get() == (new, None) and fetch.calls == 1
+
+
+@pytest.mark.parametrize("outcome,expected", [
+    (snap(D("4")), (snap(D("4")), None)), (boom(403), (None, R403))])
+def test_background_first_load_returns_as_soon_as_the_fetch_ends(outcome, expected):
+    fetch = Stuck(outcome)
+    cache = AccountCache(fetch, first_wait=30)
+    with ThreadPoolExecutor(1) as pool:
+        try:
+            first = pool.submit(cache.get)
+            assert fetch.entered.wait(2)
+            assert not first.done()
+        finally:
+            fetch.release.set()
+        assert first.result(2) == expected
+    assert cache.get() == expected and fetch.calls == 1
+
+
+@pytest.mark.parametrize("earlier,reason", [((), None), ((boom(403),), R403)])
+def test_background_serves_the_snapshot_at_once_while_refreshing(earlier, reason):
+    clock, old, new = Clock(), snap(D("1")), snap(D("2"))
+    fetch = Stuck(new, ready=(old, *earlier))
+    cache = AccountCache(fetch, clock=clock, first_wait=30)
+    for _ in range(1 + len(earlier)):
+        cache.get()
+        idle(cache)
+        clock.now += 31
+    try:
+        # in this very thread: it would not get here before the release if it fetched
+        assert cache.get() == (old, reason)
+        assert fetch.entered.wait(2) and not fetch.release.is_set()
+        clock.now += 100
+        assert cache.get() == (old, reason)
+        assert fetch.calls == 2 + len(earlier)
+    finally:
+        fetch.release.set()
+    idle(cache)
+    assert cache.get() == (new, None)
+    assert fetch.calls == 2 + len(earlier)
+
+
+def test_background_failure_keeps_the_last_snapshot():
+    clock, old = Clock(), snap(D("1"))
+    cache = AccountCache(Fetch(old, boom(403)), clock=clock, first_wait=30)
+    assert cache.get() == (old, None)
+    clock.now += 31
+    cache.get()
+    idle(cache)
+    assert cache.get() == (old, R403)
+
+
+def test_background_aborted_fetch_is_logged_by_type_and_retried(caplog):
+    good = snap(D("5"))
+    results = [Abort(ACCOUNT_NO), good]
+
+    def fetch():
+        r = results.pop(0)
+        if isinstance(r, BaseException):
+            raise r
+        return r
+
+    cache = AccountCache(fetch, first_wait=30)
+    assert cache.get() == (None, LOADING)
+    idle(cache)
+    assert cache.get() == (good, None)
+    idle(cache)
+    deadline = time.monotonic() + 2
+    while "Abort" not in caplog.text and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert "Abort" in caplog.text and ACCOUNT_NO not in caplog.text
+
+
+def test_background_thread_that_cannot_start_leaves_the_cache_usable(monkeypatch):
+    good = snap(D("5"))
+    cache = AccountCache(Fetch(good), first_wait=30)
+
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as m:
+        m.setattr(threading.Thread, "start", refuse)
+        with pytest.raises(RuntimeError):
+            cache.get()
+    assert cache.get() == (good, None)
+
+
+@pytest.mark.parametrize("first_wait", [None, 30])
+def test_on_fresh_sees_each_new_snapshot_before_it_is_served(first_wait):
+    clock, first, third = Clock(), snap(D("1")), snap(D("3"))
+    cache = AccountCache(Fetch(first, boom(500), third), clock=clock, first_wait=first_wait)
+    seen = []
+    cache.on_fresh = lambda s: seen.append((s, cache._snapshot))
+    for _ in range(3):
+        cache.get()
+        idle(cache)
+        clock.now += 31
+    assert seen == [(first, None), (third, first)]
+
+
+def test_a_failing_on_fresh_is_logged_by_type_and_changes_nothing(caplog):
+    def broken(snapshot):
+        raise OSError("/secret/path")
+
+    good = snap(D("5"))
+    cache = AccountCache(Fetch(good), on_fresh=broken)
+    assert cache.get() == (good, None)
+    assert "OSError" in caplog.text and "/secret" not in caplog.text
 
 
 # --- history ------------------------------------------------------------------

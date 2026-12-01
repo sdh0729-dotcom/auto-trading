@@ -564,6 +564,7 @@ app.add_typer(web_app, name="app")
 
 APP_HOST = "127.0.0.1"          # never another address: phones come in through Tailscale
 APP_LIMITS = {"timeout": 10.0, "max_attempts": 2, "max_retry_wait": 10.0}
+APP_FIRST_WAIT_S = 15.0         # the longest the first page waits for the account
 
 
 def _fail(message: str) -> None:
@@ -604,7 +605,8 @@ def app_run(port: int = typer.Option(8765, min=1, max=65535)):
     except RuntimeError as e:
         _fail(f"토스 설정이 없습니다. .env 파일을 확인해 주십시오 ({e})")
     cache = account.AccountCache(
-        lambda: account.fetch_snapshot(client, datetime.now(account.KST).date()))
+        lambda: account.fetch_snapshot(client, datetime.now(account.KST).date()),
+        first_wait=APP_FIRST_WAIT_S)
     typer.echo(f"http://{APP_HOST}:{port} 에서 실행합니다 (종료: Ctrl+C)")
     uvicorn.run(create_app(cache, client), host=APP_HOST, port=port, access_log=False,
                 server_header=False, ws="none")

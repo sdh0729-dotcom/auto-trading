@@ -8,6 +8,8 @@ from __future__ import annotations
 import logging
 import re
 import time
+from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
@@ -19,8 +21,9 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from autotrade.app import security
-from autotrade.app.account import AccountCache
+from autotrade.app import history, security
+from autotrade.app.account import KST, LOADING, AccountCache
+from autotrade.app.charts import line_svg
 
 HERE = Path(__file__).parent
 COOKIE = "session"
@@ -38,9 +41,81 @@ HEADERS = {
     "Referrer-Policy": "same-origin",
 }
 LATER = "다음 단계에서 열립니다"
+UNKNOWN = "확인 불가"
+# data older than this without a failure to blame is labelled as being refreshed
+OLD_AFTER_S = 90
+CHART_WIDTH = 340        # about a phone's card, so that the labels keep their size
 log = logging.getLogger(__name__)
 
 
+# ---------------------------------------------------------------- how values are shown
+# None is always 확인 불가, never 0.
+def _number(value: Decimal, least: int, most: int) -> str:
+    """With thousands separators and `least` to `most` decimals."""
+    text = f"{value.quantize(Decimal(1).scaleb(-most), ROUND_HALF_UP):,f}"
+    if most > least:
+        whole, _, decimals = text.partition(".")
+        decimals = decimals.rstrip("0").ljust(least, "0")
+        text = f"{whole}.{decimals}" if decimals else whole
+    return text
+
+
+def _rounded(value: Decimal, places: int) -> Decimal:
+    return value.quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
+
+
+def _won(value: Decimal | None) -> str:
+    return UNKNOWN if value is None else f"{int(_rounded(value, 0)):,}원"
+
+
+def _signed(value: Decimal | None, places: int, unit: str) -> tuple[str, str]:
+    """(style class, text) of a change; the sign is that of the value as shown."""
+    if value is None:
+        return "unknown", UNKNOWN
+    shown = _rounded(value, places)
+    kind, sign = (("up", "+") if shown > 0 else ("down", "-") if shown < 0
+                  else ("flat", "±"))
+    return kind, f"{sign}{abs(shown):,f}{unit}"
+
+
+def _signed_won(value: Decimal | None) -> tuple[str, str]:
+    return _signed(value, 0, "원")
+
+
+def _signed_percent(fraction: Decimal | None) -> tuple[str, str]:
+    return _signed(None if fraction is None else fraction * 100, 2, "%")
+
+
+def _price(value: Decimal | None, currency: str) -> str:
+    """A price in its own currency."""
+    if value is None:
+        return UNKNOWN
+    if currency == "KRW":
+        return f"{_number(value, 0, 2)}원"
+    if currency == "USD":
+        return f"${_number(value, 2, 4)}"
+    return f"{_number(value, 0, 4)} {currency}"
+
+
+def _rate(value: Decimal) -> str:
+    return f"{_number(value, 2, 2)}원"
+
+
+def _shares(value: Decimal | None) -> str:
+    return UNKNOWN if value is None else f"{_number(value, 0, 6)}주"
+
+
+def _kst(at: datetime | None, form: str = "%Y-%m-%d %H:%M:%S") -> str:
+    if at is None:
+        return UNKNOWN
+    return (at if at.tzinfo is None else at.astimezone(KST)).strftime(form)
+
+
+FILTERS = {"won": _won, "signed_won": _signed_won, "signed_percent": _signed_percent,
+           "price": _price, "rate": _rate, "shares": _shares, "kst": _kst}
+
+
+# ---------------------------------------------------------------- requests
 def _allowed_host(request: Request) -> str | None:
     """The request's Host when there is exactly one and it is allowed, else None."""
     hosts = request.headers.getlist("host")
@@ -89,6 +164,10 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     app.state.cache, app.state.client = cache, client
     limiter = security.LoginLimiter(clock)
     templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.filters.update(FILTERS)
+    # in the cache, so that a snapshot fetched in the background is kept even when no
+    # page is asked for it afterwards
+    cache.on_fresh = history.record
 
     def page(request: Request, name: str, status: int = 200, **context) -> HTMLResponse:
         return templates.TemplateResponse(request, name, context, status_code=status)
@@ -169,7 +248,14 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
 
     @app.get("/")
     def home(request: Request):
-        return message(request, "홈", "화면을 준비하고 있습니다", tab="home")
+        snapshot, reason = cache.get()
+        old = (snapshot is not None
+               and clock() - snapshot.taken_at.timestamp() > OLD_AFTER_S)
+        return page(request, "home.html", tab="home", logged_in=True,
+                    snapshot=snapshot, reason=reason, old=old,
+                    loading=reason in (None, LOADING), loading_text=LOADING,
+                    chart=line_svg(history.load(), width=CHART_WIDTH),
+                    unknown=UNKNOWN, later=LATER)
 
     @app.get("/stocks")
     def stocks(request: Request):

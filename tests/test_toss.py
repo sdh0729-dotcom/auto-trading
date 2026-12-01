@@ -39,7 +39,8 @@ def test_token_cached_across_instances(tmp_path, respx_mock):
     body = route.calls.last.request.content.decode()
     assert parse_qs(body)["grant_type"] == ["client_credentials"]
     assert set(json.loads(p.read_text())) == {"access_token", "expires_at"}
-    assert [f.name for f in tmp_path.iterdir()] == ["toss.token.json"]  # no temp leftovers
+    assert sorted(f.name for f in tmp_path.iterdir()) == [  # no temp leftovers
+        "toss.token.json", "toss.token.json.lock"]
 
 
 def test_token_refreshed_near_expiry(tmp_path, respx_mock):
@@ -204,7 +205,8 @@ def test_make_client_from_env_ok(monkeypatch, tmp_path):
 def test_rate_table_pinned():
     from autotrade.toss.client import RATES
     assert RATES == {"MARKET_DATA_CHART": 20, "MARKET_DATA": 15, "STOCK_ALL": 1, "STOCK": 5,
-                     "ORDER_INFO": 6, "MARKET_INFO": 3, "AUTH": 5}
+                     "ORDER_INFO": 6, "MARKET_INFO": 3, "AUTH": 5,
+                     "ACCOUNT": 1, "ASSET": 3, "ORDER_HISTORY": 3, "MARKET_INDICATOR": 3}
 
 
 def test_5xx_retried_with_exponential_backoff(respx_mock, client, monkeypatch):

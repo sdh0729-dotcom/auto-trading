@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -19,8 +20,12 @@ __all__ = ["BASE", "TossApiError", "TossClient", "CandlePage", "make_client_from
 # Per-second limits (Rate Limits Group per endpoint, from docs/toss/openapi.json).
 # MARKET_INFO 3/s per Toss overview Rate Limits table.
 STOCKS_PER_CALL = 200
+PRICES_PER_CALL = 200
+MAX_ORDER_PAGES = 20
+SYMBOL_RE = re.compile(r"[A-Za-z0-9.\-]+")
 RATES = {"MARKET_DATA_CHART": 20, "MARKET_DATA": 15, "STOCK_ALL": 1, "STOCK": 5,
-         "ORDER_INFO": 6, "MARKET_INFO": 3, "AUTH": 5}
+         "ORDER_INFO": 6, "MARKET_INFO": 3, "AUTH": 5,
+         "ACCOUNT": 1, "ASSET": 3, "ORDER_HISTORY": 3, "MARKET_INDICATOR": 3}
 MAX_ATTEMPTS = 5
 CANDLE_COLS = ["timestamp", "open", "high", "low", "close", "volume"]
 
@@ -36,12 +41,27 @@ class CandlePage:
 
 
 class TossClient:
-    """Read-only Toss Open API client (market data / stock list / fees / FX only)."""
+    """Read-only Toss Open API client: market data, stock info, fees, FX, and account
+    lookups (accounts, holdings, buying power, closed orders). It only sends GET requests;
+    the account methods need `account_seq`."""
 
     def __init__(self, auth: TossAuth, http: httpx.Client, limiter: RateLimiter,
                  account_seq: int | None = None):
         self._auth, self._http, self._limiter = auth, http, limiter
         self._account_seq = account_seq
+
+    @property
+    def account_seq(self) -> int | None:
+        return self._account_seq
+
+    @account_seq.setter
+    def account_seq(self, value: int | None) -> None:
+        self._account_seq = value
+
+    def _account_headers(self) -> dict:
+        if self._account_seq is None:
+            raise ValueError("this endpoint needs an account header: set TOSS_ACCOUNT_SEQ")
+        return {"X-Tossinvest-Account": str(self._account_seq)}
 
     def _get(self, path: str, group: str, params: dict | None = None,
              headers: dict | None = None):
@@ -121,14 +141,62 @@ class TossClient:
         return out
 
     def get_commissions(self) -> list[dict]:
-        if self._account_seq is None:
-            raise ValueError("commissions endpoint needs an account header: set TOSS_ACCOUNT_SEQ")
-        return self._get("/api/v1/commissions", "ORDER_INFO",
-                         headers={"X-Tossinvest-Account": str(self._account_seq)})
+        return self._get("/api/v1/commissions", "ORDER_INFO", headers=self._account_headers())
 
     def get_exchange_rate(self) -> dict:
         return self._get("/api/v1/exchange-rate", "MARKET_INFO",
                          {"baseCurrency": "USD", "quoteCurrency": "KRW"})
+
+    def get_accounts(self) -> list[dict]:
+        return self._get("/api/v1/accounts", "ACCOUNT")
+
+    def get_holdings(self) -> dict:
+        return self._get("/api/v1/holdings", "ASSET", headers=self._account_headers())
+
+    def get_buying_power(self, currency: str) -> str:
+        """Cash-based buying power in `currency` ("KRW" or "USD"), as a decimal string."""
+        res = self._get("/api/v1/buying-power", "ORDER_INFO", {"currency": currency},
+                        headers=self._account_headers())
+        return res["cashBuyingPower"]
+
+    def get_prices(self, symbols: list[str]) -> list[dict]:
+        """Current prices for `symbols`, 200 per call (the API maximum)."""
+        out: list[dict] = []
+        for i in range(0, len(symbols), PRICES_PER_CALL):
+            batch = symbols[i:i + PRICES_PER_CALL]
+            out.extend(self._get("/api/v1/prices", "MARKET_DATA", {"symbols": ",".join(batch)}))
+        return out
+
+    def list_closed_orders(self, day: date) -> list[dict]:
+        """Closed orders placed on `day` (KST), following `nextCursor` for at most
+        MAX_ORDER_PAGES pages."""
+        headers = self._account_headers()
+        params = {"status": "CLOSED", "from": day.isoformat(), "to": day.isoformat()}
+        out: list[dict] = []
+        for _ in range(MAX_ORDER_PAGES):
+            res = self._get("/api/v1/orders", "ORDER_HISTORY", params, headers=headers)
+            out.extend(res["orders"])
+            cursor = res.get("nextCursor")
+            if not cursor:
+                break
+            params = {**params, "cursor": cursor}
+        return out
+
+    def get_warnings(self, symbol: str) -> list[dict]:
+        """Active buy warnings for `symbol`. The symbol becomes part of the URL path, so
+        anything outside the API's symbol characters is refused."""
+        if not SYMBOL_RE.fullmatch(symbol) or symbol in (".", ".."):
+            raise ValueError("invalid symbol")
+        return self._get(f"/api/v1/stocks/{symbol}/warnings", "STOCK")
+
+    def get_indicator_prices(self, symbols: list[str]) -> list[dict]:
+        """Current values of market indicators (e.g. KOSPI, KOSDAQ), 200 per call."""
+        out: list[dict] = []
+        for i in range(0, len(symbols), PRICES_PER_CALL):
+            batch = symbols[i:i + PRICES_PER_CALL]
+            out.extend(self._get("/api/v1/market-indicators/prices", "MARKET_INDICATOR",
+                                 {"symbols": ",".join(batch)}))
+        return out
 
 
 def make_client_from_env(token_path: Path) -> TossClient:

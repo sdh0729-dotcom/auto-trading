@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -37,8 +39,21 @@ class TossAuth:
                  http: httpx.Client, limiter=None):
         self._id, self._secret = client_id, client_secret
         self._path = Path(token_path)
+        self._lock_path = self._path.with_name(self._path.name + ".lock")
         self._http = http
         self._limiter = limiter
+
+    @contextmanager
+    def _locked(self):
+        """Exclusive lock shared by every process using this cache. It is taken on a separate
+        file because the cache is replaced on write. The lock file is never removed."""
+        self._lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)  # closing releases the lock
 
     def _read_cache(self) -> str | None:
         try:
@@ -67,17 +82,24 @@ class TossAuth:
     def invalidate(self, token: str) -> None:
         """Forget `token` after the API rejected it (401). The cache is removed only when it
         still holds that token: a newer one written by another process is kept."""
-        try:
-            if json.loads(self._path.read_text()).get("access_token") != token:
-                return
-        except (OSError, ValueError, AttributeError):
-            pass
-        self._path.unlink(missing_ok=True)
+        with self._locked():
+            try:
+                if json.loads(self._path.read_text()).get("access_token") != token:
+                    return
+            except (OSError, ValueError, AttributeError):
+                pass
+            self._path.unlink(missing_ok=True)
 
     def token(self) -> str:
+        """The cached token, refreshed under the lock so that concurrent users issue one
+        request (a second issue would revoke the first token)."""
         cached = self._read_cache()
         if cached:
             return cached
+        with self._locked():
+            return self._read_cache() or self._refresh()
+
+    def _refresh(self) -> str:
         if self._limiter:
             self._limiter.acquire("AUTH")
         resp = self._http.post(f"{BASE}/oauth2/token", data={

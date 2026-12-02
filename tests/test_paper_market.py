@@ -206,7 +206,8 @@ def test_naive_datetimes_refused(session):
     ("09:00", None), ("09:01", "continuous"), ("12:00", "continuous"),
     ("15:20", "continuous"), ("15:21", None), ("15:25", None),
     ("15:30", "auction"),          # the bar ending at the close carries the auction price
-    ("15:31", None),               # NXT after-market (see report: pin said 15:31)
+    ("15:31", "auction"),          # NXT-traded symbols: auction print lands one minute late
+    ("15:32", None),
     ("08:59", None), ("16:00", None),
 ])
 def test_usable_bar_regular_day(session, hhmm, want):
@@ -221,5 +222,6 @@ def test_usable_bar_override_and_holiday(session):
     assert session.usable_bar(kst(day, "16:20")) == "continuous"
     assert session.usable_bar(kst(day, "16:25")) is None
     assert session.usable_bar(kst(day, "16:30")) == "auction"
-    assert session.usable_bar(kst(day, "16:31")) is None
+    assert session.usable_bar(kst(day, "16:31")) == "auction"
+    assert session.usable_bar(kst(day, "16:32")) is None
     assert session.usable_bar(kst("2026-12-25", "10:01")) is None

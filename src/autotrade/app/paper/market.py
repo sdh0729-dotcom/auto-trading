@@ -15,18 +15,18 @@ Pinned rules (plan "Pinned market rules"):
 - Session: XKRX regular session plus `session_overrides`; continuous trading ends at the
   closing-auction start (10 minutes before the close), then the closing auction to the close.
 
-Auction bar: 1-minute candles are stamped at the bar END. The pin named 15:31 as the auction
-bar, but the repo's own evidence (data/sessions.py, the kr.yaml exam-day note checked against
-stored bars: "auction bar 16:30", and tests/test_minute_store.py keeping 15:30 and dropping
-15:31) puts the closing-auction print in the bar ending AT the close; a 15:31 bar holds NXT
-after-market trades only. `usable_bar` therefore treats the bar ending at the day's close as
-the auction bar and ignores 15:31 (using 15:31 would skip the real auction print, so a stop
-touched only in the auction would never trigger: paper better than live).
+Auction bars: 1-minute candles are stamped at the bar END. Per the Toss FAQ
+(docs/toss/faq.md), the closing-auction print (15:30) lands in the 15:31 bar for symbols that
+trade on NXT, but in the 15:30 bar for symbols that do not (that bar also absorbs the
+after-hours closing-price trades up to 16:00). So BOTH the bar ending at the close and the bar
+ending one minute after it are auction bars (15:30 and 15:31; 16:30 and 16:31 on an override
+day); bars ending in (continuous_end, close) are zero-volume filler and stay unused. Callers
+must not evaluate take-profit on an auction bar (Task 4); a stop may trigger there.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from functools import lru_cache
 from typing import Literal
@@ -205,14 +205,16 @@ class KrSession:
 
     def usable_bar(self, end: datetime) -> Literal["continuous", "auction"] | None:
         """Which use an END-stamped 1-minute bar has: bars ending in (open, continuous_end]
-        are continuous trading, the bar ending at the close carries the closing auction;
-        anything else (opening minute, auction-period bars, NXT hours) is unused."""
+        are continuous trading; the bars ending at the close and one minute after it may carry
+        the closing-auction print (non-NXT vs NXT symbols, Toss FAQ) and are "auction" (no
+        take-profit evaluation there); anything else (bar ending at the open, auction-period
+        filler bars, NXT hours) is unused."""
         end = _kst(end)
         d = self.for_day(end.date())
         if d is None:
             return None
         if d.open < end <= d.continuous_end:
             return "continuous"
-        if end == d.close:
+        if end == d.close or end == d.close + timedelta(minutes=1):
             return "auction"
         return None

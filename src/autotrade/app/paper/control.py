@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -41,7 +42,7 @@ def engage_stop(reason: str, *, now: datetime | None = None) -> None:
     at = now or datetime.now(KST)
     p = stop_path()
     p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    tmp = p.with_name(f".{p.name}.{uuid.uuid4().hex}.tmp")
     data = json.dumps({"reason": reason, "at": at.isoformat()}, ensure_ascii=False).encode()
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:

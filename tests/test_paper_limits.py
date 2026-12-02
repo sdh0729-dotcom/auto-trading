@@ -32,20 +32,21 @@ class Book:
     """Builds ledger states through the real ledger, one token per order."""
 
     def __init__(self, tmp_path):
-        self.led = Ledger(tmp_path / "ledger.jsonl", clock=lambda: TODAY)
+        self.led = Ledger(tmp_path / "ledger.jsonl", clock=lambda: NOW)
         self.n = 0
 
     def order(self, symbol, side, qty, price=None, order_type="LIMIT", at=TODAY):
         self.n += 1
-        self.led.clock = lambda: at
         o, _ = self.led.create_order(f"t{self.n}", OrderRequest(
             symbol=symbol, side=side, order_type=order_type, quantity=qty,
-            price=price if order_type == "LIMIT" else None))
+            price=price if order_type == "LIMIT" else None), at=at)
         return o
 
     def fill(self, o, qty, price, commission="0", tax="0", at=TODAY):
+        self.n += 1
         self.led.append({"type": "order_fill", "order_id": o.id, "quantity": qty,
-                         "price": price, "commission": commission, "tax": tax, "at": at})
+                         "price": price, "commission": commission, "tax": tax, "at": at,
+                         "fill_id": f"f{self.n}"})
 
     def protect(self, symbol, qty, at=TODAY):
         self.n += 1
@@ -293,7 +294,9 @@ def test_flagged_position_refuses_even_with_an_old_protection(book):
     book.hold("000660", 1, 10000)
     book.led.append({"type": "position_status", "symbol": "000660", "status": "out_of_range",
                      "at": TODAY})
-    assert book.state.positions["000660"].status == "protected"
+    # an explicit flag wins over a WATCHING protection until a new registration
+    assert book.state.positions["000660"].status == "out_of_range"
+    assert check(book.state, quotes={"000660": D(10000)}) != []
     pid = book.state.positions["000660"].protection
     book.led.append({"type": "protection_canceled", "protection_id": pid, "at": TODAY})
     assert book.state.positions["000660"].status == "out_of_range"
@@ -408,3 +411,31 @@ def test_stop_flag_when_data_root_fails_is_active(monkeypatch):
         raise RuntimeError("no data root")
     monkeypatch.setattr(control, "data_root", boom)
     assert control.stop_active() is True
+
+
+# --- review fix round 1 ---------------------------------------------------------------
+
+def test_partially_protected_position_refuses(book):
+    book.hold("000660", 4, 10000, protect=False)
+    book.protect("000660", 1)
+    assert book.state.positions["000660"].status == "partially_protected"
+    assert_korean(check(book.state, quotes={"000660": D(10000)}))
+
+
+@pytest.mark.parametrize("flag", ["protection_failed", "stop_unfilled", "unprotected"])
+def test_failure_flag_on_watched_position_refuses(book, flag):
+    book.hold("000660", 1, 10000)
+    book.led.append({"type": "position_status", "symbol": "000660", "status": flag, "at": TODAY})
+    r = check(book.state, symbol="035720", quotes={"000660": D(10000)})
+    assert_korean(r)
+
+
+def test_engage_stop_temp_names_are_unique(monkeypatch):
+    seen = []
+    real = os.replace
+    monkeypatch.setattr(control.os, "replace", lambda a, b: (seen.append(str(a)), real(a, b))[1])
+    control.engage_stop("a")
+    control.engage_stop("b")
+    assert len(seen) == 2 and seen[0] != seen[1]
+    assert control.stop_info()["reason"] == "b"
+    assert [p.name for p in control.stop_path().parent.iterdir()] == ["stop.json"]

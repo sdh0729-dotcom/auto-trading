@@ -27,7 +27,7 @@ from typing import Callable, Mapping
 
 from autotrade.app.paper import control
 from autotrade.app.paper.ledger import KST, State
-from autotrade.app.paper.market import _tick
+from autotrade.app.paper.market import tick_size
 from autotrade.app.paper.types import check_symbol
 from autotrade.config import MarketConfig
 from autotrade.data.store import data_root
@@ -36,6 +36,7 @@ LIMIT_KEYS = ("total_invested", "per_order", "daily_buys", "max_positions", "dai
 
 STATUS_LABELS = {
     "unprotected": "보호 없음",
+    "partially_protected": "일부만 보호됨",
     "out_of_range": "보호 없음(가격이 범위 밖)",
     "stop_unfilled": "손절 주문 미체결",
     "protection_failed": "보호 등록 실패",
@@ -113,7 +114,7 @@ class CostRates:
         return p if p in self.sell_tax else "stock"
 
     def slippage(self, symbol: str, price: Decimal) -> Decimal:
-        return Decimal(self.slippage_ticks * _tick(price, self.product(symbol)))
+        return Decimal(self.slippage_ticks * tick_size(price, self.product(symbol)))
 
     def buy_amount(self, symbol: str, qty: int, price: Decimal) -> Decimal:
         return qty * price * (1 + self.commission)

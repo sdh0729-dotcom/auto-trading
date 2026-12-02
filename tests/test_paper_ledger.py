@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import multiprocessing
 import os
@@ -31,9 +32,13 @@ def buy(symbol="005930", qty=2, price=10000, order_type="LIMIT"):
                         price=price if order_type == "LIMIT" else None)
 
 
-def fill(order_id, qty, price, commission="0", tax="0", at=T0):
+_fill_ids = itertools.count(1)
+
+
+def fill(order_id, qty, price, commission="0", tax="0", at=T0, fill_id=None):
     return {"type": "order_fill", "order_id": order_id, "quantity": qty, "price": price,
-            "commission": commission, "tax": tax, "at": at}
+            "commission": commission, "tax": tax, "at": at,
+            "fill_id": fill_id or f"f{next(_fill_ids)}"}
 
 
 def protect(pid, symbol, qty, at=T0):
@@ -120,33 +125,36 @@ def test_replay_reproduces_state(path):
     led = Ledger(path, clock=clock_at(T0))
     order, new = led.create_order("tok-1", buy(qty=3, price=10000))
     assert new and order.status == "PENDING" and order.client_order_id == client_order_id_for("tok-1")
-    led.append(fill(order.id, 1, 10000, commission="1.5"))
-    led.append(fill(order.id, 2, 9990, commission="2.997"))
+    led.append(fill(order.id, 1, 10000, commission="2"))
+    led.append(fill(order.id, 2, 9990, commission="3"))
     led.append(protect("pr-1", "005930", 3))
+    led.append({"type": "protection_canceled", "protection_id": "pr-1", "reason": "manual sell"})
     sell, _ = led.create_order("tok-2", OrderRequest(symbol="005930", side="SELL",
                                                      order_type="LIMIT", quantity=1, price=11000))
-    led.append(fill(sell.id, 1, 11000, commission="1.65", tax="22"))
+    led.append(fill(sell.id, 1, 11000, commission="2", tax="22"))
+    led.append(protect("pr-2", "005930", 2))
     led.append({"type": "incident", "kind": "monitoring_gap", "detail": "09:31-09:33", "at": T0})
 
     s1 = led.state()
     s2 = Ledger(path).state()
     assert s1 == s2
-    # cash: 100000 - (10000 + 1.5) - (2*9990 + 2.997) + (11000 - 1.65 - 22)
-    assert s2.cash == D("100000") - D("10001.5") - D("19982.997") + D("10976.35")
+    # cash: 100000 - (10000 + 2) - (2*9990 + 3) + (11000 - 2 - 22)
+    assert s2.cash == D("100000") - D("10002") - D("19983") + D("10976")
     pos = s2.positions["005930"]
     assert pos.qty == 2
     assert pos.avg_price == (D(10000) + D(19980)) / 3
-    full_cost = D("10001.5") + D("19982.997")
+    full_cost = D("10002") + D("19983")
     assert pos.cost == full_cost * 2 / 3
     assert s2.orders[order.id].status == "FILLED" and s2.orders[order.id].filled_quantity == 3
     assert s2.orders[sell.id].status == "FILLED"
     # the cost basis removed by the sale is exactly what left the position
-    assert s2.realized[T0.date()] == D("10976.35") - (full_cost - pos.cost)
+    assert s2.realized[T0.date()] == D("10976") - (full_cost - pos.cost)
     assert s2.bought[T0.date()] == full_cost
     assert s2.used_tokens == {client_order_id_for("tok-1"): order.id,
                               client_order_id_for("tok-2"): sell.id}
     assert [i.kind for i in s2.incidents] == ["monitoring_gap"]
-    assert s2.protections["pr-1"].status == "WATCHING"
+    assert s2.protections["pr-1"].status == "CANCELED"
+    assert s2.protections["pr-2"].status == "WATCHING" and pos.status == "protected"
 
 
 def test_amounts_are_stored_as_strings_or_ints_never_floats(path):
@@ -158,9 +166,9 @@ def test_amounts_are_stored_as_strings_or_ints_never_floats(path):
         led.append({"type": "incident", "kind": "engine_error", "detail": "x", "n": 0.1})
     text = path.read_text()
     assert "1.5" not in text and "order_fill" not in text
-    led.append(fill(order.id, 1, 10000, commission=D("1.5")))
+    led.append(fill(order.id, 1, 10000, commission=D("2")))
     rec = json.loads(lines(path)[-2])
-    assert rec["commission"] == "1.5" and rec["price"] == 10000
+    assert rec["commission"] == "2" and rec["price"] == 10000
 
 
 def test_file_is_private_and_every_append_is_fsynced(path, monkeypatch):
@@ -263,11 +271,10 @@ def test_selling_more_than_held_is_refused(path):
     led = Ledger(path, clock=clock_at(T0))
     order, _ = led.create_order("tok-1", buy(qty=1))
     led.append(fill(order.id, 1, 10000))
-    sell, _ = led.create_order("tok-2", OrderRequest(symbol="005930", side="SELL",
-                                                     order_type="LIMIT", quantity=2, price=10000))
     with pytest.raises(LedgerError):
-        led.append(fill(sell.id, 2, 10000))
-    assert led.state().positions["005930"].qty == 1
+        led.create_order("tok-2", OrderRequest(symbol="005930", side="SELL",
+                                               order_type="LIMIT", quantity=2, price=10000))
+    assert led.state().positions["005930"].qty == 1 and len(led.state().orders) == 1
 
 
 def test_cash_can_never_go_negative(path):
@@ -283,7 +290,7 @@ def test_cash_can_never_go_negative(path):
 def test_same_token_returns_existing_order(path):
     led = Ledger(path, clock=clock_at(T0))
     a, new_a = led.create_order("tok-1", buy(qty=1))
-    b, new_b = led.create_order("tok-1", buy(qty=5))
+    b, new_b = led.create_order("tok-1", buy(qty=1))
     assert new_a and not new_b and a == b and b.quantity == 1
     assert len(led.state().orders) == 1
 
@@ -355,8 +362,8 @@ def test_appends_from_two_processes_are_serialised(path):
 
 
 def test_order_view_type(path):
-    led = Ledger(path, clock=clock_at(T0))
-    o, _ = led.create_order("tok-1", buy(qty=2, price=10000))
+    led = Ledger(path, clock=clock_at(T0 + timedelta(hours=6)))
+    o, _ = led.create_order("tok-1", buy(qty=2, price=10000), at=T0)
     assert isinstance(o, Order)
     assert (o.symbol, o.side, o.order_type, o.quantity, o.price, o.time_in_force) == \
         ("005930", "BUY", "LIMIT", 2, 10000, "DAY")
@@ -366,3 +373,393 @@ def test_order_view_type(path):
     assert led.state().orders[o.id].status == "CANCELED"
     with pytest.raises(LedgerError):
         led.append(fill(o.id, 1, 10000))
+
+
+# --- review fix round 1 ---------------------------------------------------------------
+
+from autotrade.app.paper.ledger import TokenReused, marker_path  # noqa: E402
+
+
+def held(led, symbol="005930", qty=4, price=10000, token=None):
+    o, _ = led.create_order(token or f"buy-{symbol}-{qty}-{price}",
+                            buy(symbol=symbol, qty=qty, price=price))
+    led.append(fill(o.id, qty, price))
+    return o
+
+
+def sell_order(led, token, qty, price=10000, symbol="005930"):
+    o, _ = led.create_order(token, OrderRequest(symbol=symbol, side="SELL", order_type="LIMIT",
+                                                quantity=qty, price=price))
+    return o
+
+
+# 1. protection quantity == held quantity
+
+def test_partial_protection_is_not_protected(path):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=4)
+    led.append(protect("pr1", "005930", 1))
+    assert led.state().positions["005930"].status == "partially_protected"
+
+
+def test_add_on_buy_makes_protection_partial(path):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=1)
+    led.append(protect("pr1", "005930", 1))
+    assert led.state().positions["005930"].status == "protected"
+    held(led, qty=1, price=10000, token="more")
+    s = led.state()
+    assert s.positions["005930"].qty == 2 and s.protections["pr1"].quantity == 1
+    assert s.positions["005930"].status == "partially_protected"
+
+
+def test_sell_while_protection_covers_holding_is_refused(path):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=4)
+    led.append(protect("pr2", "005930", 4))
+    size = path.stat().st_size
+    with pytest.raises(LedgerError):
+        sell_order(led, "s1", 3)          # protection still reserves all 4 shares
+    assert path.stat().st_size == size
+
+
+def test_protection_and_pending_sells_share_the_holding(path):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=4)
+    so = sell_order(led, "s1", 3)
+    led.append(protect("pr2", "005930", 1))      # 4 held - 3 pending sells >= 1
+    led.append(fill(so.id, 3, 10000))            # 1 left, protection 1: consistent
+    assert led.state().positions["005930"].status == "protected"
+    so2 = None
+    with pytest.raises(LedgerError):
+        so2 = sell_order(led, "s2", 1)           # the protection reserves the last share
+    assert so2 is None
+
+
+def test_full_exit_requires_cancel_first_and_re_protect_works(path):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=4)
+    led.append(protect("pr2", "005930", 4))
+    led.append({"type": "protection_canceled", "protection_id": "pr2", "reason": "manual"})
+    so = sell_order(led, "s1", 3)
+    led.append(fill(so.id, 3, 10000))
+    led.append(protect("pr3", "005930", 1))
+    assert led.state().positions["005930"].status == "protected"
+    led.append({"type": "protection_canceled", "protection_id": "pr3"})
+    so2 = sell_order(led, "s2", 1)
+    led.append(fill(so2.id, 1, 10000))
+    s = led.state()
+    assert "005930" not in s.positions
+    assert not any(p.active for p in s.protections.values())
+    held(led, qty=1, token="again")
+    led.append(protect("pr4", "005930", 1))
+    assert led.state().positions["005930"].status == "protected"
+
+
+def test_triggered_protection_creates_its_order_and_completes_on_fill(path):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=2)
+    led.append(protect("pr1", "005930", 2))
+    led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": "second",
+                "order_id": "stop-1"})
+    s = led.state()
+    o = s.orders["stop-1"]
+    assert (o.side, o.order_type, o.quantity, o.price, o.status) == ("SELL", "LIMIT", 2, 9650,
+                                                                      "PENDING")
+    assert s.positions["005930"].status == "exiting"
+    led.append(fill("stop-1", 1, 9650))
+    assert led.state().positions["005930"].status == "exiting"
+    led.append(fill("stop-1", 1, 9650))
+    s = led.state()
+    assert "005930" not in s.positions and s.protections["pr1"].status == "COMPLETED"
+    held(led, qty=1, token="again")
+    led.append(protect("pr2", "005930", 1))      # no orphan blocks a new registration
+
+
+def test_triggered_order_expiring_ends_the_protection(path):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=2)
+    led.append(protect("pr1", "005930", 2))
+    led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": "second",
+                "order_id": "stop-1"})
+    led.append({"type": "order_canceled", "order_id": "stop-1", "reason": "expired"})
+    s = led.state()
+    assert s.protections["pr1"].status == "EXPIRED"
+    assert s.positions["005930"].status == "unprotected"
+
+
+# 2. flags win over a WATCHING protection
+
+@pytest.mark.parametrize("flag", ["protection_failed", "stop_unfilled", "unprotected",
+                                  "out_of_range"])
+def test_flag_wins_over_watching_protection_until_re_registered(path, flag):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=1)
+    led.append(protect("pr1", "005930", 1))
+    led.append({"type": "position_status", "symbol": "005930", "status": flag})
+    assert led.state().positions["005930"].status == flag
+    led.append({"type": "protection_canceled", "protection_id": "pr1"})
+    led.append(protect("pr2", "005930", 1))
+    assert led.state().positions["005930"].status == "protected"
+
+
+# 3. fill idempotency
+
+def test_fill_requires_fill_id(path):
+    led = Ledger(path, clock=clock_at(T0))
+    o, _ = led.create_order("t", buy(qty=2))
+    ev = fill(o.id, 1, 10000)
+    del ev["fill_id"]
+    with pytest.raises(LedgerError):
+        led.append(ev)
+
+
+def test_identical_duplicate_fill_is_ignored(path):
+    led = Ledger(path, clock=clock_at(T0))
+    o, _ = led.create_order("t", buy(qty=4))
+    led.append(fill(o.id, 1, 10000, fill_id="bar-0931"))
+    size = path.stat().st_size
+    s = led.append(fill(o.id, 1, 10000, fill_id="bar-0931"))
+    assert path.stat().st_size == size
+    assert s.orders[o.id].filled_quantity == 1 == led.state().orders[o.id].filled_quantity
+
+
+def test_conflicting_duplicate_fill_is_refused(path):
+    led = Ledger(path, clock=clock_at(T0))
+    o, _ = led.create_order("t", buy(qty=4))
+    led.append(fill(o.id, 1, 10000, fill_id="bar-0931"))
+    with pytest.raises(LedgerError):
+        led.append(fill(o.id, 2, 10000, fill_id="bar-0931"))
+    assert led.state().orders[o.id].filled_quantity == 1
+
+
+def test_duplicate_fill_id_in_the_file_is_corruption(path):
+    led = Ledger(path, clock=clock_at(T0))
+    o, _ = led.create_order("t", buy(qty=4))
+    led.append(fill(o.id, 1, 10000, fill_id="dup"))
+    last = json.loads(lines(path)[-2])
+    last.pop("h")
+    last["seq"] += 1
+    last["h"] = ledger_mod._digest(last)
+    with open(path, "ab") as f:
+        f.write(ledger_mod._canonical(last).encode() + b"\n")
+    with pytest.raises(LedgerError):
+        Ledger(path).state()
+
+
+# 4. time rules
+
+def test_fill_before_order_creation_is_refused(path):
+    led = Ledger(path, clock=clock_at(T0))
+    o, _ = led.create_order("t", buy(qty=1))
+    with pytest.raises(LedgerError):
+        led.append(fill(o.id, 1, 10000, at=T0 - timedelta(days=3)))
+    assert led.state().orders[o.id].filled_quantity == 0
+
+
+def test_event_later_than_the_clock_is_refused(path):
+    led = Ledger(path, clock=clock_at(T0))
+    o, _ = led.create_order("t", buy(qty=1))
+    size = path.stat().st_size
+    with pytest.raises(LedgerError):
+        led.append(fill(o.id, 1, 10000, at=T0 + timedelta(seconds=1)))
+    with pytest.raises(LedgerError):
+        led.create_order("u", buy(qty=1), at=T0 + timedelta(seconds=1))
+    assert path.stat().st_size == size
+
+
+# 5. starting cash and first-run marker
+
+def test_start_cash_must_match_starting_cash(path):
+    led = Ledger(path, clock=clock_at(T0))
+    led.create_order("t", buy(qty=1))
+    raw = lines(path)
+    rec = json.loads(raw[0])
+    rec.pop("h")
+    rec["cash"] = 10_000_000
+    rec["h"] = ledger_mod._digest(rec)
+    raw[0] = ledger_mod._canonical(rec).encode()
+    path.write_bytes(b"\n".join(raw))
+    with pytest.raises(LedgerError):
+        Ledger(path).state()
+    assert Ledger(path, starting_cash=10_000_000).state().cash == D(10_000_000)
+
+
+def test_missing_ledger_after_first_run_is_an_error(path):
+    led = Ledger(path, clock=clock_at(T0))
+    led.create_order("t", buy(qty=1))
+    assert marker_path(path).exists()
+    path.unlink()
+    with pytest.raises(LedgerError):
+        Ledger(path).state()
+    with pytest.raises(LedgerError):
+        Ledger(path, clock=clock_at(T0)).append({"type": "incident", "kind": "engine_error",
+                                                  "detail": "x"})
+    path.write_bytes(b"")
+    with pytest.raises(LedgerError):
+        Ledger(path).state()
+
+
+def test_first_run_without_marker_starts_fresh_and_writes_marker(path):
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"")   # O_CREAT happened, the first write never did
+    assert Ledger(path).state().cash == D(100000)
+    Ledger(path, clock=clock_at(T0)).create_order("t", buy(qty=1))
+    assert marker_path(path).exists()
+
+
+# 6. re-entrancy
+
+def test_check_gets_the_transaction_state_and_nested_calls_raise(path):
+    led = Ledger(path, clock=clock_at(T0))
+    outcome = {}
+
+    def nested_read(state):
+        outcome["cash"] = state.cash
+        led.state()
+        return []
+
+    def nested_write(state):
+        led.append({"type": "incident", "kind": "engine_error", "detail": "x"})
+        return []
+
+    def run():
+        for name, chk in (("read", nested_read), ("write", nested_write)):
+            try:
+                led.create_order(f"t-{name}", buy(qty=1), check=chk)
+                outcome[name] = "no error"
+            except RuntimeError as e:
+                outcome[name] = e
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(10)
+    assert not t.is_alive(), "nested ledger call deadlocked"
+    assert outcome["cash"] == D(100000)
+    assert isinstance(outcome["read"], RuntimeError) and isinstance(outcome["write"],
+                                                                     RuntimeError)
+    assert led.state().orders == {}
+    led.create_order("after", buy(qty=1))   # the lock was released
+
+
+# 7. same token, different request
+
+def test_same_token_different_request_raises(path):
+    led = Ledger(path, clock=clock_at(T0))
+    a, _ = led.create_order("tok", buy(qty=1))
+    for other in (buy(symbol="000660", qty=1), buy(qty=2), buy(qty=1, price=10010),
+                  buy(qty=1, order_type="MARKET"),
+                  OrderRequest(symbol="005930", side="SELL", order_type="LIMIT", quantity=1,
+                               price=10000)):
+        with pytest.raises(TokenReused):
+            led.create_order("tok", other)
+    b, new = led.create_order("tok", buy(qty=1))
+    assert b == a and not new
+
+
+# 8. minor rules
+
+def test_sell_order_cannot_exceed_holdings_minus_pending_sells(path):
+    led = Ledger(path, clock=clock_at(T0))
+    with pytest.raises(LedgerError):
+        sell_order(led, "s0", 5)           # nothing held
+    held(led, qty=3)
+    sell_order(led, "s1", 2)
+    with pytest.raises(LedgerError):
+        sell_order(led, "s2", 2)
+    sell_order(led, "s3", 1)
+
+
+@pytest.mark.parametrize("change", [
+    {"expire_date": "2000-01-01"},
+    {"first": {"order_side": "SELL", "trigger_price": 1, "order_price": 1}},       # take < stop
+    {"second": {"order_side": "SELL", "trigger_price": 9700, "order_price": 9750}},  # above trigger
+    {"first": {"order_side": "SELL", "trigger_price": 10600, "order_price": 10550}},  # take != trig
+])
+def test_nonsense_protection_legs_are_refused(path, change):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=1)
+    with pytest.raises(LedgerError):
+        led.append({**protect("x", "005930", 1), **change})
+
+
+def test_conditional_request_leg_relations():
+    ok = dict(symbol="005930", quantity=1, client_order_id="p-1", expire_date=date(2027, 3, 2))
+    ConditionalRequest(**ok, first=Leg("SELL", 10600, 10600), second=Leg("SELL", 9700, 9650))
+    for first, second in ((Leg("SELL", 9000, 9000), Leg("SELL", 9700, 9650)),
+                          (Leg("SELL", 10600, 10500), Leg("SELL", 9700, 9650)),
+                          (Leg("SELL", 10600, 10600), Leg("SELL", 9700, 9710))):
+        with pytest.raises(ValueError):
+            ConditionalRequest(**ok, first=first, second=second)
+
+
+@pytest.mark.parametrize("amount", ["1.4999999", "0.5", D("2.1")])
+def test_fractional_costs_are_refused(path, amount):
+    led = Ledger(path, clock=clock_at(T0))
+    o, _ = led.create_order("t", buy(qty=1))
+    with pytest.raises(LedgerError):
+        led.append(fill(o.id, 1, 10000, commission=amount))
+    with pytest.raises(LedgerError):
+        led.append(fill(o.id, 1, 10000, tax=amount))
+
+
+def test_append_many_is_atomic(path, monkeypatch):
+    led = Ledger(path, clock=clock_at(T0))
+    o, _ = led.create_order("t", buy(qty=2))
+    size = path.stat().st_size
+    with pytest.raises(LedgerError):
+        led.append_many([fill(o.id, 1, 10000), fill(o.id, 5, 10000)])
+    assert path.stat().st_size == size
+    writes = []
+    real = os.write
+    monkeypatch.setattr(ledger_mod.os, "write", lambda fd, b: (writes.append(fd), real(fd, b))[1])
+    s = led.append_many([fill(o.id, 1, 10000), fill(o.id, 1, 10000), protect("pr", "005930", 2)])
+    assert len(writes) == 1
+    assert s.positions["005930"].status == "protected"
+
+
+def test_tick_size_is_public():
+    from autotrade.app.paper.market import tick_size
+    assert tick_size(D(10000), "stock") == 10 and tick_size(D(10000), "etf") == 5
+
+
+def test_torn_tail_at_every_byte_of_the_last_append(path, tmp_path):
+    led = Ledger(path, clock=clock_at(T0))
+    o, _ = led.create_order("x", buy(qty=3))
+    led.append(fill(o.id, 2, 10000, commission="15"))
+    good = path.read_bytes()
+    led.append(fill(o.id, 1, 9990, commission="7"))
+    full = path.read_bytes()
+    base = good.count(b"\n")
+    for cut in range(len(good), len(full) + 1):
+        p2 = tmp_path / f"cut{cut}" / "ledger.jsonl"
+        p2.parent.mkdir()
+        p2.write_bytes(full[:cut])
+        l2 = Ledger(p2, clock=clock_at(T0))
+        complete = cut == len(full)
+        assert l2.state().orders[o.id].filled_quantity == (3 if complete else 2), cut
+        l2.append({"type": "incident", "kind": "engine_error", "detail": "x"})
+        assert l2.state().seq == base + (2 if complete else 1), cut
+
+
+def _racing_buys(path_str: str, i: int) -> int:
+    from autotrade.app.paper.limits import CostRates, Limits, check_buy
+    zero = CostRates(commission=D(0), sell_tax={"stock": D(0), "etf": D(0)}, slippage_ticks=0)
+    led = Ledger(path_str, clock=lambda: T0)
+    ok = 0
+    for k in range(10):
+        try:
+            led.create_order(f"p{i}-{k}", buy(qty=1), check=lambda s: check_buy(
+                s, "005930", 1, D(10000), {}, Limits(), T0, costs=zero))
+            ok += 1
+        except OrderRefused:
+            pass
+    return ok
+
+
+def test_limits_checked_inside_create_order_hold_across_processes(path):
+    ctx = multiprocessing.get_context("spawn")
+    with ctx.Pool(4) as pool:
+        accepted = pool.starmap(_racing_buys, [(str(path), i) for i in range(4)])
+    assert sum(accepted) == 10                        # 10 x 10,000 = the 100,000 limits
+    assert len(Ledger(path).state().orders) == 10

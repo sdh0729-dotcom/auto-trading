@@ -96,7 +96,8 @@ def _product(product: str) -> str:
     return product if product in PRODUCTS else "stock"
 
 
-def _tick(price: Decimal, product: str) -> int:
+def tick_size(price: Decimal, product: str) -> int:
+    """Tick (whole won) at `price` for `product` (unknown product -> stock table)."""
     for upper, tick in _tick_tables()[_product(product)]:
         if upper is None or price < upper:
             return tick
@@ -104,7 +105,7 @@ def _tick(price: Decimal, product: str) -> int:
 
 
 def _is_tick(price: int, product: str) -> bool:
-    return price >= 1 and price % _tick(Decimal(price), product) == 0
+    return price >= 1 and price % tick_size(Decimal(price), product) == 0
 
 
 def round_to_tick(price: Decimal, product: str, direction: Direction) -> int:
@@ -115,7 +116,7 @@ def round_to_tick(price: Decimal, product: str, direction: Direction) -> int:
         raise ValueError(f"price must be positive, got {price}")
     if direction not in ("down", "up"):
         raise ValueError(f"direction must be 'down' or 'up', got {direction!r}")
-    tick = _tick(price, product)
+    tick = tick_size(price, product)
     mode = ROUND_FLOOR if direction == "down" else ROUND_CEILING
     out = int((price / tick).to_integral_value(rounding=mode)) * tick
     if not _is_tick(out, product):
@@ -132,7 +133,7 @@ def ticks_below(price: int, n: int, product: str) -> int:
         raise ValueError(f"{price} is not a valid {_product(product)} tick price")
     p = price
     for _ in range(n):
-        p -= _tick(Decimal(p - 1), product)
+        p -= tick_size(Decimal(p - 1), product)
         if p < 1:
             raise ValueError(f"{n} ticks below {price} is below the minimum price")
     return p

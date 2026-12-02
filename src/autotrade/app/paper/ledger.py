@@ -10,30 +10,73 @@ Crash and concurrency rules:
   the exclusive lock) before writing. Readers never truncate.
 - Any committed line that does not parse, has a wrong hash, breaks the seq chain, carries a
   float, or violates a ledger invariant raises `LedgerError`. Nothing more can be appended
-  until a human repairs the file; `limits.check_buy` refuses every buy meanwhile.
+  until a human repairs the file; `limits.check_buy` refuses every buy meanwhile. The hash is
+  unkeyed: it detects accidents (bit rot, a half-edited line), not deliberate tampering.
+- `start.cash` must equal the ledger's starting cash. A first-run marker
+  (`ledger.jsonl.started`) is written after the first successful append; a missing or empty
+  ledger next to an existing marker is a `LedgerError`, never a silent fresh 100,000 won.
 - Appends are serialised across threads (a per-file `threading.Lock`) and processes
-  (`fcntl.flock` on `<ledger>.lock`), and each is written with one `os.write`, then
+  (`fcntl.flock` on `<ledger>.lock`), and each batch is written with one `os.write`, then
   `F_FULLFSYNC` (darwin) + `os.fsync`. Each append replays the file and applies the new
-  events to that state first, so a rejected event never reaches the file.
-- Amounts are ints (whole won, quantities) or Decimal strings; floats are refused on write
-  and on read.
+  events to that state first, so a rejected event never reaches the file. A nested ledger call
+  from the thread that already holds the lock (e.g. inside a `create_order` check) raises
+  `RuntimeError` at once instead of deadlocking.
+- Amounts are ints (whole won, quantities) or Decimal strings; floats are refused on write and
+  on read. Fill commission and tax must be whole won: Task 4 rounds each cost UP to the won
+  (paper is never better than live).
 
-Event vocabulary (all carry `at`):
-- `start` cash                                  — first line, written automatically
+Time rules (monotonicity policy): events are NOT required to be in time order across the
+file — replaying missed minutes legitimately writes fills dated in the past. But:
+- no event may be dated later than the ledger clock at write time;
+- an order's fill / cancel / reject is never dated before the order's creation;
+- a protection's trigger / cancel / expiry is never dated before its registration, and its
+  `expire_date` is not before the KST day of its registration.
+
+Event vocabulary (all carry `at`; the ledger fills it from its clock when missing):
+- `start` cash                                   — first line, written automatically
 - `order_created` order_id client_order_id symbol side order_type quantity price time_in_force
-- `order_fill` order_id quantity price commission tax
-                                                — buy: cash -= q·p + commission + tax;
-                                                  sell: cash += q·p − commission − tax;
-                                                  realized P/L per KST day of `at`
-- `order_canceled` order_id [reason]            — also DAY-order expiry (reason "expired")
+                                                 — a SELL needs quantity ≤ held − open sell
+                                                   orders − WATCHING protection quantity
+- `order_fill` fill_id order_id quantity price commission tax
+                                                 — buy: cash −= q·p + commission + tax;
+                                                   sell: cash += q·p − commission − tax;
+                                                   realized P/L per KST day of `at`.
+                                                   `fill_id` is required and unique: the
+                                                   identical fill appended again is ignored
+                                                   (no write); the same id with any other
+                                                   content is refused (LedgerError).
+- `order_canceled` order_id [reason]             — also DAY-order expiry (reason "expired")
 - `order_rejected` order_id [reason]
 - `protection_registered` protection_id symbol quantity client_order_id expire_date first second
-- `protection_triggered` protection_id leg ("first"|"second") [order_id]
-- `protection_completed` / `protection_canceled` / `protection_expired` protection_id [reason]
-- `position_status` symbol status               — `unprotected`, `out_of_range`,
-                                                  `stop_unfilled`, `protection_failed`
-- `incident` kind detail                        — engine_error, unprotected,
-                                                  reconcile_mismatch, monitoring_gap
+                                                 — first = take (order == trigger), second =
+                                                   stop (order ≤ trigger), first.trigger >
+                                                   second.trigger; quantity ≤ held − open sell
+                                                   orders; at most one active per symbol
+- `protection_triggered` protection_id leg order_id
+                                                 — creates the SELL LIMIT order `order_id` for
+                                                   the protection's quantity at the leg's order
+                                                   price; that order filling completely
+                                                   completes the protection; that order being
+                                                   canceled ends it (EXPIRED if reason
+                                                   "expired", else CANCELED)
+- `protection_canceled` / `protection_expired` protection_id [reason]
+- `position_status` symbol status                — `unprotected`, `out_of_range`,
+                                                   `stop_unfilled`, `protection_failed`; the
+                                                   flag wins over any protection until the next
+                                                   `protection_registered` clears it
+- `incident` kind detail                         — engine_error, unprotected,
+                                                   reconcile_mismatch, monitoring_gap
+
+Protection ↔ holding invariant: a position is `protected` only while it has no flag and its
+WATCHING protection covers exactly the held quantity; a smaller protection is
+`partially_protected`, a triggered one `exiting`. A sell fill may never leave the holding below
+an active protection's quantity (except the fill of that protection's own triggered order), so
+the required order for a manual sell or a re-size is:
+
+    protection_canceled → order_created (SELL) → order_fill … → protection_registered (rest)
+
+and for an add-on buy: order_fill (now `partially_protected`) → protection_canceled →
+protection_registered (new quantity). Use `append_many` to write such steps atomically.
 """
 from __future__ import annotations
 
@@ -50,11 +93,11 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator
 from zoneinfo import ZoneInfo
 
-from autotrade.app.paper.types import (ORDER_TYPES, SIDES, Leg, Order, OrderRequest,
-                                       check_client_order_id, check_positive_int, check_symbol)
+from autotrade.app.paper.types import (Leg, Order, OrderRequest, check_client_order_id,
+                                       check_leg_relations, check_positive_int, check_symbol)
 from autotrade.data.store import data_root
 
 KST = ZoneInfo("Asia/Seoul")
@@ -66,7 +109,8 @@ ACTIVE_PROTECTION = ("WATCHING", "ORDERED")
 
 
 class LedgerError(Exception):
-    """The ledger cannot be trusted (corrupt committed line or broken invariant)."""
+    """The ledger cannot be trusted (corrupt committed line or broken invariant), or an event
+    was refused because it would break an invariant (then nothing was written)."""
 
 
 class OrderRefused(Exception):
@@ -77,6 +121,10 @@ class OrderRefused(Exception):
         self.reasons = list(reasons)
 
 
+class TokenReused(ValueError):
+    """A token already used for an order was presented with a different request."""
+
+
 def client_order_id_for(token: str) -> str:
     """Toss-format idempotency key: `p-` + first 32 hex of SHA-256(token) (34 chars)."""
     if not isinstance(token, str) or not token:
@@ -84,8 +132,17 @@ def client_order_id_for(token: str) -> str:
     return "p-" + hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
 
 
+def _triggered_client_order_id(protection_id: str, leg: str) -> str:
+    return "t-" + hashlib.sha256(f"{protection_id}:{leg}".encode()).hexdigest()[:32]
+
+
 def default_path() -> Path:
     return data_root() / "app" / "paper" / "ledger.jsonl"
+
+
+def marker_path(path: str | Path) -> Path:
+    path = Path(path)
+    return path.with_name(path.name + ".started")
 
 
 def kst_day(at: datetime) -> date:
@@ -102,7 +159,7 @@ class Position:
     cost: Decimal               # cost basis of the shares held, buy costs included
     protection: str | None = None
     flag: str | None = None     # last `position_status` since the last registration
-    status: str = "unprotected"  # derived: protected | exiting | <flag> | unprotected
+    status: str = "unprotected"  # derived, see `_finish`
 
 
 @dataclass
@@ -142,11 +199,32 @@ class State:
     incidents: list[Incident] = field(default_factory=list)
     realized: dict[date, Decimal] = field(default_factory=dict)  # net P/L per KST day
     bought: dict[date, Decimal] = field(default_factory=dict)    # filled buy cost per KST day
+    fill_ids: dict[str, tuple] = field(default_factory=dict)
     seq: int = 0
+    start_cash: Decimal = Decimal(STARTING_CASH)
 
     def open_orders(self, side: str | None = None) -> list[Order]:
         return [o for o in self.orders.values()
                 if o.is_open and (side is None or o.side == side)]
+
+    def active_protection(self, symbol: str) -> ProtectionRecord | None:
+        for p in self.protections.values():
+            if p.active and p.symbol == symbol:
+                return p
+        return None
+
+    def held(self, symbol: str) -> int:
+        pos = self.positions.get(symbol)
+        return pos.qty if pos else 0
+
+    def open_sell_quantity(self, symbol: str) -> int:
+        return sum(o.remaining for o in self.open_orders("SELL") if o.symbol == symbol)
+
+    def sellable(self, symbol: str) -> int:
+        """Shares a new SELL order may take: held − open sells − WATCHING protection."""
+        watching = sum(p.quantity for p in self.protections.values()
+                       if p.status == "WATCHING" and p.symbol == symbol)
+        return self.held(symbol) - self.open_sell_quantity(symbol) - watching
 
 
 # --- field parsing -------------------------------------------------------------
@@ -191,6 +269,13 @@ def _money(ev: dict, key: str) -> Decimal:
     return d
 
 
+def _won(ev: dict, key: str) -> Decimal:
+    d = _money(ev, key)
+    if d != d.to_integral_value():
+        raise _bad(f"field {key!r} must be whole won (round costs up), got {d}")
+    return d
+
+
 def _at(ev: dict) -> datetime:
     v = _get(ev, "at")
     try:
@@ -209,6 +294,16 @@ def _leg(v) -> Leg:
         return Leg(v.get("order_side"), v.get("trigger_price"), v.get("order_price"))
     except ValueError as e:
         raise _bad(str(e)) from None
+
+
+def _not_before(at: datetime, start: datetime, what: str) -> None:
+    if at < start:
+        raise _bad(f"{what} is dated {at.isoformat()}, before {start.isoformat()}")
+
+
+def _fill_key(ev: dict) -> tuple:
+    return (_str(ev, "order_id"), _int(ev, "quantity"), _int(ev, "price"),
+            _won(ev, "commission"), _won(ev, "tax"), _at(ev))
 
 
 # --- replay --------------------------------------------------------------------
@@ -230,7 +325,10 @@ def _apply(s: State, ev: dict) -> None:
 
 
 def _on_start(s: State, ev: dict, at: datetime) -> None:
-    s.cash = _money(ev, "cash")
+    cash = _money(ev, "cash")
+    if cash != s.start_cash:
+        raise _bad(f"start cash {cash} differs from the expected {s.start_cash}")
+    s.cash = cash
 
 
 def _order(s: State, ev: dict) -> Order:
@@ -238,6 +336,19 @@ def _order(s: State, ev: dict) -> Order:
     if oid not in s.orders:
         raise _bad(f"unknown order {oid!r}")
     return s.orders[oid]
+
+
+def _add_order(s: State, oid: str, req: OrderRequest, cid: str, at: datetime) -> Order:
+    if oid in s.orders:
+        raise _bad(f"duplicate order id {oid!r}")
+    if cid in s.used_tokens:
+        raise _bad(f"duplicate client order id {cid!r}")
+    o = Order(id=oid, client_order_id=cid, symbol=req.symbol, side=req.side,
+              order_type=req.order_type, quantity=req.quantity, price=req.price,
+              time_in_force=req.time_in_force, status="PENDING", created_at=at)
+    s.orders[oid] = o
+    s.used_tokens[cid] = oid
+    return o
 
 
 def _on_order_created(s: State, ev: dict, at: datetime) -> None:
@@ -251,20 +362,27 @@ def _on_order_created(s: State, ev: dict, at: datetime) -> None:
                            client_order_id=cid)
     except ValueError as e:
         raise _bad(str(e)) from None
-    if oid in s.orders:
-        raise _bad(f"duplicate order id {oid!r}")
-    if cid in s.used_tokens:
-        raise _bad(f"duplicate client order id {cid!r}")
-    s.orders[oid] = Order(id=oid, client_order_id=cid, symbol=req.symbol, side=req.side,
-                          order_type=req.order_type, quantity=req.quantity, price=req.price,
-                          time_in_force=req.time_in_force, status="PENDING", created_at=at)
-    s.used_tokens[cid] = oid
+    if req.side == "SELL" and req.quantity > s.sellable(req.symbol):
+        raise _bad(f"sell of {req.quantity} {req.symbol} exceeds the {s.sellable(req.symbol)} "
+                   "shares not held back by open sells or a protection")
+    _add_order(s, oid, req, cid, at)
+
+
+def _protective(s: State, order_id: str) -> ProtectionRecord | None:
+    for p in s.protections.values():
+        if p.status == "ORDERED" and p.order_id == order_id:
+            return p
+    return None
 
 
 def _on_order_fill(s: State, ev: dict, at: datetime) -> None:
+    fid = _str(ev, "fill_id")
+    key = _fill_key(ev)
+    if fid in s.fill_ids:
+        raise _bad(f"duplicate fill id {fid!r}")
     o = _order(s, ev)
-    q, p = _int(ev, "quantity"), _int(ev, "price")
-    commission, tax = _money(ev, "commission"), _money(ev, "tax")
+    _, q, p, commission, tax, _ = key
+    _not_before(at, o.created_at, f"fill of {o.id}")
     if not o.is_open:
         raise _bad(f"order {o.id} is {o.status}, it cannot fill")
     if q > o.remaining:
@@ -277,6 +395,7 @@ def _on_order_fill(s: State, ev: dict, at: datetime) -> None:
     gross = Decimal(q * p)
     day = kst_day(at)
     pos = s.positions.get(o.symbol)
+    own = _protective(s, o.id)
     if o.side == "BUY":
         paid = gross + commission + tax
         if paid > s.cash:
@@ -291,6 +410,10 @@ def _on_order_fill(s: State, ev: dict, at: datetime) -> None:
     else:
         if pos is None or pos.qty < q:
             raise _bad(f"sell of {q} {o.symbol} exceeds the {pos.qty if pos else 0} held")
+        active = s.active_protection(o.symbol)
+        if active is not None and active is not own and pos.qty - q < active.quantity:
+            raise _bad(f"sell of {q} {o.symbol} would leave {pos.qty - q} held under protection "
+                       f"{active.id} of {active.quantity}: cancel the protection first")
         proceeds = gross - commission - tax
         remaining_cost = pos.cost * (pos.qty - q) / pos.qty
         removed = pos.cost - remaining_cost
@@ -298,33 +421,47 @@ def _on_order_fill(s: State, ev: dict, at: datetime) -> None:
         s.realized[day] = s.realized.get(day, Decimal(0)) + proceeds - removed
         pos.qty -= q
         pos.cost = remaining_cost
-        if pos.qty == 0:
-            del s.positions[o.symbol]
     filled = o.filled_quantity + q
     s.orders[o.id] = replace(o, filled_quantity=filled, filled_amount=o.filled_amount + gross,
                              commission=o.commission + commission, tax=o.tax + tax,
                              status="FILLED" if filled == o.quantity else "PARTIAL_FILLED")
+    s.fill_ids[fid] = key
+    if own is not None and filled == o.quantity:
+        _end_protection(s, own, "COMPLETED", None)
+    if pos is not None and pos.qty == 0:
+        del s.positions[o.symbol]
+
+
+def _close_order(s: State, ev: dict, at: datetime, status: str) -> None:
+    o = _order(s, ev)
+    _not_before(at, o.created_at, f"{status.lower()} of {o.id}")
+    if status == "CANCELED" and not o.is_open:
+        raise _bad(f"order {o.id} is {o.status}, it cannot be canceled")
+    if status == "REJECTED" and (o.status != "PENDING" or o.filled_quantity):
+        raise _bad(f"order {o.id} is {o.status}, it cannot be rejected")
+    reason = _str(ev, "reason", optional=True)
+    own = _protective(s, o.id)
+    s.orders[o.id] = replace(o, status=status, reason=reason)
+    if own is not None:
+        _end_protection(s, own, "EXPIRED" if reason == "expired" else "CANCELED",
+                        f"order {o.id}: {reason or status.lower()}")
 
 
 def _on_order_canceled(s: State, ev: dict, at: datetime) -> None:
-    o = _order(s, ev)
-    if not o.is_open:
-        raise _bad(f"order {o.id} is {o.status}, it cannot be canceled")
-    s.orders[o.id] = replace(o, status="CANCELED", reason=_str(ev, "reason", optional=True))
+    _close_order(s, ev, at, "CANCELED")
 
 
 def _on_order_rejected(s: State, ev: dict, at: datetime) -> None:
-    o = _order(s, ev)
-    if o.status != "PENDING" or o.filled_quantity:
-        raise _bad(f"order {o.id} is {o.status}, it cannot be rejected")
-    s.orders[o.id] = replace(o, status="REJECTED", reason=_str(ev, "reason", optional=True))
+    _close_order(s, ev, at, "REJECTED")
 
 
-def _protection(s: State, ev: dict) -> ProtectionRecord:
+def _protection(s: State, ev: dict, at: datetime) -> ProtectionRecord:
     pid = _str(ev, "protection_id")
     if pid not in s.protections:
         raise _bad(f"unknown protection {pid!r}")
-    return s.protections[pid]
+    p = s.protections[pid]
+    _not_before(at, p.created_at, f"event on protection {pid}")
+    return p
 
 
 def _on_protection_registered(s: State, ev: dict, at: datetime) -> None:
@@ -339,15 +476,22 @@ def _on_protection_registered(s: State, ev: dict, at: datetime) -> None:
     except ValueError as e:
         raise _bad(str(e)) from None
     first, second = _leg(ev.get("first")), _leg(ev.get("second"))
+    try:
+        check_leg_relations(first, second)
+    except ValueError as e:
+        raise _bad(str(e)) from None
+    if expire < kst_day(at):
+        raise _bad(f"protection {pid} expires {expire}, before it is registered")
     if pid in s.protections:
         raise _bad(f"duplicate protection id {pid!r}")
-    pos = s.positions.get(symbol)
-    if pos is None or qty > pos.qty:
-        raise _bad(f"protection {pid} covers {qty} {symbol} but {pos.qty if pos else 0} held")
-    if any(p.active and p.symbol == symbol for p in s.protections.values()):
+    if s.active_protection(symbol) is not None:
         raise _bad(f"{symbol} already has an active protection")
+    free = s.held(symbol) - s.open_sell_quantity(symbol)
+    if qty > free:
+        raise _bad(f"protection {pid} covers {qty} {symbol} but only {free} are free")
     s.protections[pid] = ProtectionRecord(pid, symbol, qty, cid, expire, first, second,
                                           "WATCHING", at)
+    pos = s.positions[symbol]
     pos.protection = pid
     pos.flag = None
 
@@ -360,32 +504,33 @@ def _end_protection(s: State, p: ProtectionRecord, status: str, reason: str | No
 
 
 def _on_protection_triggered(s: State, ev: dict, at: datetime) -> None:
-    p = _protection(s, ev)
+    p = _protection(s, ev, at)
     leg = ev.get("leg")
     if leg not in ("first", "second"):
         raise _bad("leg must be 'first' or 'second'")
     if p.status != "WATCHING":
         raise _bad(f"protection {p.id} is {p.status}, it cannot trigger")
-    oid = _str(ev, "order_id", optional=True)
+    oid = _str(ev, "order_id")
+    free = s.held(p.symbol) - s.open_sell_quantity(p.symbol)
+    if p.quantity > free:
+        raise _bad(f"protection {p.id} covers {p.quantity} but only {free} are free")
+    chosen = p.first if leg == "first" else p.second
+    cid = _triggered_client_order_id(p.id, leg)
+    req = OrderRequest(symbol=p.symbol, side="SELL", order_type="LIMIT", quantity=p.quantity,
+                       price=chosen.order_price, client_order_id=cid)
+    _add_order(s, oid, req, cid, at)
     s.protections[p.id] = replace(p, status="ORDERED", triggered_leg=leg, order_id=oid)
 
 
-def _on_protection_completed(s: State, ev: dict, at: datetime) -> None:
-    p = _protection(s, ev)
-    if p.status != "ORDERED":
-        raise _bad(f"protection {p.id} is {p.status}, it cannot complete")
-    _end_protection(s, p, "COMPLETED", _str(ev, "reason", optional=True))
-
-
 def _on_protection_canceled(s: State, ev: dict, at: datetime) -> None:
-    p = _protection(s, ev)
+    p = _protection(s, ev, at)
     if not p.active:
         raise _bad(f"protection {p.id} is {p.status}, it cannot be canceled")
     _end_protection(s, p, "CANCELED", _str(ev, "reason", optional=True))
 
 
 def _on_protection_expired(s: State, ev: dict, at: datetime) -> None:
-    p = _protection(s, ev)
+    p = _protection(s, ev, at)
     if not p.active:
         raise _bad(f"protection {p.id} is {p.status}, it cannot expire")
     _end_protection(s, p, "EXPIRED", _str(ev, "reason", optional=True))
@@ -420,7 +565,6 @@ _HANDLERS: dict[str, Callable[[State, dict, datetime], None]] = {
     "order_rejected": _on_order_rejected,
     "protection_registered": _on_protection_registered,
     "protection_triggered": _on_protection_triggered,
-    "protection_completed": _on_protection_completed,
     "protection_canceled": _on_protection_canceled,
     "protection_expired": _on_protection_expired,
     "position_status": _on_position_status,
@@ -429,15 +573,18 @@ _HANDLERS: dict[str, Callable[[State, dict, datetime], None]] = {
 
 
 def _finish(s: State) -> State:
-    """Derive each position's status from its protection and flag."""
+    """Derive each position's status. A flag wins; `protected` needs a WATCHING protection
+    covering exactly the held quantity."""
     for pos in s.positions.values():
         p = s.protections.get(pos.protection) if pos.protection else None
-        if p is not None and p.status == "WATCHING":
-            pos.status = "protected"
+        if pos.flag:
+            pos.status = pos.flag
+        elif p is not None and p.status == "WATCHING":
+            pos.status = "protected" if p.quantity == pos.qty else "partially_protected"
         elif p is not None and p.status == "ORDERED":
-            pos.status = pos.flag or "exiting"
+            pos.status = "exiting"
         else:
-            pos.status = pos.flag or "unprotected"
+            pos.status = "unprotected"
     return s
 
 
@@ -502,7 +649,7 @@ def _decode(line: bytes, n: int, expect_seq: int) -> dict:
 
 
 def _replay(committed: bytes, starting_cash: int) -> State:
-    s = State(cash=Decimal(starting_cash))
+    s = State(cash=Decimal(starting_cash), start_cash=Decimal(starting_cash))
     if not committed:
         return s
     for n, line in enumerate(committed.split(b"\n")[:-1], start=1):
@@ -518,11 +665,19 @@ def _replay(committed: bytes, starting_cash: int) -> State:
 
 _thread_locks: dict[str, threading.Lock] = {}
 _thread_locks_guard = threading.Lock()
+_held = threading.local()
 
 
 def _thread_lock(key: str) -> threading.Lock:
     with _thread_locks_guard:
         return _thread_locks.setdefault(key, threading.Lock())
+
+
+def _held_keys() -> set[str]:
+    keys = getattr(_held, "keys", None)
+    if keys is None:
+        keys = _held.keys = set()
+    return keys
 
 
 def _sync(fd: int) -> None:
@@ -562,36 +717,61 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[n:]
 
 
+def _exists(path: Path) -> bool:
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        raise LedgerError(f"cannot check {path.name}: {e}") from None
+    return True
+
+
 class Ledger:
     def __init__(self, path: str | Path | None = None, *,
                  clock: Callable[[], datetime] | None = None,
                  starting_cash: int = STARTING_CASH):
         self.path = Path(path) if path is not None else default_path()
         self.lock_path = self.path.with_name(self.path.name + ".lock")
+        self.marker_path = marker_path(self.path)
+        self._key = os.path.realpath(self.lock_path)
         self.clock = clock or (lambda: datetime.now(KST))
         self.starting_cash = check_positive_int(starting_cash, "starting_cash")
 
     # -- locking
     @contextmanager
     def _locked(self, exclusive: bool) -> Iterator[None]:
-        with _thread_lock(str(self.lock_path.resolve())):
-            if exclusive:
-                self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            elif not self.lock_path.parent.exists():
-                yield  # nothing written yet: nothing to read under a lock
-                return
-            fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        held = _held_keys()
+        if self._key in held:
+            raise RuntimeError("nested ledger call while this thread holds the ledger lock; "
+                               "use the state passed to the callback")
+        with _thread_lock(self._key):
+            held.add(self._key)
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-                yield
+                if exclusive:
+                    self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                elif not self.lock_path.parent.exists():
+                    yield  # nothing written yet: nothing to read under a lock
+                    return
+                fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+                    yield
+                finally:
+                    os.close(fd)  # releases the flock
             finally:
-                os.close(fd)  # releases the flock
+                held.discard(self._key)
 
     def _now(self) -> datetime:
         t = self.clock()
         if not isinstance(t, datetime) or t.tzinfo is None or t.utcoffset() is None:
             raise ValueError("ledger clock must return a time with a zone")
         return t
+
+    def _check_marker(self, committed: bytes) -> None:
+        if not committed and _exists(self.marker_path):
+            raise LedgerError("the ledger is missing or empty but it was started before "
+                              f"({self.marker_path.name} exists): restore it, do not reset")
 
     # -- reading
     def state(self) -> State:
@@ -601,9 +781,11 @@ class Ledger:
                     data = self.path.read_bytes()
                 except FileNotFoundError:
                     data = b""
+                committed = data[: data.rfind(b"\n") + 1]
+                self._check_marker(committed)
         except OSError as e:
             raise LedgerError(f"ledger cannot be read: {e}") from None
-        return _replay(data[: data.rfind(b"\n") + 1], self.starting_cash)
+        return _replay(committed, self.starting_cash)
 
     def try_state(self) -> State | LedgerError:
         try:
@@ -612,10 +794,31 @@ class Ledger:
             return e
 
     # -- writing
+    def _normalize(self, event: dict, now: datetime) -> dict:
+        if not isinstance(event, dict):
+            raise TypeError("event must be a dict")
+        if "seq" in event or "h" in event:
+            raise ValueError("seq and h are set by the ledger")
+        ev = dict(event)
+        if ev.get("at") is None:
+            ev["at"] = now
+        rec = json.loads(_canonical(_plain(ev)))  # exactly what replay will see
+        if _at(rec) > now:
+            raise LedgerError(f"event dated {rec['at']} is later than the ledger clock "
+                              f"{now.isoformat()}")
+        return rec
+
+    @staticmethod
+    def _stamp(state: State, rec: dict) -> dict:
+        rec = {**rec, "seq": state.seq + 1}
+        _apply(state, rec)
+        return rec
+
     def _transact(self, build: Callable[[State], tuple[list[dict], object]]):
         """Under the exclusive lock: drop a torn tail, replay, let `build` decide the events,
         apply them to the replayed state (refusing on any invariant), then write + fsync."""
         with self._locked(exclusive=True):
+            now = self._now()
             existed = self.path.exists()
             fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
             try:
@@ -624,16 +827,28 @@ class Ledger:
                     _sync_dir(self.path.parent)
                 data = _read_all(fd)
                 cut = data.rfind(b"\n") + 1
+                self._check_marker(data[:cut])
                 state = _replay(data[:cut], self.starting_cash)
-                pending: list[dict] = []
-                if state.seq == 0:
-                    pending.append(self._record(state, {"type": "start",
-                                                        "cash": self.starting_cash}))
                 events, result = build(state)
-                for ev in events:
-                    pending.append(self._record(state, ev))
-                if not events:
+                recs = [self._normalize(ev, now) for ev in events]
+                fresh, duplicates = [], 0
+                for rec in recs:
+                    fid = rec.get("fill_id") if rec.get("type") == "order_fill" else None
+                    if isinstance(fid, str) and fid in state.fill_ids:
+                        if _fill_key(rec) != state.fill_ids[fid]:
+                            raise LedgerError(f"fill id {fid!r} was used for a different fill")
+                        duplicates += 1
+                    else:
+                        fresh.append(rec)
+                if duplicates and fresh:
+                    raise LedgerError("a batch mixes already-recorded fills with new events")
+                if not fresh:
                     return state, result
+                pending = []
+                if state.seq == 0:
+                    pending.append(self._stamp(state, {"type": "start", "at": now.isoformat(),
+                                                       "cash": self.starting_cash}))
+                pending.extend(self._stamp(state, rec) for rec in fresh)
                 if cut < len(data):
                     os.ftruncate(fd, cut)
                     _sync(fd)
@@ -641,36 +856,39 @@ class Ledger:
                     (_canonical({**r, "h": _digest(r)}) + "\n").encode("utf-8")
                     for r in pending))
                 _sync(fd)
-                return _finish(state), result
             finally:
                 os.close(fd)
-
-    def _record(self, state: State, event: dict) -> dict:
-        """Validate `event`, stamp seq (and `at` if missing), and apply it to `state`."""
-        if not isinstance(event, dict):
-            raise TypeError("event must be a dict")
-        if "seq" in event or "h" in event:
-            raise ValueError("seq and h are set by the ledger")
-        ev = dict(event)
-        if ev.get("at") is None:
-            ev["at"] = self._now()
-        rec = _plain(ev)
-        rec["seq"] = state.seq + 1
-        # json round trip: exactly what replay will see
-        rec = json.loads(_canonical(rec))
-        _apply(state, rec)
-        return rec
+            if not _exists(self.marker_path):
+                mfd = os.open(self.marker_path, os.O_WRONLY | os.O_CREAT, 0o600)
+                try:
+                    os.fsync(mfd)
+                finally:
+                    os.close(mfd)
+                _sync_dir(self.path.parent)
+            return _finish(state), result
 
     def append(self, event: dict) -> State:
+        """Validate, apply and write one event; returns the new state. An identical repeat of
+        an already-recorded fill (same fill_id) is ignored."""
         state, _ = self._transact(lambda s: ([event], None))
         return state
 
+    def append_many(self, events: Iterable[dict]) -> State:
+        """Several events validated together and written with one write: all or nothing."""
+        events = list(events)
+        if not events:
+            raise ValueError("append_many needs at least one event")
+        state, _ = self._transact(lambda s: (events, None))
+        return state
+
     def create_order(self, token: str, request: OrderRequest, *,
-                     check: Callable[[State], list[str]] | None = None
-                     ) -> tuple[Order, bool]:
+                     check: Callable[[State], list[str]] | None = None,
+                     at: datetime | None = None) -> tuple[Order, bool]:
         """Atomic check-and-append. A token seen before returns its existing order and False
-        (even if `request` differs, like Toss's clientOrderId). `check(state)` runs under the
-        same lock; any reasons raise OrderRefused and nothing is written."""
+        when the request is the same, and raises TokenReused when it differs. `check(state)`
+        gets a copy of the in-transaction state and runs under the same lock (it must not call
+        the ledger: that raises RuntimeError); any reasons raise OrderRefused and nothing is
+        written."""
         if not isinstance(request, OrderRequest):
             raise TypeError("request must be an OrderRequest")
         cid = client_order_id_for(token)
@@ -679,16 +897,24 @@ class Ledger:
 
         def build(state: State):
             if cid in state.used_tokens:
-                return [], (state.orders[state.used_tokens[cid]], False)
+                o = state.orders[state.used_tokens[cid]]
+                if (o.symbol, o.side, o.order_type, o.quantity, o.price) != (
+                        request.symbol, request.side, request.order_type, request.quantity,
+                        request.price):
+                    raise TokenReused("this token was already used for a different order")
+                return [], (o, False)
             if check is not None:
                 reasons = check(deepcopy(state))
                 if reasons:
                     raise OrderRefused(reasons)
-            oid = f"paper-{state.seq + 1}"
-            return [{"type": "order_created", "order_id": oid, "client_order_id": cid,
-                     "symbol": request.symbol, "side": request.side,
-                     "order_type": request.order_type, "quantity": request.quantity,
-                     "price": request.price, "time_in_force": request.time_in_force}], oid
+            oid = f"paper-{state.seq + 1 if state.seq else 2}"
+            ev = {"type": "order_created", "order_id": oid, "client_order_id": cid,
+                  "symbol": request.symbol, "side": request.side,
+                  "order_type": request.order_type, "quantity": request.quantity,
+                  "price": request.price, "time_in_force": request.time_in_force}
+            if at is not None:
+                ev["at"] = at
+            return [ev], oid
 
         state, result = self._transact(build)
         if isinstance(result, tuple):
@@ -696,6 +922,6 @@ class Ledger:
         return state.orders[result], True
 
 
-__all__ = ["Ledger", "LedgerError", "OrderRefused", "State", "Position", "ProtectionRecord",
-           "Incident", "client_order_id_for", "default_path", "kst_day", "STARTING_CASH",
-           "POSITION_FLAGS", "INCIDENT_KINDS", "SIDES", "ORDER_TYPES"]
+__all__ = ["Ledger", "LedgerError", "OrderRefused", "TokenReused", "State", "Position",
+           "ProtectionRecord", "Incident", "client_order_id_for", "default_path", "marker_path",
+           "kst_day", "STARTING_CASH", "POSITION_FLAGS", "INCIDENT_KINDS"]

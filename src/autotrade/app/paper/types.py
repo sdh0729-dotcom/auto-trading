@@ -85,6 +85,17 @@ class Leg:
         check_positive_int(self.order_price, "order_price")
 
 
+def check_leg_relations(first: Leg, second: Leg) -> None:
+    """first = take-profit, second = stop: take trigger above stop trigger, take order price
+    equal to its trigger, stop order price not above its trigger."""
+    if first.trigger_price <= second.trigger_price:
+        raise ValueError("take-profit trigger must be above the stop trigger")
+    if first.order_price != first.trigger_price:
+        raise ValueError("take-profit order price must equal its trigger")
+    if second.order_price > second.trigger_price:
+        raise ValueError("stop order price must not be above the stop trigger")
+
+
 @dataclass(frozen=True)
 class ConditionalRequest:
     """OCO protective exit: `first` = take-profit, `second` = stop. The price-range check
@@ -110,6 +121,7 @@ class ConditionalRequest:
             raise ValueError("OCO orders are LIMIT only")
         if not isinstance(self.first, Leg) or not isinstance(self.second, Leg):
             raise ValueError("first and second must be Leg")
+        check_leg_relations(self.first, self.second)
 
 
 @dataclass(frozen=True)

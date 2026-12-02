@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from functools import lru_cache
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -68,6 +68,30 @@ def _tick_tables() -> dict[str, tuple[tuple[Decimal | None, int], ...]]:
     return out
 
 
+def _num(value, name: str) -> Decimal:
+    """An exact Decimal from a Decimal, int or numeric str. Floats (binary error: Decimal(0.03)
+    is 0.02999...) and bools are refused with TypeError."""
+    if isinstance(value, bool) or not isinstance(value, (Decimal, int, str)):
+        raise TypeError(f"{name} must be Decimal, int or str, got {type(value).__name__}")
+    try:
+        return Decimal(value)
+    except InvalidOperation:
+        raise ValueError(f"{name} is not a number") from None
+
+
+def _lower_limit(value, product: str) -> int:
+    """The day's lower price limit (int, or a str of digits as Toss sends it) rounded UP to a
+    valid tick, so a clamped stop price is never below the real limit."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise TypeError(f"lower_limit must be int or str, got {type(value).__name__}")
+    if isinstance(value, str) and not (value.isascii() and value.isdigit()):
+        raise ValueError("lower_limit must be a whole number of won")
+    limit = Decimal(value)
+    if limit <= 0:
+        raise ValueError("lower_limit must be positive")
+    return round_to_tick(limit, product, "up")
+
+
 def _product(product: str) -> str:
     return product if product in PRODUCTS else "stock"
 
@@ -86,7 +110,7 @@ def _is_tick(price: int, product: str) -> bool:
 def round_to_tick(price: Decimal, product: str, direction: Direction) -> int:
     """`price` rounded down or up to a valid tick price of its band. Every band bound is a
     multiple of the next band's tick, so rounding up to a bound stays valid."""
-    price = Decimal(price)
+    price = _num(price, "price")
     if not price.is_finite() or price <= 0:
         raise ValueError(f"price must be positive, got {price}")
     if direction not in ("down", "up"):
@@ -128,7 +152,7 @@ def protection_prices(avg: Decimal, product: str, stop: Decimal, take: Decimal,
                       lower_limit: int | None) -> Protection:
     """Take-profit / stop prices for an average fill `avg` (fractions `stop`, `take`,
     e.g. Decimal("0.03") and Decimal("0.06"))."""
-    avg, stop, take = Decimal(avg), Decimal(stop), Decimal(take)
+    avg, stop, take = _num(avg, "avg"), _num(stop, "stop"), _num(take, "take")
     if not avg.is_finite() or avg <= 0:
         raise ValueError(f"average fill must be positive, got {avg}")
     if not (0 < stop < 1):
@@ -137,11 +161,14 @@ def protection_prices(avg: Decimal, product: str, stop: Decimal, take: Decimal,
         raise ValueError(f"take must be positive, got {take}")
     take_trigger = round_to_tick(avg * (1 + take), product, "down")
     stop_trigger = round_to_tick(avg * (1 - stop), product, "up")
+    if not take_trigger > avg > stop_trigger:
+        raise ValueError(f"triggers collapse onto the entry at {avg}: take {take_trigger}, "
+                         f"stop {stop_trigger}")
     stop_price = ticks_below(stop_trigger, STOP_TICKS, product)
     if lower_limit is not None:
         # not below the day's lower limit; never above the trigger (a lower limit above the
         # trigger means the stop cannot be reached today; the order stays at the trigger)
-        stop_price = min(max(stop_price, int(lower_limit)), stop_trigger)
+        stop_price = min(max(stop_price, _lower_limit(lower_limit, product)), stop_trigger)
     return Protection(take_trigger, take_trigger, stop_trigger, stop_price)
 
 
@@ -210,6 +237,8 @@ class KrSession:
         take-profit evaluation there); anything else (bar ending at the open, auction-period
         filler bars, NXT hours) is unused."""
         end = _kst(end)
+        if end.second or end.microsecond:
+            raise ValueError("bar end must be on a whole minute")
         d = self.for_day(end.date())
         if d is None:
             return None

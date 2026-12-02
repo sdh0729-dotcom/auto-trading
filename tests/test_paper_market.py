@@ -225,3 +225,66 @@ def test_usable_bar_override_and_holiday(session):
     assert session.usable_bar(kst(day, "16:31")) == "auction"
     assert session.usable_bar(kst(day, "16:32")) is None
     assert session.usable_bar(kst("2026-12-25", "10:01")) is None
+
+
+# --- review fixes: input types, tick-valid lower limit, collapsed triggers, whole minutes ----
+
+def test_float_inputs_refused():
+    with pytest.raises(TypeError):
+        round_to_tick(9700.000000001, "stock", "up")
+    with pytest.raises(TypeError):
+        protection_prices(D("10000"), "stock", 0.03, 0.06, None)
+    with pytest.raises(TypeError):
+        protection_prices(10000.0, "stock", STOP, TAKE, None)
+    with pytest.raises(TypeError):
+        round_to_tick(True, "stock", "up")
+    with pytest.raises(TypeError):
+        round_to_tick([1], "stock", "up")
+
+
+def test_str_and_int_inputs_accepted():
+    assert round_to_tick("10003", "stock", "up") == 10010
+    assert round_to_tick(10003, "stock", "down") == 10000
+    assert protection_prices("10000", "stock", "0.03", "0.06", None) == \
+        Protection(10600, 10600, 9700, 9650)
+    assert protection_prices(10000, "stock", STOP, TAKE, None) == \
+        Protection(10600, 10600, 9700, 9650)
+    with pytest.raises(ValueError):
+        round_to_tick("abc", "stock", "up")
+
+
+def test_lower_limit_off_tick_rounds_up():
+    p = protection_prices(D("10000"), "stock", STOP, TAKE, 9683)   # → 9,690, a valid tick
+    assert p.stop_price == 9690
+    p = protection_prices(D("10000"), "stock", STOP, TAKE, "9683")
+    assert p.stop_price == 9690
+
+
+def test_lower_limit_string_from_toss():
+    assert protection_prices(D("10000"), "stock", STOP, TAKE, "9680").stop_price == 9680
+    assert protection_prices(D("10000"), "stock", STOP, TAKE, "9500").stop_price == 9650
+
+
+@pytest.mark.parametrize("bad", [9680.0, True, D("9680"), "9680.5", "-9680", " 9680", "", [9680]])
+def test_lower_limit_bad_types_refused(bad):
+    with pytest.raises((TypeError, ValueError)):
+        protection_prices(D("10000"), "stock", STOP, TAKE, bad)
+
+
+def test_lower_limit_zero_refused():
+    with pytest.raises(ValueError):
+        protection_prices(D("10000"), "stock", STOP, TAKE, 0)
+
+
+def test_collapsed_triggers_refused():
+    with pytest.raises(ValueError):
+        protection_prices(D("10"), "stock", STOP, TAKE, None)     # take 10.6 → 10 = avg
+    with pytest.raises(ValueError):
+        protection_prices(D("10000"), "stock", D("0.0001"), TAKE, None)  # stop 9999 → 10000
+
+
+def test_usable_bar_needs_whole_minute(session):
+    with pytest.raises(ValueError):
+        session.usable_bar(kst("2026-12-02", "10:00", 30))
+    with pytest.raises(ValueError):
+        session.usable_bar(kst("2026-12-02", "10:00").replace(microsecond=1))

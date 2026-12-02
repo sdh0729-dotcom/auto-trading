@@ -243,6 +243,24 @@ def test_get_indicator_prices(tmp_path, respx_mock):
            {"symbols": ["KOSPI,KOSDAQ"]}, account=False)
 
 
+def test_get_price_limits(tmp_path, respx_mock):
+    result = {"timestamp": "2026-03-25T09:30:00.123+09:00", "upperLimitPrice": "93000",
+              "lowerLimitPrice": "50400", "currency": "KRW"}
+    route = respx_mock.get(f"{BASE}/api/v1/price-limits").respond(json={"result": result})
+    c, limiter = _client(tmp_path)
+    assert c.get_price_limits("005930") == result
+    _check(route, limiter, "MARKET_DATA", "/api/v1/price-limits", {"symbol": ["005930"]},
+           account=False)
+
+
+@pytest.mark.parametrize("symbol", ["", "a/b", "005930&x=1", "005930\n"])
+def test_get_price_limits_rejects_bad_symbols(tmp_path, respx_mock, symbol):
+    c, limiter = _client(tmp_path)
+    with pytest.raises(ValueError, match="symbol"):
+        c.get_price_limits(symbol)
+    assert limiter.groups == [] and len(respx_mock.calls) == 0
+
+
 def test_account_seq_is_settable(tmp_path, respx_mock):
     route = respx_mock.get(f"{BASE}/api/v1/holdings").respond(json={"result": {"items": []}})
     c, _ = _client(tmp_path, account_seq=None)

@@ -198,6 +198,12 @@ class TossClient:
             raise ValueError("invalid symbol")
         return self._get(f"/api/v1/stocks/{symbol}/warnings", "STOCK")
 
+    def get_price_limits(self, symbol: str) -> dict:
+        """Today's upper / lower price limits for `symbol` (decimal strings, null for US)."""
+        if not SYMBOL_RE.fullmatch(symbol):
+            raise ValueError("invalid symbol")
+        return self._get("/api/v1/price-limits", "MARKET_DATA", {"symbol": symbol})
+
     def get_indicator_prices(self, symbols: list[str]) -> list[dict]:
         """Current values of market indicators (e.g. KOSPI, KOSDAQ), 200 per call."""
         out: list[dict] = []

@@ -22,6 +22,7 @@ D = Decimal
 YESTERDAY = datetime(2026, 12, 1, 10, 0, tzinfo=KST)
 TODAY = datetime(2026, 12, 2, 9, 30, tzinfo=KST)
 NOW = datetime(2026, 12, 2, 10, 0, tzinfo=KST)
+OPENED = datetime(2026, 11, 30, 9, 0, tzinfo=KST)
 HANGUL = re.compile(r"[가-힣]")
 
 ZERO = CostRates(commission=D(0), sell_tax={"stock": D(0), "etf": D(0)}, slippage_ticks=0)
@@ -32,7 +33,10 @@ class Book:
     """Builds ledger states through the real ledger, one token per order."""
 
     def __init__(self, tmp_path):
-        self.led = Ledger(tmp_path / "ledger.jsonl", clock=lambda: NOW)
+        # the ledger starts before every event the tests date (events before start are refused)
+        self.led = Ledger(tmp_path / "ledger.jsonl", clock=lambda: OPENED)
+        self.led.append({"type": "incident", "kind": "engine_error", "detail": "opened"})
+        self.led.clock = lambda: NOW
         self.n = 0
 
     def order(self, symbol, side, qty, price=None, order_type="LIMIT", at=TODAY):

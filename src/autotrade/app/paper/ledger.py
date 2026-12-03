@@ -27,7 +27,10 @@ Crash and concurrency rules:
 
 Time rules (monotonicity policy): events are NOT required to be in time order across the
 file — replaying missed minutes legitimately writes fills dated in the past. But:
-- no event may be dated later than the ledger clock at write time;
+- no event may be dated later than the ledger clock at write time, nor before the ledger's
+  `start` event;
+- `order_fill` must carry an explicit `at` (no clock default), so a retried fill is the same
+  fill, never a "different" one;
 - an order's fill / cancel / reject is never dated before the order's creation;
 - a protection's trigger / cancel / expiry is never dated before its registration, and its
   `expire_date` is not before the KST day of its registration.
@@ -52,14 +55,21 @@ Event vocabulary (all carry `at`; the ledger fills it from its clock when missin
                                                    stop (order ≤ trigger), first.trigger >
                                                    second.trigger; quantity ≤ held − open sell
                                                    orders; at most one active per symbol
-- `protection_triggered` protection_id leg order_id
-                                                 — creates the SELL LIMIT order `order_id` for
-                                                   the protection's quantity at the leg's order
-                                                   price; that order filling completely
+- `protection_triggered` protection_id leg      — creates a SELL LIMIT order for the
+                                                   protection's quantity at the leg's order
+                                                   price; the LEDGER assigns its id
+                                                   (`paper-<seq of this line>`, the same
+                                                   namespace as create_order, so ids never
+                                                   collide; a caller `order_id` is refused) and
+                                                   records it as the protection's `order_id`;
+                                                   that order filling completely
                                                    completes the protection; that order being
                                                    canceled ends it (EXPIRED if reason
                                                    "expired", else CANCELED)
 - `protection_canceled` / `protection_expired` protection_id [reason]
+                                                 — WATCHING only; an ORDERED protection ends
+                                                   only through its order (fill, or
+                                                   order_canceled)
 - `position_status` symbol status                — `unprotected`, `out_of_range`,
                                                    `stop_unfilled`, `protection_failed`; the
                                                    flag wins over any protection until the next
@@ -76,7 +86,12 @@ the required order for a manual sell or a re-size is:
     protection_canceled → order_created (SELL) → order_fill … → protection_registered (rest)
 
 and for an add-on buy: order_fill (now `partially_protected`) → protection_canceled →
-protection_registered (new quantity). Use `append_many` to write such steps atomically.
+protection_registered (new quantity). Use `append_many` for such steps: the batch is
+validated together (any refusal → nothing is written) and written with one write + fsync. A
+crash in the middle of that write can still leave only the complete leading lines of the
+batch; each of them was valid on its own, so the replay is consistent and fails safe (e.g.
+`protection_canceled` without the new registration → `unprotected`, buys blocked, the engine
+re-protects).
 """
 from __future__ import annotations
 
@@ -202,6 +217,7 @@ class State:
     fill_ids: dict[str, tuple] = field(default_factory=dict)
     seq: int = 0
     start_cash: Decimal = Decimal(STARTING_CASH)
+    start_at: datetime | None = None
 
     def open_orders(self, side: str | None = None) -> list[Order]:
         return [o for o in self.orders.values()
@@ -320,6 +336,9 @@ def _apply(s: State, ev: dict) -> None:
             raise _bad("start must be the first event")
     elif s.seq == 0:
         raise _bad("the first event must be start")
+    elif at < s.start_at:
+        raise _bad(f"event dated {at.isoformat()} is before the ledger start "
+                   f"{s.start_at.isoformat()}")
     handler(s, ev, at)
     s.seq = ev["seq"]
 
@@ -329,6 +348,7 @@ def _on_start(s: State, ev: dict, at: datetime) -> None:
     if cash != s.start_cash:
         raise _bad(f"start cash {cash} differs from the expected {s.start_cash}")
     s.cash = cash
+    s.start_at = at
 
 
 def _order(s: State, ev: dict) -> Order:
@@ -510,7 +530,9 @@ def _on_protection_triggered(s: State, ev: dict, at: datetime) -> None:
         raise _bad("leg must be 'first' or 'second'")
     if p.status != "WATCHING":
         raise _bad(f"protection {p.id} is {p.status}, it cannot trigger")
-    oid = _str(ev, "order_id")
+    if "order_id" in ev:
+        raise _bad("the ledger assigns the triggered order id; do not pass order_id")
+    oid = f"paper-{ev['seq']}"
     free = s.held(p.symbol) - s.open_sell_quantity(p.symbol)
     if p.quantity > free:
         raise _bad(f"protection {p.id} covers {p.quantity} but only {free} are free")
@@ -524,15 +546,17 @@ def _on_protection_triggered(s: State, ev: dict, at: datetime) -> None:
 
 def _on_protection_canceled(s: State, ev: dict, at: datetime) -> None:
     p = _protection(s, ev, at)
-    if not p.active:
-        raise _bad(f"protection {p.id} is {p.status}, it cannot be canceled")
+    if p.status != "WATCHING":
+        raise _bad(f"protection {p.id} is {p.status}, it cannot be canceled"
+                   + (": close its order instead" if p.status == "ORDERED" else ""))
     _end_protection(s, p, "CANCELED", _str(ev, "reason", optional=True))
 
 
 def _on_protection_expired(s: State, ev: dict, at: datetime) -> None:
     p = _protection(s, ev, at)
-    if not p.active:
-        raise _bad(f"protection {p.id} is {p.status}, it cannot expire")
+    if p.status != "WATCHING":
+        raise _bad(f"protection {p.id} is {p.status}, it cannot expire"
+                   + (": close its order instead" if p.status == "ORDERED" else ""))
     _end_protection(s, p, "EXPIRED", _str(ev, "reason", optional=True))
 
 
@@ -801,6 +825,8 @@ class Ledger:
             raise ValueError("seq and h are set by the ledger")
         ev = dict(event)
         if ev.get("at") is None:
+            if ev.get("type") == "order_fill":
+                raise LedgerError("order_fill needs an explicit 'at' (retries must repeat it)")
             ev["at"] = now
         rec = json.loads(_canonical(_plain(ev)))  # exactly what replay will see
         if _at(rec) > now:
@@ -874,7 +900,9 @@ class Ledger:
         return state
 
     def append_many(self, events: Iterable[dict]) -> State:
-        """Several events validated together and written with one write: all or nothing."""
+        """Several events validated together (any refusal → nothing written) and written with
+        one write + fsync. A crash during that write may keep only complete leading lines of
+        the batch; each is individually valid, so the replay fails safe (see module doc)."""
         events = list(events)
         if not events:
             raise ValueError("append_many needs at least one event")
@@ -898,9 +926,9 @@ class Ledger:
         def build(state: State):
             if cid in state.used_tokens:
                 o = state.orders[state.used_tokens[cid]]
-                if (o.symbol, o.side, o.order_type, o.quantity, o.price) != (
+                if (o.symbol, o.side, o.order_type, o.quantity, o.price, o.time_in_force) != (
                         request.symbol, request.side, request.order_type, request.quantity,
-                        request.price):
+                        request.price, request.time_in_force):
                     raise TokenReused("this token was already used for a different order")
                 return [], (o, False)
             if check is not None:

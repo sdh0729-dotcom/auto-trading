@@ -362,8 +362,9 @@ def test_appends_from_two_processes_are_serialised(path):
 
 
 def test_order_view_type(path):
-    led = Ledger(path, clock=clock_at(T0 + timedelta(hours=6)))
-    o, _ = led.create_order("tok-1", buy(qty=2, price=10000), at=T0)
+    led = Ledger(path, clock=clock_at(T0))
+    o, _ = led.create_order("tok-1", buy(qty=2, price=10000))
+    led.clock = clock_at(T0 + timedelta(hours=6))
     assert isinstance(o, Order)
     assert (o.symbol, o.side, o.order_type, o.quantity, o.price, o.time_in_force) == \
         ("005930", "BUY", "LIMIT", 2, 10000, "DAY")
@@ -460,16 +461,16 @@ def test_triggered_protection_creates_its_order_and_completes_on_fill(path):
     led = Ledger(path, clock=clock_at(T0))
     held(led, qty=2)
     led.append(protect("pr1", "005930", 2))
-    led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": "second",
-                "order_id": "stop-1"})
-    s = led.state()
-    o = s.orders["stop-1"]
+    s = led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": "second"})
+    stop_id = s.protections["pr1"].order_id
+    assert stop_id == f"paper-{s.seq}"
+    o = s.orders[stop_id]
     assert (o.side, o.order_type, o.quantity, o.price, o.status) == ("SELL", "LIMIT", 2, 9650,
                                                                       "PENDING")
     assert s.positions["005930"].status == "exiting"
-    led.append(fill("stop-1", 1, 9650))
+    led.append(fill(stop_id, 1, 9650))
     assert led.state().positions["005930"].status == "exiting"
-    led.append(fill("stop-1", 1, 9650))
+    led.append(fill(stop_id, 1, 9650))
     s = led.state()
     assert "005930" not in s.positions and s.protections["pr1"].status == "COMPLETED"
     held(led, qty=1, token="again")
@@ -480,9 +481,9 @@ def test_triggered_order_expiring_ends_the_protection(path):
     led = Ledger(path, clock=clock_at(T0))
     held(led, qty=2)
     led.append(protect("pr1", "005930", 2))
-    led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": "second",
-                "order_id": "stop-1"})
-    led.append({"type": "order_canceled", "order_id": "stop-1", "reason": "expired"})
+    s = led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": "second"})
+    led.append({"type": "order_canceled", "order_id": s.protections["pr1"].order_id,
+                "reason": "expired"})
     s = led.state()
     assert s.protections["pr1"].status == "EXPIRED"
     assert s.positions["005930"].status == "unprotected"
@@ -763,3 +764,99 @@ def test_limits_checked_inside_create_order_hold_across_processes(path):
         accepted = pool.starmap(_racing_buys, [(str(path), i) for i in range(4)])
     assert sum(accepted) == 10                        # 10 x 10,000 = the 100,000 limits
     assert len(Ledger(path).state().orders) == 10
+
+
+# --- review fix round 2 ---------------------------------------------------------------
+
+def triggered(led, qty=2, leg="second"):
+    held(led, qty=qty)
+    led.append(protect("pr1", "005930", qty))
+    s = led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": leg})
+    return s.protections["pr1"].order_id
+
+
+@pytest.mark.parametrize("ending", ["protection_canceled", "protection_expired"])
+def test_ordered_protection_cannot_be_ended_directly(path, ending):
+    led = Ledger(path, clock=clock_at(T0))
+    oid = triggered(led)
+    size = path.stat().st_size
+    with pytest.raises(LedgerError):
+        led.append({"type": ending, "protection_id": "pr1"})
+    assert path.stat().st_size == size
+    s = led.state()
+    assert s.protections["pr1"].status == "ORDERED" and s.orders[oid].is_open
+    assert s.positions["005930"].status == "exiting"
+    # the documented way out: close the protection's own order
+    s = led.append({"type": "order_canceled", "order_id": oid, "reason": "expired"})
+    assert s.protections["pr1"].status == "EXPIRED" and not s.orders[oid].is_open
+    assert s.positions["005930"].status == "unprotected"
+
+
+def test_ordered_protection_ends_by_cancel_of_its_order(path):
+    led = Ledger(path, clock=clock_at(T0))
+    oid = triggered(led, leg="first")
+    s = led.append({"type": "order_canceled", "order_id": oid, "reason": "user"})
+    assert s.protections["pr1"].status == "CANCELED"
+    led.append(protect("pr2", "005930", 2))   # nothing detached holds the shares
+
+
+def test_trigger_order_id_is_assigned_by_the_ledger(path):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=2)
+    led.append(protect("pr1", "005930", 2))
+    seq = led.state().seq
+    with pytest.raises(LedgerError):    # a caller-chosen id could collide with paper-<seq>
+        led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": "first",
+                    "order_id": f"paper-{seq + 2}"})
+    s = led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": "first"})
+    oid = s.protections["pr1"].order_id
+    assert oid == f"paper-{seq + 1}"
+    for k in range(3):                  # later create_order ids never collide
+        o, new = led.create_order(f"later-{k}", buy(symbol="000660", qty=1, price=1000))
+        assert new and o.id != oid
+
+
+def test_fill_without_explicit_time_is_refused(path):
+    led = Ledger(path, clock=clock_at(T0))
+    o, _ = led.create_order("t", buy(qty=2))
+    ev = fill(o.id, 1, 10000, fill_id="X")
+    del ev["at"]
+    with pytest.raises(LedgerError):
+        led.append(ev)
+    led.append(fill(o.id, 1, 10000, fill_id="X"))
+    led.clock = clock_at(T0 + timedelta(seconds=1))
+    led.append(fill(o.id, 1, 10000, fill_id="X", at=T0.astimezone(timezone.utc)))  # same instant
+    assert led.state().orders[o.id].filled_quantity == 1
+
+
+def test_events_before_the_start_are_refused(path):
+    led = Ledger(path, clock=clock_at(T0))
+    led.append({"type": "incident", "kind": "engine_error", "detail": "x"})
+    size = path.stat().st_size
+    with pytest.raises(LedgerError):
+        led.create_order("old", buy(qty=1), at=T0 - timedelta(days=365))
+    with pytest.raises(LedgerError):
+        led.append({"type": "incident", "kind": "engine_error", "detail": "y",
+                    "at": T0 - timedelta(seconds=1)})
+    assert path.stat().st_size == size
+
+
+def test_crash_inside_append_many_leaves_a_valid_prefix_that_blocks_buys(path):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=10)
+    led.append(protect("pe", "005930", 10))
+    before = path.read_bytes()
+    led.append_many([{"type": "protection_canceled", "protection_id": "pe"},
+                     protect("pe2", "005930", 10)])
+    new = path.read_bytes()[len(before):]
+    first_end = new.index(b"\n") + 1
+    path.write_bytes(before + new[:first_end] + new[first_end:first_end + 20])
+    s = Ledger(path, clock=clock_at(T0)).state()
+    assert s.positions["005930"].status == "unprotected"     # fail-safe: buys refused
+    assert {k: v.status for k, v in s.protections.items()} == {"pe": "CANCELED"}
+
+
+def test_old_protection_completed_event_is_unknown(path):
+    led = Ledger(path, clock=clock_at(T0))
+    with pytest.raises(LedgerError):
+        led.append({"type": "protection_completed", "protection_id": "p"})

@@ -10,7 +10,7 @@ import pytest
 
 from autotrade.app.paper import control
 from autotrade.app.paper import ledger as ledger_mod
-from autotrade.app.paper.broker import Bar, Broker, BrokerError, PaperBroker
+from autotrade.app.paper.broker import Bar, Broker, BrokerError, PaperBroker, StaleBar
 from autotrade.app.paper.ledger import KST, Ledger
 from autotrade.app.paper.limits import STATUS_LABELS
 from autotrade.app.paper.market import KrSession
@@ -122,6 +122,7 @@ def test_paper_broker_is_a_broker(env):
 # --- market orders: fill at once at current ± slippage ticks --------------------------
 
 def test_market_buy_fills_at_once_at_quote_plus_one_tick_across_the_band(env):
+    env.broker.set_price_limits(STOCK, DAY, lower=14000, upper=26000)
     env.price(19990, t(9, 4, 50))
     o = env.place("BUY", 2, when=t(9, 5))
     s = env.state
@@ -291,7 +292,7 @@ def test_a_trigger_cancels_the_sibling_leg(env):
 def test_unfilled_triggered_order_expires_at_the_close_leaving_no_protection(env):
     p = env.hold()
     env.bar(t(9, 7), 9500, 9600, 9400, 9500)
-    env.at(t(15, 30))
+    env.at(t(15, 31))
     env.broker.end_of_day(DAY)
     s = env.state
     pr = s.protections[p.id]
@@ -592,12 +593,12 @@ def test_cancel_conditional_and_orders(env):
 def test_end_of_day_expires_open_orders_and_due_protections(env):
     p = env.hold(qty=2)
     o = env.place("BUY", 1, 9000, symbol=ETF, when=t(9, 6))
-    env.at(t(15, 30))
+    env.at(t(15, 31))
     env.broker.end_of_day(DAY)
     s = env.state
     assert s.orders[o.id].status == "CANCELED" and s.orders[o.id].reason == "expired"
     assert s.protections[p.id].status == "WATCHING"     # expires 2027-03-02
-    env.at(t(15, 31))
+    env.at(t(15, 32))
     assert env.broker.end_of_day(DAY) == []             # idempotent
 
 
@@ -612,3 +613,107 @@ def test_money_inputs_refuse_floats(env):
         env.price(10000.0, t(9, 5))
     with pytest.raises(TypeError):
         env.broker.set_price_limits(STOCK, DAY, lower=7000.0, upper=13000)
+
+
+# --- fix round 1 (review probes) ------------------------------------------------------------
+
+def test_market_sell_uses_a_bar_close_newer_than_the_quote(env):
+    env.hold(qty=2, protect=False)
+    env.price(10000, t(10, 0, 5))
+    env.bar(t(10, 1), 10000, 10000, 9000, 9000)          # the crash is in the bar only
+    o = env.place("SELL", 2, when=t(10, 1, 0))
+    (fid, key), = fills(env.state, o.id)
+    assert key[2] == 8990                                 # 9,000 − 1 tick, not 9,990
+
+
+@pytest.mark.parametrize("side,expected", [("SELL", 9890), ("BUY", 10010)])
+def test_market_takes_the_worse_of_fresh_quote_and_bar_close(env, side, expected):
+    env.hold(qty=2, protect=False)
+    env.bar(t(10, 1), 10000, 10000, 10000, 10000)
+    env.price(9900, t(10, 1, 5))
+    o = env.place(side, 1, when=t(10, 1, 8))
+    (fid, key), = fills(env.state, o.id)
+    assert key[2] == expected
+
+
+def test_quote_older_than_15_seconds_is_refused(env):
+    env.price(10000, t(10, 0, 0))
+    with pytest.raises(BrokerError) as e:
+        env.place("BUY", 1, when=t(10, 0, 16))
+    assert e.value.code == "invalid-request"
+    env.price(10000, t(10, 0, 20))
+    env.place("BUY", 1, when=t(10, 0, 30))
+
+
+def test_pre_open_quote_is_not_used_for_a_market_order(env):
+    env.at(t(8, 59, 55))
+    env.broker.on_price(STOCK, 10000, t(8, 59, 55))
+    with pytest.raises(BrokerError) as e:
+        env.place("BUY", 1, when=t(9, 0, 5))
+    assert e.value.code == "invalid-request"
+    assert not env.state.orders
+
+
+def test_market_fills_are_capped_to_the_days_limits(env):
+    env.price(13000, t(10, 0))
+    o = env.place("BUY", 1, when=t(10, 0, 5))
+    assert fills(env.state, o.id)[0][1][2] == 13000      # not 13,050 above the upper limit
+    env.price(7000, t(10, 0, 10))
+    o = env.place("SELL", 1, when=t(10, 0, 15))
+    assert fills(env.state, o.id)[0][1][2] == 7000       # not 6,990 below the lower limit
+
+
+def _expired_at_once(env, p):
+    s = env.state
+    pr = s.protections[p.id]
+    assert pr.status == "EXPIRED" and s.orders[pr.order_id].reason == "expired"
+    assert not s.open_orders("SELL")
+    assert STATUS_LABELS[s.positions[STOCK].status] == "보호 없음"
+
+
+def test_auction_stop_unfilled_after_end_of_day_expires_at_once(env):
+    p = env.hold()
+    env.at(t(15, 31))
+    env.broker.end_of_day(DAY)
+    env.bar(t(15, 31), 9600, 9640, 9500, 9600, kind="auction")   # gap below 9,650
+    _expired_at_once(env, p)
+    env.at(t(16, 0))
+    assert env.broker.end_of_day(DAY) == []
+
+
+def test_auction_stop_unfilled_before_end_of_day_expires_at_once(env):
+    p = env.hold()
+    env.bar(t(15, 30), 9600, 9640, 9500, 9600, kind="auction")
+    _expired_at_once(env, p)
+    env.at(t(15, 31))
+    assert env.broker.end_of_day(DAY) == []
+
+
+def test_end_of_day_needs_the_minute_after_the_close(env):
+    env.at(t(15, 30, 30))
+    with pytest.raises(ValueError):
+        env.broker.end_of_day(DAY)
+
+
+def test_a_bar_older_than_the_last_applied_raises_stale_bar(env):
+    p = env.hold()
+    env.bar(t(10, 6), 10000, 10010, 9990, 10000)
+    with pytest.raises(StaleBar):
+        env.bar(t(10, 5), 10000, 10000, 9600, 9690)
+    assert env.protection(p.id).status == "WATCHING"
+    assert env.bar(t(10, 6), 10000, 10010, 9990, 10000) == []    # same bar again: no-op
+
+
+def test_stop_does_not_fill_while_the_days_limits_are_unknown(env):
+    p = env.hold()
+    env.broker = PaperBroker(env.led, env.costs, env.session, clock=env.clock)  # no DAY2 limits
+    env.bar(t(9, 6, day=DAY2), 9700, 9700, 9690, 9690)           # would fill at 9,650
+    s = env.state
+    pr = s.protections[p.id]
+    assert pr.status == "ORDERED" and s.orders[pr.order_id].status == "PENDING"
+    assert s.positions[STOCK].status == "stop_unfilled"
+    env.bar(t(9, 7, day=DAY2), 9700, 9800, 9690, 9700)           # high > limit, still unknown
+    assert env.state.orders[pr.order_id].status == "PENDING"
+    env.broker.set_price_limits(STOCK, DAY2, lower=7000, upper=13000)
+    env.bar(t(9, 8, day=DAY2), 9700, 9800, 9690, 9700)
+    assert env.state.protections[p.id].status == "COMPLETED"

@@ -5,10 +5,14 @@ sends anything anywhere. Refusals raise `BrokerError(code, message)` with Toss e
 (`docs/toss/openapi.json`) and Korean messages.
 
 Pinned paper fill model (plan "Pinned market rules"; never better than live):
-- MARKET: fills at once (in the same ledger batch as the order) at the current quote ±
-  `slippage_ticks` ticks, walking across band boundaries (19,990 + 1 tick = 20,000). A MARKET
-  order left open by a crash fills on the next price (± slippage) or bar (buy at high +
-  slippage, sell at low − slippage: the worst price of the bar).
+- MARKET: fills at once (in the same ledger batch as the order) at the current price ±
+  `slippage_ticks` ticks, walking across band boundaries (19,990 + 1 tick = 20,000), capped to
+  the day's price limits. "Current price" = the live quote and the close of the last applied
+  continuous bar, each only if taken in today's continuous trading and at most 15 s old; a
+  quote older than the last applied bar's end is not used; when both are usable the worse one
+  for the order is taken (buy: higher, sell: lower). A MARKET order left open by a crash fills
+  on the next price (± slippage) or bar (buy at high + slippage, sell at low − slippage: the
+  worst price of the bar), capped the same way.
 - LIMIT buy fills at its limit only when a later price or bar low is strictly BELOW the limit;
   LIMIT sell only when strictly ABOVE. A bar is used for an order only when it lies entirely
   after the order was created (bar start ≥ creation); a price only when later than creation.
@@ -20,7 +24,11 @@ Pinned paper fill model (plan "Pinned market rules"; never better than live):
   which the protection was registered, since it ends after the registration). In the
   triggering bar it fills at the limit L if open ≥ L and (low ≥ L or close ≥ L); otherwise it
   stays an open limit sell (flag `stop_unfilled`, `손절 주문 미체결`) that fills later only when
-  a price or bar high is strictly above L. No automatic market sell.
+  a price or bar high is strictly above L. No automatic market sell. A stop triggered on an
+  auction bar that does not fill there expires at once (order canceled "expired" + `보호 없음`):
+  nothing trades after the auction, and end_of_day may already have run.
+- LABELLED ASSUMPTION (docs/app.md, Task 7): the stop is evaluated on the bar in which the
+  protection was registered (its low may predate the registration), the take-profit is not.
 - A single price event is a bar with open = high = low = close = price.
 - Both legs touched in one bar: the stop wins. The trigger cancels the sibling leg (the ledger
   moves the protection to ORDERED with one order).
@@ -34,16 +42,18 @@ Pinned paper fill model (plan "Pinned market rules"; never better than live):
 - Stop order price is per day: when the stop triggers on day D and D's price limits are known
   (`set_price_limits`), the order price is recomputed: 5 ticks below the trigger, not below D's
   lower limit (rounded up to a tick), never above the trigger; the ledger records it as the
-  trigger's `order_price`. Unknown limits for D → the registered leg price is used (it may lie
-  below D's lower limit; the paper then fills at that lower price, worse than live).
+  trigger's `order_price`. Unknown limits for D → the stop triggers at the registered leg
+  price but does NOT fill (flag `stop_unfilled`) and a triggered stop order does not fill
+  while D's limits stay unknown: the engine must `set_price_limits` every day.
 - Costs: commission (and sell tax + SEC fee on sells, by meta product, unknown → stock) are
   rounded UP to the whole won per fill.
 
 Replay safety: every fill id is deterministic — `<order>@mkt` (market fill at placement),
 `<order>@bar<bar end ISO>`, `<order>@px<price time ISO>` — and decisions are taken from the
 ledger state under the ledger lock (`Ledger.transact`), so re-applying a minute (even from a
-fresh broker after a restart) writes nothing new. In memory, bars and prices per symbol must
-move forward in time; older ones are ignored.
+fresh broker after a restart) writes nothing new. In memory, bars per symbol must move
+forward in time: the same bar again is a no-op, an OLDER bar raises `StaleBar` (the engine
+records a monitoring gap); older prices are ignored.
 """
 from __future__ import annotations
 
@@ -60,7 +70,7 @@ from autotrade.app.paper.market import (STOP_TICKS, KrSession, round_to_tick, ti
 from autotrade.app.paper.types import (ConditionalRequest, Order, OrderRequest, check_symbol)
 from autotrade.costs.model import CostModel
 
-QUOTE_MAX_AGE = timedelta(seconds=60)
+QUOTE_MAX_AGE = timedelta(seconds=15)
 BarKind = Literal["continuous", "auction"]
 
 MESSAGES = {
@@ -85,6 +95,11 @@ class BrokerError(Exception):
         self.message = message or MESSAGES.get(code, "요청을 처리할 수 없습니다.")
         self.field = field
         super().__init__(f"{code}: {self.message}")
+
+
+class StaleBar(ValueError):
+    """A bar older than the last one applied for the symbol: it was NOT applied. The engine
+    must record a `monitoring_gap` for it (a stop it would have triggered is missed)."""
 
 
 @dataclass(frozen=True)
@@ -170,7 +185,8 @@ class PaperBroker:
         self._sec_fee = Decimal(str(costs.sec_fee or 0))
         self._slippage_ticks = int(costs.market.slippage_ticks)
         self._limits: dict[tuple[str, date], tuple[int, int]] = {}
-        self._quotes: dict[str, tuple[int, datetime]] = {}
+        self._quotes: dict[str, tuple[int, datetime]] = {}    # continuous-trading quotes
+        self._closes: dict[str, tuple[int, datetime]] = {}    # last continuous bar close, end
         self._last_bar: dict[str, datetime] = {}
         self._last_price: dict[str, datetime] = {}
 
@@ -316,9 +332,10 @@ class PaperBroker:
                               "벗어났습니다.")
         fill_price = None
         if request.order_type == "MARKET":
-            quote = self._fresh_quote(sym, now)
-            fill_price = (self._ticks_up(quote, sym) if request.side == "BUY"
-                          else self._ticks_down(quote, sym))
+            quote = self._current(sym, now, request.side)
+            fill_price = self._cap(sym, kst_day(now), request.side,
+                                   self._ticks_up(quote, sym) if request.side == "BUY"
+                                   else self._ticks_down(quote, sym))
         unit = request.price if request.order_type == "LIMIT" else fill_price
 
         # a stale order from an earlier day must not hold cash or block the side
@@ -384,13 +401,35 @@ class PaperBroker:
             total += o.remaining * unit + self.commission(o.remaining, unit)
         return total
 
-    def _fresh_quote(self, symbol: str, now: datetime) -> int:
-        q = self._quotes.get(symbol)
-        if q is None or not (timedelta(0) <= now - q[1] <= QUOTE_MAX_AGE):
+    def _current(self, symbol: str, now: datetime, side: str | None) -> int:
+        """The current price (see module doc): fresh continuous quote and last bar close;
+        the worse for `side`, the newer when `side` is None."""
+        d = self.session.for_day(kst_day(now))
+
+        def usable(at: datetime) -> bool:
+            return (d is not None and kst_day(at) == kst_day(now) and at >= d.open
+                    and timedelta(0) <= now - at <= QUOTE_MAX_AGE)
+        q, c = self._quotes.get(symbol), self._closes.get(symbol)
+        cands = []
+        if q is not None and usable(q[1]) and not (c is not None and c[1] > q[1]):
+            cands.append(q)
+        if c is not None and usable(c[1]):
+            cands.append(c)
+        if not cands:
             raise BrokerError("invalid-request",
-                              "현재가를 확인할 수 없어 시장가 주문을 받을 수 없습니다.",
+                              "15초 안의 정규장 현재가가 없어 시장가 주문을 받을 수 없습니다.",
                               field="price")
-        return q[0]
+        if side == "BUY":
+            return max(x[0] for x in cands)
+        if side == "SELL":
+            return min(x[0] for x in cands)
+        return max(cands, key=lambda x: x[1])[0]
+
+    def _cap(self, symbol: str, day: date, side: str, price: int) -> int:
+        limits = self.price_limits(symbol, day)
+        if limits is None:
+            return price
+        return min(price, limits[1]) if side == "BUY" else max(price, limits[0])
 
     def cancel(self, order_id: str) -> Order:
         now = _aware(self.clock(), "clock")
@@ -422,8 +461,8 @@ class PaperBroker:
             raise TypeError("request must be a ConditionalRequest")
         now = _aware(self.clock(), "clock")
         sym, product = request.symbol, self.product(request.symbol)
-        cur = _price(current, "current") if current is not None else self._fresh_quote(sym,
-                                                                                         now)
+        cur = _price(current, "current") if current is not None else self._current(sym, now,
+                                                                                     None)
         for leg in (request.first, request.second):
             for v in (leg.trigger_price, leg.order_price):
                 if v % tick_size(Decimal(v), product):
@@ -492,11 +531,13 @@ class PaperBroker:
         at = _aware(at)
         if at > _aware(self.clock(), "clock"):
             raise ValueError("price time is later than the clock")
+        if self.session.phase(at) != "continuous":
+            return []                         # pre-open / auction / closed: not a quote
         q = self._quotes.get(symbol)
         if q is None or at >= q[1]:
             self._quotes[symbol] = (price, at)
         last = self._last_price.get(symbol)
-        if (last is not None and at <= last) or self.session.phase(at) != "continuous":
+        if last is not None and at <= last:
             return []
         written = self._evaluate(symbol, at, at, price, price, price, price, "continuous",
                                  f"px{at.isoformat()}")
@@ -516,11 +557,18 @@ class PaperBroker:
         if use is None or bar.end > _aware(self.clock(), "clock"):
             return []
         last = self._last_bar.get(symbol)
-        if last is not None and bar.end <= last:
-            return []
+        if last is not None and bar.end == last:
+            return []                         # the same bar again: already applied
+        if last is not None and bar.end < last:
+            raise StaleBar(f"{symbol} bar ending {bar.end.isoformat()} is older than the last "
+                           f"applied bar ({last.isoformat()}); it was not applied")
         written = self._evaluate(symbol, bar.start, bar.end, bar.open, bar.high, bar.low,
                                  bar.close, use, f"bar{bar.end.isoformat()}")
         self._last_bar[symbol] = bar.end    # only once applied: a failed write may be retried
+        if use == "continuous":
+            c = self._closes.get(symbol)
+            if c is None or bar.end >= c[1]:
+                self._closes[symbol] = (bar.close, bar.end)
         return written
 
     def _evaluate(self, symbol: str, start: datetime, end: datetime, open_: int, high: int,
@@ -541,6 +589,10 @@ class PaperBroker:
             def after(created: datetime) -> bool:
                 return end > created if is_price else start >= created
 
+            limits = self.price_limits(symbol, day)
+            protective_stops = {p.order_id for p in state.protections.values()
+                                if p.status == "ORDERED" and p.triggered_leg == "second"}
+
             # 1. open orders created before this bar / price
             for o in sorted(state.orders.values(), key=lambda o: o.created_at):
                 if not o.is_open or o.symbol != symbol or o.id in expired:
@@ -551,7 +603,9 @@ class PaperBroker:
                 if o.order_type == "MARKET":
                     px = (self._ticks_up(high, symbol) if o.side == "BUY"
                           else self._ticks_down(low, symbol))
-                    self._fill(b, o, px, end, fid)
+                    self._fill(b, o, self._cap(symbol, day, o.side, px), end, fid)
+                elif o.id in protective_stops and limits is None:
+                    continue                  # day limits unknown: a stop never fills
                 elif o.side == "BUY" and low < o.price:
                     self._fill(b, o, o.price, end, fid)
                 elif o.side == "SELL" and high > o.price:
@@ -578,8 +632,13 @@ class PaperBroker:
                     ev["order_price"] = limit
                 oid = triggered_order_id(state, b.add(ev))
                 order = _virtual(oid, p, limit, end)
-                if open_ >= limit and (low >= limit or close >= limit):
+                if limits is not None and open_ >= limit and (low >= limit or close >= limit):
                     self._fill(b, order, limit, end, f"{oid}@{tag}")
+                elif use == "auction":        # nothing trades after the auction
+                    b.add({"type": "order_canceled", "order_id": oid, "reason": "expired",
+                           "at": end})
+                    b.add({"type": "position_status", "symbol": symbol,
+                           "status": "unprotected", "at": end})
                 else:
                     b.add({"type": "position_status", "symbol": symbol,
                            "status": "stop_unfilled", "at": end})
@@ -622,8 +681,9 @@ class PaperBroker:
         close = self._close_of(day)
         if close is None:
             return []
-        if _aware(self.clock(), "clock") < close:
-            raise ValueError(f"{day} has not closed yet ({close.isoformat()})")
+        if _aware(self.clock(), "clock") < close + timedelta(minutes=1):
+            raise ValueError(f"{day} has not closed yet (needs {close.isoformat()} + 1 minute, "
+                             "so the auction bar is complete)")
         written: list[dict] = []
 
         def build(state: State) -> list[dict]:
@@ -656,4 +716,4 @@ def _virtual(oid: str, p: ProtectionRecord, price: int, at: datetime) -> Order:
                  created_at=at)
 
 
-__all__ = ["Bar", "Broker", "BrokerError", "PaperBroker", "MESSAGES", "QUOTE_MAX_AGE"]
+__all__ = ["Bar", "Broker", "BrokerError", "PaperBroker", "StaleBar", "MESSAGES", "QUOTE_MAX_AGE"]

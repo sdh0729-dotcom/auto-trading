@@ -3,8 +3,9 @@
 Defaults are fixed in code; `data/app/limits.json` (on the Mac) may override any of them. An
 invalid file does NOT fall back to the defaults: buys are blocked with the reason.
 
-Amounts count costs: every buy amount is qty × price × (1 + commission). Pending buys count at
-their remaining quantity × limit price (MARKET: current quote + slippage ticks). Partial fills
+Amounts count costs: every buy amount is qty × price + commission rounded UP to the won (the
+paper broker's rounding). Pending buys count at their remaining quantity × limit price
+(MARKET: current quote + slippage ticks). Partial fills
 count at their actual cost (fills) plus the remainder as pending. Limits are inclusive: an
 amount equal to the limit is allowed, one won more is refused.
 
@@ -117,11 +118,19 @@ class CostRates:
         return Decimal(self.slippage_ticks * tick_size(price, self.product(symbol)))
 
     def buy_amount(self, symbol: str, qty: int, price: Decimal) -> Decimal:
-        return qty * price * (1 + self.commission)
+        """qty × price + commission rounded UP to the won (as the paper broker fills)."""
+        gross = qty * price
+        return gross + _ceil(gross * self.commission)
 
     def sell_net(self, symbol: str, qty: int, quote: Decimal) -> Decimal:
-        rate = 1 - self.commission - self.sell_tax[self.product(symbol)] - self.sec_fee
-        return qty * (quote - self.slippage(symbol, quote)) * rate
+        """Net proceeds at quote − slippage; commission and tax each rounded UP to the won."""
+        gross = qty * (quote - self.slippage(symbol, quote))
+        return (gross - _ceil(gross * self.commission)
+                - _ceil(gross * (self.sell_tax[self.product(symbol)] + self.sec_fee)))
+
+
+def _ceil(x: Decimal) -> Decimal:
+    return x.to_integral_value(rounding=ROUND_CEILING)
 
 
 def _won(x: Decimal) -> str:

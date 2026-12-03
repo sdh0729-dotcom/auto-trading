@@ -108,6 +108,7 @@ def test_cost_rates_from_market_config_are_exact_decimals():
     assert rates.sell_tax == {"stock": D("0.002"), "etf": D("0")}
     assert rates.slippage_ticks == 1
     assert rates.buy_amount("005930", 2, D(10000)) == D("20003.00")
+    assert rates.buy_amount("005930", 1, D(10000)) == D(10002)    # 1.5 won rounds up
 
 
 def test_empty_ledger_small_buy_is_allowed(book):

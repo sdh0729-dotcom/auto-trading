@@ -860,3 +860,97 @@ def test_old_protection_completed_event_is_unknown(path):
     led = Ledger(path, clock=clock_at(T0))
     with pytest.raises(LedgerError):
         led.append({"type": "protection_completed", "protection_id": "p"})
+
+
+# --- Task 4: namespaces, follow-up events, in-lock transactions, per-day stop price ----------
+
+def raw_order(oid, cid, qty=1, price=10000, side="BUY"):
+    return {"type": "order_created", "order_id": oid, "client_order_id": cid,
+            "symbol": "005930", "side": side, "order_type": "LIMIT", "quantity": qty,
+            "price": price, "time_in_force": "DAY"}
+
+
+def test_raw_order_created_must_use_its_own_seq_id(path):
+    led = Ledger(path, clock=clock_at(T0))
+    led.append({"type": "incident", "kind": "engine_error", "detail": "x"})   # seq 1, 2
+    size = path.stat().st_size
+    with pytest.raises(LedgerError):
+        led.append(raw_order("paper-9", "c-1"))      # would squat a future id
+    with pytest.raises(LedgerError):
+        led.append(raw_order("my-order", "c-1"))
+    assert path.stat().st_size == size
+    s = led.append(raw_order("paper-3", "c-1"))
+    assert "paper-3" in s.orders
+
+
+def test_raw_order_created_cannot_take_the_triggered_prefix(path):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=2)
+    led.append(protect("pr1", "005930", 2))
+    trig_cid = ledger_mod._triggered_client_order_id("pr1", "second")
+    s = led.state()
+    with pytest.raises(LedgerError):
+        led.append(raw_order(f"paper-{s.seq + 1}", trig_cid))
+    with pytest.raises(LedgerError):
+        led.append(raw_order(f"paper-{s.seq + 1}", "t-anything"))
+    s = led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": "second"})
+    assert s.protections["pr1"].status == "ORDERED"     # the trigger is never blocked
+
+
+def test_create_order_follow_up_events_are_written_atomically(path):
+    led = Ledger(path, clock=clock_at(T0))
+    seen = []
+
+    def then(oid):
+        seen.append(oid)
+        return [fill(oid, 2, 10000, fill_id=f"{oid}:m")]
+    o, created = led.create_order("tok", buy(), then=then)
+    s = led.state()
+    assert created and seen == [o.id] and s.orders[o.id].status == "FILLED"
+    o2, created2 = led.create_order("tok", buy(), then=then)     # repeat: nothing new
+    assert not created2 and o2.id == o.id and seen == [o.id]
+    assert led.state().seq == s.seq
+
+
+def test_create_order_follow_up_refusal_writes_nothing(path):
+    led = Ledger(path, clock=clock_at(T0))
+    led.append({"type": "incident", "kind": "engine_error", "detail": "x"})
+    size = path.stat().st_size
+    with pytest.raises(LedgerError):
+        led.create_order("tok", buy(qty=2, price=10000),
+                         then=lambda oid: [fill(oid, 2, 99999)])   # above the limit
+    assert path.stat().st_size == size
+
+
+def test_transact_builds_from_the_locked_state(path):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=2)
+    led.append(protect("pr1", "005930", 2))
+
+    def build(state):
+        assert isinstance(state, ledger_mod.State)
+        oid = ledger_mod.triggered_order_id(state, 0)
+        return [{"type": "protection_triggered", "protection_id": "pr1", "leg": "second"},
+                fill(oid, 2, 9650, fill_id=f"{oid}:x")]
+    s = led.transact(build)
+    oid = s.protections["pr1"].order_id
+    assert s.orders[oid].status == "FILLED" and s.protections["pr1"].status == "COMPLETED"
+    assert led.transact(lambda state: []).seq == s.seq     # nothing to write
+
+
+def test_stop_trigger_may_carry_the_days_order_price(path):
+    led = Ledger(path, clock=clock_at(T0))
+    held(led, qty=2)
+    led.append(protect("pr1", "005930", 2))            # stop trigger 9700, order 9650
+    size = path.stat().st_size
+    for bad in (9710, 0, "9690", True):
+        with pytest.raises(LedgerError):
+            led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": "second",
+                        "order_price": bad})
+    with pytest.raises(LedgerError):
+        led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": "first",
+                    "order_price": 10500})
+    assert path.stat().st_size == size
+    s = led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": "second",
+                    "order_price": 9690})
+    assert s.orders[s.protections["pr1"].order_id].price == 9690

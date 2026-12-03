@@ -39,7 +39,13 @@ Event vocabulary (all carry `at`; the ledger fills it from its clock when missin
 - `start` cash                                   — first line, written automatically
 - `order_created` order_id client_order_id symbol side order_type quantity price time_in_force
                                                  — a SELL needs quantity ≤ held − open sell
-                                                   orders − WATCHING protection quantity
+                                                   orders − WATCHING protection quantity.
+                                                   `order_id` must be `paper-<seq of this
+                                                   line>` (what create_order writes) and
+                                                   `client_order_id` must not start with `t-`
+                                                   (reserved for triggered orders), so no
+                                                   order can squat an id or client id a later
+                                                   `protection_triggered` needs
 - `order_fill` fill_id order_id quantity price commission tax
                                                  — buy: cash −= q·p + commission + tax;
                                                    sell: cash += q·p − commission − tax;
@@ -55,9 +61,14 @@ Event vocabulary (all carry `at`; the ledger fills it from its clock when missin
                                                    stop (order ≤ trigger), first.trigger >
                                                    second.trigger; quantity ≤ held − open sell
                                                    orders; at most one active per symbol
-- `protection_triggered` protection_id leg      — creates a SELL LIMIT order for the
+- `protection_triggered` protection_id leg [order_price]
+                                                 — creates a SELL LIMIT order for the
                                                    protection's quantity at the leg's order
-                                                   price; the LEDGER assigns its id
+                                                   price (leg `second` only: an explicit
+                                                   `order_price`, 0 < price ≤ stop trigger,
+                                                   for the stop price recomputed with the
+                                                   trigger day's lower price limit); the
+                                                   LEDGER assigns its id
                                                    (`paper-<seq of this line>`, the same
                                                    namespace as create_order, so ids never
                                                    collide; a caller `order_id` is refused) and
@@ -138,6 +149,16 @@ class OrderRefused(Exception):
 
 class TokenReused(ValueError):
     """A token already used for an order was presented with a different request."""
+
+
+def triggered_order_id(state: "State", index: int) -> str:
+    """The order id a `protection_triggered` event at position `index` of a batch built on
+    `state` will get (`paper-<seq of its line>`). The ledger must already be started."""
+    if state.seq < 1:
+        raise ValueError("the ledger has no start line yet")
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+        raise ValueError("index must be >= 0")
+    return f"paper-{state.seq + 1 + index}"
 
 
 def client_order_id_for(token: str) -> str:
@@ -382,6 +403,10 @@ def _on_order_created(s: State, ev: dict, at: datetime) -> None:
                            client_order_id=cid)
     except ValueError as e:
         raise _bad(str(e)) from None
+    if oid != f"paper-{ev.get('seq')}":
+        raise _bad(f"order id {oid!r} must be paper-<seq of its line> (paper-{ev.get('seq')})")
+    if cid.startswith("t-"):
+        raise _bad("client order ids starting with 't-' are reserved for triggered orders")
     if req.side == "SELL" and req.quantity > s.sellable(req.symbol):
         raise _bad(f"sell of {req.quantity} {req.symbol} exceeds the {s.sellable(req.symbol)} "
                    "shares not held back by open sells or a protection")
@@ -537,9 +562,18 @@ def _on_protection_triggered(s: State, ev: dict, at: datetime) -> None:
     if p.quantity > free:
         raise _bad(f"protection {p.id} covers {p.quantity} but only {free} are free")
     chosen = p.first if leg == "first" else p.second
+    price = chosen.order_price
+    if "order_price" in ev:
+        if leg != "second":
+            raise _bad("only the stop leg's order price may be given at trigger time")
+        price = ev["order_price"]
+        if isinstance(price, bool) or not isinstance(price, int) or not (
+                0 < price <= p.second.trigger_price):
+            raise _bad(f"stop order price must be a whole won in (0, "
+                       f"{p.second.trigger_price}], got {price!r}")
     cid = _triggered_client_order_id(p.id, leg)
     req = OrderRequest(symbol=p.symbol, side="SELL", order_type="LIMIT", quantity=p.quantity,
-                       price=chosen.order_price, client_order_id=cid)
+                       price=price, client_order_id=cid)
     _add_order(s, oid, req, cid, at)
     s.protections[p.id] = replace(p, status="ORDERED", triggered_leg=leg, order_id=oid)
 
@@ -909,14 +943,30 @@ class Ledger:
         state, _ = self._transact(lambda s: (events, None))
         return state
 
+    def transact(self, build: Callable[[State], list[dict]]) -> State:
+        """Decide events from the state under the exclusive lock: `build(state)` gets a copy of
+        the replayed state and returns the events to write (validated together like
+        `append_many`; an empty list writes nothing). It must not call the ledger. Returns the
+        new state. Use `triggered_order_id` for the id a `protection_triggered` in the batch
+        will get."""
+        def run(state: State):
+            events = build(deepcopy(state))
+            if not isinstance(events, list):
+                raise TypeError("build must return a list of events")
+            return events, None
+        state, _ = self._transact(run)
+        return state
+
     def create_order(self, token: str, request: OrderRequest, *,
                      check: Callable[[State], list[str]] | None = None,
-                     at: datetime | None = None) -> tuple[Order, bool]:
+                     at: datetime | None = None,
+                     then: Callable[[str], list[dict]] | None = None) -> tuple[Order, bool]:
         """Atomic check-and-append. A token seen before returns its existing order and False
         when the request is the same, and raises TokenReused when it differs. `check(state)`
         gets a copy of the in-transaction state and runs under the same lock (it must not call
         the ledger: that raises RuntimeError); any reasons raise OrderRefused and nothing is
-        written."""
+        written. `then(order_id)` may return follow-up events (e.g. the immediate fill of a
+        market order) written in the same batch; it is not called for a repeated token."""
         if not isinstance(request, OrderRequest):
             raise TypeError("request must be an OrderRequest")
         cid = client_order_id_for(token)
@@ -942,7 +992,8 @@ class Ledger:
                   "price": request.price, "time_in_force": request.time_in_force}
             if at is not None:
                 ev["at"] = at
-            return [ev], oid
+            extra = list(then(oid)) if then is not None else []
+            return [ev, *extra], oid
 
         state, result = self._transact(build)
         if isinstance(result, tuple):
@@ -951,5 +1002,5 @@ class Ledger:
 
 
 __all__ = ["Ledger", "LedgerError", "OrderRefused", "TokenReused", "State", "Position",
-           "ProtectionRecord", "Incident", "client_order_id_for", "default_path", "marker_path",
+           "ProtectionRecord", "Incident", "client_order_id_for", "triggered_order_id", "default_path", "marker_path",
            "kst_day", "STARTING_CASH", "POSITION_FLAGS", "INCIDENT_KINDS"]

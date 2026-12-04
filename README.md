@@ -31,6 +31,9 @@ uv run lab --help      # sync → collect → screen → validate → verify --f
   분류표에 안 걸린 공시 제목 빈도를 보여 줍니다. `uv run lab screen --family events`가 공시 규칙군 전체를 돌리고,
   `--family all`은 가격 규칙군만 돌립니다. `.env`에 `DART_API_KEY`(국내)·`SEC_USER_AGENT`(미국)가 필요합니다.
   공시 데이터를 포함한 `data/`는 저장소에 올리지 않습니다. 설계: `docs/superpowers/specs/2026-11-24-disclosure-lab-design.md`
+- 수급 순위 모델(국내, 연구용): `uv run lab collect-flows`(투자자·공매도·프로그램 매매, 이어받기) →
+  `uv run lab flows-select`(학습 기간에서 설정 4개 중 선택) → `uv run lab flows-validate`(검증 기간 판정, 한 번만).
+  2024-09-05 뒤 자료는 읽지 않습니다. 계획: `docs/superpowers/plans/2026-12-05-flow-model.md`
 - 설계: `docs/superpowers/specs/` · 선행 조사: `research/2026-11-19-prior-art.md`
 
 ## 앱: 계좌 보기(보기 전용)와 모의 투자

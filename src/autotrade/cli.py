@@ -118,6 +118,30 @@ def collect_flows(limit: Optional[int] = typer.Option(None, help="first N symbol
                + (" | stopped after repeated failures" if s["stopped"] else ""))
 
 
+@app.command("flows-select")
+@_expected_errors
+def flows_select():
+    """Flow model: run the four fixed settings on the train period and pick one."""
+    from autotrade.flows import evaluate
+
+    got = evaluate.select()
+    _show(pd.DataFrame(got["variants"]))
+    typer.echo(f"chosen: horizon {got['horizon']}, exit {got['exit']}")
+
+
+@app.command("flows-validate")
+@_expected_errors
+def flows_validate():
+    """Flow model: the one judgement on the valid period (cannot be repeated)."""
+    from autotrade.flows import evaluate
+
+    got = evaluate.validate()
+    typer.echo("합격" if got["passed"] else "불합격")
+    for name, ok in got["checks"].items():
+        typer.echo(f"  {name}: {'통과' if ok else '실패'}")
+    typer.echo(f"report: {evaluate.report_path()}")
+
+
 @app.command("collect-events")
 @_expected_errors
 def collect_events(market: str = typer.Option(..., help="kr | us"),

@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}{% if kind == "stop" %}비상 정지{% elif kind == "result" %}주문 결과{% else %}주문 확인{% endif %}{% endblock %}
+{% block head %}{% if refresh %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% block content %}
+{% include "_paper_status.html" %}
+
+{% if kind == "stop" %}
+<section class="card" id="confirm">
+  <h1>비상 정지</h1>
+  <p>새 모의 매수를 막고, 미체결 매수를 취소합니다. 보호 매도(손절·익절)는 남겨 둡니다.</p>
+  <p>해제는 휴대폰에서 할 수 없습니다. Mac에서 <code>uv run lab app resume</code>로 합니다.</p>
+  {% if stop %}
+  <p>이미 비상 정지 중입니다.</p>
+  {% else %}
+  <form method="post" action="/paper/stop">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" class="danger">비상 정지 켜기</button>
+  </form>
+  {% endif %}
+  <a class="button soft" href="/paper">돌아가기</a>
+</section>
+
+{% elif kind == "result" %}
+<section class="card" id="result">
+  <h1>주문 결과</h1>
+  <p{% if not ok %} class="error"{% endif %}>{{ text }}</p>
+  {% if done %}
+  <p class="line"><strong>{{ stock_name }}</strong> <span class="muted">{{ done.symbol }}</span></p>
+  <p class="line"><span>{{ side_labels[done.side] }} {{ done.quantity|shares }}</span>
+    <span>{% if done.price is none %}시장가{% else %}지정가 {{ done.price|won }}{% endif %}</span></p>
+  <p class="line"><span>상태</span> <strong>{{ {"PENDING": "미체결", "PARTIAL_FILLED": "일부 체결", "FILLED": "체결", "CANCELED": "취소", "REJECTED": "거절"}[done.status] }}</strong></p>
+  {% if done.filled_quantity %}
+  <p class="line"><span>체결 {{ done.filled_quantity|shares }}</span> <span>평균 {{ done.average_filled_price|price("KRW") }}</span></p>
+  {% endif %}
+  {% endif %}
+  <a class="button" href="/paper">모의 홈</a>
+  <a class="button soft" href="/orders">주문 화면</a>
+</section>
+
+{% else %}
+<section class="card" id="confirm">
+  <h1>모의 {{ side_labels[order.side] }} 확인</h1>
+  <p class="line"><strong>{{ stock_name }}</strong> <span class="muted">{{ order.symbol }}</span></p>
+  <p class="line"><span>주문 방식</span> <strong>{{ "지정가" if order.order_type == "LIMIT" else "시장가" }}</strong></p>
+  <p class="line"><span>수량</span> <strong>{{ order.qty|shares }}</strong></p>
+  <p class="line"><span>현재가</span> <span>{{ quote|price("KRW") }}</span></p>
+  <p class="line"><span>{{ "지정가" if order.order_type == "LIMIT" else "예상 체결가(슬리피지 포함)" }}</span> <strong>{{ estimate.unit|won }}</strong></p>
+  <p class="line"><span>예상 주문 금액</span> <strong>{{ estimate.gross|won }}</strong></p>
+  <p class="line"><span>수수료</span> <span>{{ estimate.commission|won }}</span></p>
+  {% if order.side == "SELL" %}<p class="line"><span>세금</span> <span>{{ estimate.tax|won }}</span></p>{% endif %}
+  <p class="line"><span>{{ "예상 필요 금액" if order.side == "BUY" else "예상 받을 금액" }}</span> <strong>{{ estimate.total|won }}</strong></p>
+  {% if order.side == "BUY" %}
+  {% if estimate.protection %}
+  <p class="line"><span>익절 감시가(+{{ take_percent }}%)</span> <strong class="up">{{ estimate.protection.take_trigger|won }}</strong></p>
+  <p class="line"><span>손절 감시가(−{{ stop_percent }}%)</span> <strong class="down">{{ estimate.protection.stop_trigger|won }}</strong></p>
+  <p class="line"><span>손절 주문가</span> <span>{{ estimate.protection.stop_price|won }}</span></p>
+  <p class="muted">실제 보호 매도 가격은 체결 평균가로 다시 계산합니다.</p>
+  {% else %}
+  <p class="error">이 가격에서는 익절·손절 가격을 정할 수 없습니다.</p>
+  {% endif %}
+  {% else %}
+  <p class="muted">걸려 있는 보호 매도를 먼저 풀고 팝니다. 남는 수량에는 다시 겁니다.</p>
+  {% if protective_open %}<p class="error">발동된 보호 매도 주문이 열려 있습니다. 먼저 미체결 주문에서 취소해야 팔 수 있습니다.</p>{% endif %}
+  {% endif %}
+  <form method="post" action="/orders/confirm">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="token" value="{{ token }}">
+    <button type="submit"{% if order.side == "SELL" %} class="sell"{% endif %}>모의 {{ side_labels[order.side] }} 보내기</button>
+  </form>
+  <a class="button soft" href="/orders?symbol={{ order.symbol }}">돌아가기</a>
+</section>
+{% endif %}
+{% endblock %}

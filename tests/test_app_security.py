@@ -18,7 +18,6 @@ from autotrade.data.store import data_root
 
 PASSWORD = "correct horse 비밀번호"
 BADGE = "보기 전용"
-LATER = "다음 단계에서 열립니다"
 LOCAL = "http://localhost"
 SAME = {"origin": LOCAL}
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'"
@@ -452,19 +451,15 @@ def test_other_unsafe_methods_need_the_same_origin(user, method):
 
 
 # ------------------------------------------------------------------ pages
-@pytest.mark.parametrize("path", ["/", "/stocks", "/orders", "/auto"])
-def test_every_page_shows_the_badge_and_tabs(user, path):
+@pytest.mark.parametrize("path,badge", [
+    ("/", BADGE), ("/stocks", BADGE), ("/orders", "모의"), ("/auto", "모의")])
+def test_every_page_shows_the_badge_and_tabs(user, path, badge):
     response = user.get(path)
     assert response.status_code == 200
-    assert BADGE in response.text
+    assert badge in response.text
     for tab in ("홈", "종목", "주문", "자동", "로그아웃"):
         assert tab in response.text
     assert_secure_headers(response)
-
-
-@pytest.mark.parametrize("path", ["/orders", "/auto"])
-def test_later_phase_pages(user, path):
-    assert LATER in user.get(path).text
 
 
 @pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json", "/nowhere"])
@@ -475,10 +470,12 @@ def test_no_api_docs_and_korean_404(user, path):
     assert_secure_headers(response)
 
 
-def test_no_route_changes_anything_besides_login_and_logout(web):
+def test_the_only_routes_that_change_anything(web):
     posts = {r.path for r in web.routes
              if set(getattr(r, "methods", None) or ()) - {"GET", "HEAD"}}
-    assert posts == {"/login", "/logout"}
+    # the paper ledger, flag and settings only; nothing releases the emergency stop
+    assert posts == {"/login", "/logout", "/orders/review", "/orders/confirm",
+                     "/orders/cancel", "/paper/stop", "/paper/answer", "/auto"}
 
 
 def test_unexpected_error_page_shows_nothing_about_it(web, caplog):

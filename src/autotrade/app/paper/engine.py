@@ -60,6 +60,7 @@ import hashlib
 import logging
 import os
 import threading
+import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -119,6 +120,38 @@ def lock_path_default() -> Path:
     return data_root() / "app" / "paper" / "engine.lock"
 
 
+def settings_path_default() -> Path:
+    return data_root() / "app" / "settings.json"
+
+
+def load_exit_rates(path: str | Path | None = None) -> tuple[Decimal, Decimal, str | None]:
+    """(stop, take, why the file cannot be used) from `data/app/settings.json`. A missing file
+    is the defaults; a file that cannot be used is the defaults too, with the reason: new buys
+    are then refused (`request_buy`), never made with ratios the user did not choose."""
+    try:
+        p = Path(path) if path is not None else settings_path_default()
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or set(raw) != {"stop", "take"} or not all(
+                isinstance(v, str) for v in raw.values()):
+            raise ValueError("stop and take must both be given as text")
+        stop, take = Decimal(raw["stop"]), Decimal(raw["take"])
+        _check_rates(stop, take)
+    except FileNotFoundError:
+        return DEFAULT_STOP, DEFAULT_TAKE, None
+    except (OSError, ValueError, ArithmeticError, RuntimeError) as e:
+        return (DEFAULT_STOP, DEFAULT_TAKE,
+                "손절·익절 설정 파일(settings.json)을 읽을 수 없어 새 매수를 막았습니다. "
+                f"자동 탭에서 다시 저장해 주십시오({type(e).__name__})")
+    return stop, take, None
+
+
+def _check_rates(stop: Decimal, take: Decimal) -> None:
+    if not stop.is_finite() or not STOP_RANGE[0] <= stop <= STOP_RANGE[1]:
+        raise ValueError("손절 비율은 1~10% 사이여야 합니다")
+    if not take.is_finite() or not TAKE_RANGE[0] <= take <= TAKE_RANGE[1]:
+        raise ValueError("익절 비율은 2~30% 사이여야 합니다")
+
+
 def add_months(day: date, months: int) -> date:
     m = day.month - 1 + months
     y, m = day.year + m // 12, m % 12 + 1
@@ -174,11 +207,14 @@ class Engine:
     def __init__(self, broker: PaperBroker, ledger: Ledger, client, session: KrSession,
                  clock: Callable[[], datetime], sleep: Callable[[float], object], *,
                  state_path: str | Path | None = None, lock_path: str | Path | None = None,
-                 rates: CostRates | None = None, limits_loader=load_limits):
+                 rates: CostRates | None = None, limits_loader=load_limits,
+                 settings_path: str | Path | None = None):
         self.broker, self.ledger, self.client, self.session = broker, ledger, client, session
         self.clock, self.sleep = clock, sleep
         self.lock_path = Path(lock_path) if lock_path is not None else lock_path_default()
         self.file = EngineFile(state_path)
+        self.settings_path = (Path(settings_path) if settings_path is not None
+                              else settings_path_default())
         self._rates = rates or CostRates.from_market(broker.costs.market,
                                                      broker.costs.product_of)
         self._limits_loader = limits_loader
@@ -629,25 +665,32 @@ class Engine:
     # --- protection -----------------------------------------------------------------------
 
     def _exit_rates(self, symbol: str) -> tuple[Decimal, Decimal]:
-        v = self.file.data["exits"].get(symbol) or self.file.data["settings"] or {}
-        return (Decimal(v.get("stop", str(DEFAULT_STOP))),
-                Decimal(v.get("take", str(DEFAULT_TAKE))))
+        v = self.file.data["exits"].get(symbol)
+        if v:
+            return Decimal(v["stop"]), Decimal(v["take"])
+        return self.exit_rates()
 
     def set_exit_rates(self, stop: Decimal, take: Decimal) -> None:
-        """Stop / take fractions for NEW buys (the 자동 tab): stop 1–10%, take 2–30%."""
+        """Stop / take fractions for NEW buys (the 자동 tab): stop 1–10%, take 2–30%. Stored
+        in `data/app/settings.json` (mode 0600, tmp + fsync + rename)."""
         stop, take = Decimal(stop), Decimal(take)
-        if not STOP_RANGE[0] <= stop <= STOP_RANGE[1]:
-            raise ValueError("손절 비율은 1~10% 사이여야 합니다")
-        if not TAKE_RANGE[0] <= take <= TAKE_RANGE[1]:
-            raise ValueError("익절 비율은 2~30% 사이여야 합니다")
+        _check_rates(stop, take)
         with self._lock:
-            self.file.data["settings"] = {"stop": str(stop), "take": str(take)}
-            self._save()
+            path = self.settings_path
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+            body = json.dumps({"stop": str(stop), "take": str(take)}).encode("utf-8")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                os.write(fd, body)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(tmp, path)
 
     def exit_rates(self) -> tuple[Decimal, Decimal]:
-        v = self.file.data["settings"] or {}
-        return (Decimal(v.get("stop", str(DEFAULT_STOP))),
-                Decimal(v.get("take", str(DEFAULT_TAKE))))
+        return load_exit_rates(self.settings_path)[:2]
 
     def _flag(self, state: State, symbol: str, status: str) -> None:
         pos = state.positions.get(symbol)
@@ -787,6 +830,9 @@ class Engine:
                                    quantity=qty, price=price if order_type == "LIMIT" else None)
             except (TypeError, ValueError) as e:
                 return Result(False, f"주문 내용이 올바르지 않습니다: {e}", code="invalid-request")
+            stop, take, unusable = load_exit_rates(self.settings_path)
+            if unusable:
+                return Result(False, unusable, code="invalid-request")
             now = self.clock()
             try:
                 codes = feed.warning_codes(self.client.get_warnings(symbol))
@@ -830,7 +876,6 @@ class Engine:
                               code="invalid-request")
             except LedgerError as e:
                 return Result(False, f"모의 장부 오류로 주문을 받을 수 없습니다: {e}")
-            stop, take = self.exit_rates()
             self.file.data["exits"][symbol] = {"stop": str(stop), "take": str(take)}
             if order.filled_quantity:
                 self._guard(f"protect:{symbol}", lambda: self._protect(symbol))
@@ -908,7 +953,10 @@ class Engine:
                 self._acknowledged.add(symbol)
                 return Result(True, "팔지 않고 둡니다. 가격이 범위 안으로 돌아오면 보호 매도를 "
                               "겁니다.")
-            return self.request_sell(symbol, state.sellable(symbol), "MARKET", None, token)
+            # everything but the user's own open sells: `request_sell` cancels a smaller
+            # WATCHING protection first, so its shares are sold too
+            return self.request_sell(symbol, pos.qty - state.open_sell_quantity(symbol),
+                                     "MARKET", None, token)
 
     def emergency_stop(self, reason: str = "앱에서 비상 정지를 켰습니다") -> Result:
         """Engage the stop flag (first, without waiting for a cycle), then cancel every open
@@ -936,6 +984,38 @@ class Engine:
                           "취소했고 보호 매도(손절·익절)는 남겨 두었습니다.")
 
     # --- for the pages --------------------------------------------------------------------
+
+    @property
+    def cost_rates(self) -> CostRates:
+        return self._rates
+
+    def preview(self, symbol: str, side: str, qty: int, order_type: str, price: int | None,
+                quote: int | None) -> dict:
+        """What an order would come to, for the review screen. Reads only: nothing is
+        recorded or applied. A market order is estimated at `quote` ± the slippage the paper
+        fill uses; the protective prices assume that unit price is the average fill."""
+        b = self.broker
+        today = kst_day(self.clock())
+        limits = b.price_limits(symbol, today)
+        if order_type == "LIMIT":
+            unit = price
+        else:
+            unit = b._cap(symbol, today, side, b._ticks_up(quote, symbol) if side == "BUY"
+                          else b._ticks_down(quote, symbol))
+        gross = qty * unit
+        commission = b.commission(qty, unit)
+        tax = b.tax(symbol, qty, unit) if side == "SELL" else 0
+        out = {"unit": unit, "gross": gross, "commission": commission, "tax": tax,
+               "total": gross + commission if side == "BUY" else gross - commission - tax,
+               "protection": None, "rates": self.exit_rates()}
+        if side == "BUY":
+            try:
+                out["protection"] = protection_prices(Decimal(unit), b.product(symbol),
+                                                      *out["rates"],
+                                                      limits[0] if limits else None)
+            except ValueError:
+                pass
+        return out
 
     def coverage(self, day: date) -> dict:
         """Per symbol {"bars", "live", "gap_minutes"} and "_engine" {"steps", "first",
@@ -981,5 +1061,6 @@ class Engine:
                 "coverage_today": self.coverage(kst_day(now))}
 
 
-__all__ = ["Engine", "EngineBusy", "Result", "mismatches", "add_months", "BUSY_MESSAGE",
+__all__ = ["Engine", "EngineBusy", "Result", "mismatches", "add_months", "load_exit_rates",
+           "BUSY_MESSAGE",
            "NOT_RUNNING", "WATCH_NOTE", "STOP_NOTE"]

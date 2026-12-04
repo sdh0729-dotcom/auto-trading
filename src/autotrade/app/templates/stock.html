@@ -7,6 +7,7 @@
   {% if stock.delisted %}<p class="error">상장폐지된 종목입니다</p>{% endif %}
   <p class="line"><span>현재가</span> <strong>{{ stock.price|price(stock.currency) }}</strong></p>
   {% if stock.price_at %}<p class="muted">{{ stock.price_at|kst }} 기준</p>{% endif %}
+  {% if not stock.delisted %}<p><a class="button" href="/orders?symbol={{ stock.symbol }}">모의 매수</a></p>{% endif %}
 </section>
 
 <section class="card" id="warnings">

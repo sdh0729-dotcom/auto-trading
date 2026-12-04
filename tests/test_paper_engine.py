@@ -1135,3 +1135,20 @@ def test_flapping_between_out_of_range_and_refused_still_counts(env, monkeypatch
         now += timedelta(seconds=10)
     assert seen == {"out_of_range", "protection_failed"}
     assert len(env.incidents("unprotected")) == 1
+
+
+def test_selling_an_out_of_range_position_sells_the_protected_shares_too(env):
+    env.at(9, 5)
+    assert env.buy(2).ok
+    b = env.engine.broker
+    env.at(9, 6)
+    b.on_price(STOCK, 10000, env.clock())
+    b.place(OrderRequest(symbol=STOCK, side="BUY", order_type="MARKET", quantity=1), token="add")
+    env.client.price[STOCK] = 9000                 # below the new stop trigger: not re-sized
+    env.client.flat(STOCK, t(9, 5), t(9, 10), 10000)
+    env.engine._protect(STOCK) if env.engine._fetch_quote(STOCK) else None
+    assert env.state.positions[STOCK].status == "out_of_range"
+    assert env.state.active_protection(STOCK).quantity == 2
+    r = env.engine.answer_out_of_range(STOCK, True, "sell-all")
+    assert r.ok, r.message
+    assert STOCK not in env.state.positions

@@ -1,0 +1,557 @@
+"""The paper trading pages: `/paper`, `/orders`, `/auto`.
+
+They show the paper ledger only (the real account is never read here) and change nothing on
+GET. Request safety:
+- an order (and a "sell now") is first reviewed: `POST /orders/review` keeps what was shown
+  under a new one-time token; `POST /orders/confirm` takes only that token, sends exactly
+  what was reviewed, once, and answers 303 to a result page that is safe to reload. A repeat
+  of the confirm (double tap, resubmit, one still running) goes to the same result;
+- a review that is unknown (e.g. the app restarted) or older than REVIEW_S sends nothing;
+- without a running engine every order form is refused;
+- nothing here releases the emergency stop (Mac only: `lab app resume`).
+All of CSRF, session and Host checks are `web._guard`'s."""
+from __future__ import annotations
+
+import logging
+import re
+import secrets
+import threading
+from datetime import datetime
+from decimal import Decimal
+from typing import Callable
+from urllib.parse import parse_qs
+
+from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
+from starlette.concurrency import run_in_threadpool
+
+from autotrade.app import stocks
+from autotrade.app.paper import control, feed
+from autotrade.app.paper.engine import (NOT_RUNNING, STOP_NOTE, WATCH_NOTE, Result,
+                                        load_exit_rates)
+from autotrade.app.paper.ledger import KST, Ledger, LedgerError, client_order_id_for, kst_day
+from autotrade.app.paper.limits import STATUS_LABELS, load_limits
+from autotrade.app.paper.market import tick_size
+
+NOTES = (STOP_NOTE, WATCH_NOTE)
+PAPER_ROOTS = ("/paper", "/orders", "/auto")
+REVIEW_S = 300                  # an older confirm page sends nothing
+KEPT_REVIEWS, KEPT_RESULTS = 50, 200
+EVENTS_SHOWN = 100
+STOP_REASON = "앱에서 비상 정지를 켰습니다"
+SIDE_LABELS = {"BUY": "매수", "SELL": "매도"}
+INCIDENT_LABELS = {"engine_error": "엔진 오류", "unprotected": "보호 없이 방치",
+                   "reconcile_mismatch": "장부 불일치", "monitoring_gap": "감시 공백"}
+NOT_FOUND = ("주문 결과를 찾을 수 없습니다. 확인 화면이 만료되었거나 앱이 다시 켜졌을 수 "
+             "있습니다. 미체결 주문과 보유 종목을 확인한 뒤 다시 해 주십시오")
+UNSURE = ("처리 중에 오류가 났습니다. 접수되었을 수 있으니 미체결 주문과 보유 종목에서 "
+          "접수 여부를 확인해 주십시오")
+STALE_REVIEW = "확인 화면이 오래되어 보내지 않았습니다. 주문을 다시 확인해 주십시오"
+QUANTITY_RE = re.compile(r"[0-9]{1,6}")
+PRICE_RE = re.compile(r"[0-9]{1,9}|[0-9]{1,3}(,[0-9]{3}){1,2}")
+PERCENT_RE = re.compile(r"[0-9]{1,2}(\.[0-9]{1,2})?")
+ORDER_ID_RE = re.compile(r"paper-[0-9]{1,9}")
+log = logging.getLogger(__name__)
+
+
+def is_paper(path: str) -> bool:
+    return any(path == root or path.startswith(root + "/") for root in PAPER_ROOTS)
+
+
+class Invalid(ValueError):
+    """A request that is refused at review; the message is Korean and safe to show."""
+
+
+async def _fields(request: Request) -> dict[str, str]:
+    # the body `web._guard` already read, checked and kept
+    parsed = parse_qs((await request.body()).decode("utf-8", "replace"))
+    return {key: values[0] for key, values in parsed.items()}
+
+
+def _keep(store: dict, key: str, value, most: int) -> None:
+    """Add to a bounded store, dropping the oldest finished entries."""
+    store[key] = value
+    for old in [k for k, v in store.items() if v is not None and k != key]:
+        if len(store) <= most:
+            break
+        del store[old]
+
+
+def _name(symbol: str) -> str:
+    stock = stocks.lookup(symbol)
+    return stock["name"] if stock else symbol
+
+
+def _percent(fraction: Decimal) -> str:
+    return f"{(fraction * 100).normalize():f}"
+
+
+def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
+    """Add the paper routes. `page` renders a template as every page of the app does;
+    `clock` is the app's (seconds), used for the age of a review."""
+    lock = threading.Lock()
+    reviews: dict[str, dict] = {}                 # token -> what the confirm page showed
+    results: dict[str, Result | None] = {}        # handle -> outcome; None while running
+    toss = stocks.TossCalls()
+
+    # ------------------------------------------------------------ the engine and the ledger
+    def live():
+        """(the running engine, None) or (None, why orders are refused)."""
+        engine = app.state.engine
+        if engine is not None and engine.running:
+            return engine, None
+        if engine is not None:
+            return None, engine.status()["message"] or NOT_RUNNING
+        return None, app.state.engine_note or NOT_RUNNING
+
+    def ledger() -> Ledger:
+        return app.state.engine.ledger if app.state.engine is not None else Ledger()
+
+    def now() -> datetime:
+        return (app.state.engine.clock() if app.state.engine is not None
+                else datetime.now(KST))
+
+    def state_or_error():
+        try:
+            return ledger().state(), None
+        except LedgerError as e:
+            return None, f"모의 장부를 읽을 수 없습니다: {e}"
+
+    def prices(symbols) -> dict[str, int]:
+        """Current prices for display and estimates (read only: the engine is not told)."""
+        client, wanted = app.state.client, tuple(sorted(set(symbols)))
+        if client is None or not wanted:
+            return {}
+        got = toss.run({wanted: lambda: feed.prices(client.get_prices(list(wanted)), wanted)})
+        return got[wanted] or {}
+
+    def render(request: Request, name: str, status: int = 200, tab: str = "orders",
+               **context):
+        """A paper page: with the engine's note, alerts, questions and the stop banner."""
+        engine, note = live()
+        alerts, questions = [], []
+        if app.state.engine is not None:
+            report = app.state.engine.status()
+            # the stop has its own banner
+            alerts = [a for a in report["alerts"] if not a.startswith("비상 정지 중")]
+            questions = report["questions"] if engine is not None else []
+        questions = [{**q, "name": _name(q["symbol"])} for q in questions]
+        return page(request, name, status, tab=tab, logged_in=True, live=engine is not None,
+                    note=note, alerts=alerts, questions=questions, stop=control.stop_info(),
+                    side_labels=SIDE_LABELS, **context)
+
+    def result_redirect(handle: str):
+        return RedirectResponse(f"/orders/result/{handle}", status_code=303)
+
+    def finished(result: Result):
+        """303 to the result page of an action without a token."""
+        handle = f"a-{secrets.token_hex(16)}"
+        with lock:
+            _keep(results, handle, result, KEPT_RESULTS)
+        return result_redirect(handle)
+
+    # ------------------------------------------------------------ views of the ledger
+    def pending_view(state) -> list[dict]:
+        return [{"id": o.id, "name": _name(o.symbol), "symbol": o.symbol, "side": o.side,
+                 "remaining": o.remaining, "quantity": o.quantity, "price": o.price,
+                 "protective": o.client_order_id.startswith("t-")}
+                for o in sorted(state.open_orders(), key=lambda o: o.created_at)]
+
+    def holdings_view(state, quotes) -> list[dict]:
+        out = []
+        for symbol, pos in sorted(state.positions.items()):
+            protection = state.active_protection(symbol)
+            quote = quotes.get(symbol)
+            out.append({
+                "symbol": symbol, "name": _name(symbol), "quantity": pos.qty,
+                "avg_price": pos.avg_price, "price": quote,
+                "value": None if quote is None else pos.qty * quote,
+                "status": pos.status, "label": STATUS_LABELS.get(pos.status),
+                "take": protection.first.trigger_price if protection else None,
+                "stop": protection.second.trigger_price if protection else None,
+                "can_sell": pos.status not in ("protected", "exiting")})
+        return out
+
+    def fills_view(state, today) -> list[dict]:
+        out = []
+        for order_id, quantity, price, commission, tax, at in state.fill_ids.values():
+            if kst_day(at) != today:
+                continue
+            order = state.orders[order_id]
+            out.append({"name": _name(order.symbol), "side": order.side, "at": at,
+                        "quantity": quantity, "price": price, "costs": commission + tax})
+        return sorted(out, key=lambda f: f["at"], reverse=True)
+
+    def summary_view(state, quotes, today) -> dict:
+        """Value = cash + holdings at the current price. Today's P/L = today's realized net +
+        the open positions' unrealized net, as the loss limit counts it. None = unknown."""
+        value = state.cash
+        unrealized: Decimal | None = Decimal(0)
+        rates = app.state.engine.cost_rates if app.state.engine is not None else None
+        for symbol, pos in state.positions.items():
+            quote = quotes.get(symbol)
+            value = None if value is None or quote is None else value + pos.qty * quote
+            if unrealized is None or quote is None or rates is None:
+                unrealized = None
+            else:
+                unrealized += rates.sell_net(symbol, pos.qty, Decimal(quote)) - pos.cost
+        realized = state.realized.get(today, Decimal(0))
+        return {"value": value, "cash": state.cash, "realized": realized,
+                "pnl": None if unrealized is None else realized + unrealized}
+
+    def usage_view(state, quotes, today, summary) -> dict:
+        limits = load_limits()
+        if limits.error:
+            return {"error": limits.error}
+        rates = app.state.engine.cost_rates if app.state.engine is not None else None
+        pending: Decimal | None = Decimal(0)
+        buys = state.open_orders("BUY")
+        for o in buys:
+            unit = None if o.price is None else Decimal(o.price)
+            if unit is None and rates is not None and o.symbol in quotes:
+                quote = Decimal(quotes[o.symbol])
+                unit = quote + rates.slippage(o.symbol, quote)
+            if pending is None or unit is None or rates is None:
+                pending = None
+            else:
+                pending += rates.buy_amount(o.symbol, o.remaining, unit)
+        invested = sum((p.cost for p in state.positions.values()), Decimal(0))
+        pnl = summary["pnl"]
+        return {"error": None, "limits": limits,
+                "invested": None if pending is None else invested + pending,
+                "bought": (None if pending is None
+                           else state.bought.get(today, Decimal(0)) + pending),
+                "positions": len(set(state.positions) | {o.symbol for o in buys}),
+                "loss": None if pnl is None else max(Decimal(0), -pnl)}
+
+    # ------------------------------------------------------------ 모의 홈
+    @app.get("/paper")
+    def paper_home(request: Request):
+        state, broken = state_or_error()
+        context = {"ledger_error": broken, "summary": None, "holdings": None,
+                   "pending": None, "fills": None, "usage": None}
+        if state is not None:
+            today = kst_day(now())
+            quotes = prices(set(state.positions) | {o.symbol for o in state.open_orders()})
+            summary = summary_view(state, quotes, today)
+            context.update(summary=summary, holdings=holdings_view(state, quotes),
+                           pending=pending_view(state), fills=fills_view(state, today),
+                           usage=usage_view(state, quotes, today, summary))
+        # refreshes only while the page has nothing to press
+        engine, _ = live()
+        acting = engine is not None and bool(
+            context["pending"] or any(h["can_sell"] for h in context["holdings"] or [])
+            or engine.status()["questions"])
+        return render(request, "paper.html", tab="home", refresh=not acting, **context)
+
+    # ------------------------------------------------------------ emergency stop
+    @app.get("/paper/stop")
+    def stop_confirm(request: Request):
+        return render(request, "order_confirm.html", tab="home", kind="stop")
+
+    def engage() -> Result:
+        engine = app.state.engine
+        try:
+            if engine is not None:
+                return engine.emergency_stop(STOP_REASON)
+            control.engage_stop(STOP_REASON, now=now())
+            return Result(True, "비상 정지를 켜 새 매수를 막았습니다. 이 앱에는 매매 엔진이 없어 "
+                          "미체결 매수는 취소하지 못했습니다. 다른 곳에서 실행 중인 엔진의 미체결 "
+                          "매수는 체결될 수 있습니다")
+        except Exception as e:
+            log.error("emergency stop failed: %s", type(e).__name__)
+            if control.stop_active():
+                return Result(False, "비상 정지는 켰지만 처리 중에 오류가 났습니다. 미체결 매수를 "
+                              "확인해 주십시오")
+            return Result(False, "비상 정지를 켜지 못했습니다. 다시 눌러 주십시오")
+
+    @app.post("/paper/stop")
+    async def stop(request: Request):
+        return finished(await run_in_threadpool(engage))
+
+    # ------------------------------------------------------------ "지금 팔까요?" — keep
+    @app.post("/paper/answer")
+    async def keep(request: Request):
+        symbol = (await _fields(request)).get("symbol", "")
+        engine, note = live()
+        if engine is None:
+            return finished(Result(False, note))
+        return finished(await run_in_threadpool(engine.answer_out_of_range, symbol, False, ""))
+
+    # ------------------------------------------------------------ 주문
+    def order_page(request: Request, symbol: str, status: int = 200, error: str | None = None):
+        state, broken = state_or_error()
+        stock = stocks.lookup(symbol)
+        price = prices([symbol]).get(symbol) if stock else None
+        unknown = bool(symbol) and stock is None
+        return render(request, "order.html", status, symbol=symbol[:stocks.MAX_QUERY],
+                      stock=stock, unknown_symbol=unknown, price=price, error=error,
+                      ledger_error=broken,
+                      pending=None if state is None else pending_view(state))
+
+    @app.get("/orders")
+    def orders(request: Request, symbol: str = ""):
+        return order_page(request, symbol.strip().upper())
+
+    def validated(fields: dict[str, str]) -> dict:
+        """What the confirm will send: {kind, symbol, side, qty, order_type, price}."""
+        kind = fields.get("kind", "")
+        symbol = fields.get("symbol", "").upper()
+        if kind not in ("order", "sell_now", "answer"):
+            raise Invalid("알 수 없는 요청입니다")
+        stock = stocks.lookup(symbol)
+        if stock is None:
+            raise Invalid("종목을 확인할 수 없습니다. 저장된 국내 종목 코드 6자리를 넣어 주십시오")
+        if stock["delisted"]:
+            raise Invalid("상장폐지된 종목은 주문할 수 없습니다")
+        if kind != "order":
+            state = ledger().state()
+            pos = state.positions.get(symbol)
+            if pos is None:
+                raise Invalid("팔 보유분이 없습니다")
+            if kind == "answer" and pos.status != "out_of_range":
+                raise Invalid("답할 질문이 없습니다")
+            # the user's own open sells keep their shares
+            own = sum(o.remaining for o in state.open_orders("SELL")
+                      if o.symbol == symbol and not o.client_order_id.startswith("t-"))
+            if pos.qty - own <= 0:
+                raise Invalid("보유분 전부에 매도 주문이 걸려 있습니다. 먼저 그 주문을 "
+                              "취소해 주십시오")
+            return {"kind": kind, "symbol": symbol, "side": "SELL", "qty": pos.qty - own,
+                    "order_type": "MARKET", "price": None}
+        side, order_type = fields.get("side", ""), fields.get("order_type", "")
+        if side not in SIDE_LABELS:
+            raise Invalid("매수 또는 매도를 골라 주십시오")
+        if order_type not in ("LIMIT", "MARKET"):
+            raise Invalid("지정가 또는 시장가를 골라 주십시오")
+        raw = fields.get("quantity", "")
+        if not QUANTITY_RE.fullmatch(raw) or int(raw) <= 0:
+            raise Invalid("수량은 1주 이상의 숫자로 넣어 주십시오")
+        qty, price = int(raw), None
+        raw = fields.get("price", "")
+        if order_type == "LIMIT" and raw:
+            if not PRICE_RE.fullmatch(raw) or int(raw.replace(",", "")) <= 0:
+                raise Invalid("가격은 원 단위 숫자로 넣어 주십시오")
+            price = int(raw.replace(",", ""))
+        return {"kind": kind, "symbol": symbol, "side": side, "qty": qty,
+                "order_type": order_type, "price": price}
+
+    def prepare(engine, fields: dict[str, str]) -> tuple[dict, dict, int | None]:
+        order = validated(fields)
+        symbol = order["symbol"]
+        quote = prices([symbol]).get(symbol)
+        if order["order_type"] == "MARKET":
+            if quote is None:
+                raise Invalid("현재가를 받지 못해 예상 금액을 계산할 수 없습니다. 잠시 뒤 다시 "
+                              "시도해 주십시오")
+        else:
+            if order["price"] is None:
+                if quote is None:
+                    raise Invalid("현재가를 받지 못했습니다. 가격을 직접 넣어 주십시오")
+                order["price"] = quote
+            tick = tick_size(Decimal(order["price"]), engine.broker.product(symbol))
+            if order["price"] % tick:
+                raise Invalid(f"가격이 호가 단위({tick:,}원)에 맞지 않습니다")
+        estimate = engine.preview(symbol, order["side"], order["qty"], order["order_type"],
+                                  order["price"], quote)
+        return order, estimate, quote
+
+    @app.post("/orders/review")
+    async def review(request: Request):
+        fields = await _fields(request)
+
+        def run():
+            engine, note = live()
+            if engine is None:
+                return order_page(request, "", 409)
+            try:
+                order, estimate, quote = prepare(engine, fields)
+                state = engine.ledger.state()
+            except Invalid as e:
+                return order_page(request, fields.get("symbol", ""), 400, str(e))
+            except LedgerError:
+                return order_page(request, "", 409, "모의 장부를 읽을 수 없어 주문을 받을 수 없습니다")
+            token = secrets.token_urlsafe(24)
+            with lock:
+                _keep(reviews, token, {**order, "at": clock()}, KEPT_REVIEWS)
+            symbol = order["symbol"]
+            blocking = any(o.symbol == symbol and o.client_order_id.startswith("t-")
+                           for o in state.open_orders("SELL"))
+            stop_rate, take_rate = estimate["rates"]
+            return render(request, "order_confirm.html", kind="order", token=token,
+                          order=order, estimate=estimate, quote=quote, stock_name=_name(symbol),
+                          protective_open=order["side"] == "SELL" and blocking,
+                          stop_percent=_percent(stop_rate), take_percent=_percent(take_rate))
+
+        return await run_in_threadpool(run)
+
+    def send(engine, order: dict, token: str) -> Result:
+        symbol = order["symbol"]
+        if order["kind"] == "answer":
+            return engine.answer_out_of_range(symbol, True, token)
+        request = engine.request_buy if order["side"] == "BUY" else engine.request_sell
+        return request(symbol, order["qty"], order["order_type"], order["price"], token)
+
+    def confirm_once(token: str, handle: str) -> None:
+        """Send the reviewed order of `token`, once. Everything about it happens in this one
+        thread, so its outcome is kept even when the browser has gone."""
+        with lock:
+            if handle in results:
+                return                              # sent, or being sent
+            order = reviews.pop(token, None)
+            if order is None:
+                return                              # nothing is sent
+            engine, note = live()
+            if clock() - order["at"] > REVIEW_S:
+                _keep(results, handle, Result(False, STALE_REVIEW), KEPT_RESULTS)
+                return
+            if engine is None:
+                _keep(results, handle, Result(False, note), KEPT_RESULTS)
+                return
+            _keep(results, handle, None, KEPT_RESULTS)
+        try:
+            outcome = send(engine, order, token)
+        except Exception as e:
+            log.error("paper order failed: %s", type(e).__name__)
+            outcome = Result(False, UNSURE)
+        with lock:
+            results[handle] = outcome
+
+    @app.post("/orders/confirm")
+    async def confirm(request: Request):
+        token = (await _fields(request)).get("token", "")
+        if not token:
+            return finished(Result(False, NOT_FOUND))
+        handle = client_order_id_for(token)         # the order's own key: not the token
+        await run_in_threadpool(confirm_once, token, handle)
+        return result_redirect(handle)
+
+    @app.get("/orders/result/{handle}")
+    def result(request: Request, handle: str):
+        with lock:
+            running = handle in results and results[handle] is None
+            outcome = results.get(handle)
+        state, broken = state_or_error()
+        order = None
+        if state is not None:
+            order_id = state.used_tokens.get(handle)
+            if order_id is None and outcome is not None and outcome.order is not None:
+                order_id = outcome.order.id
+            order = state.orders.get(order_id) if order_id else None
+        if outcome is not None:
+            ok, text = outcome.ok, outcome.message
+        elif running:
+            ok, text = True, "처리 중입니다. 잠시 뒤 화면이 자동으로 갱신됩니다"
+        elif order is not None:
+            ok, text = True, "접수된 주문입니다. 아래는 지금 상태입니다"
+        else:
+            ok, text = False, NOT_FOUND
+        return render(request, "order_confirm.html", kind="result", ok=ok, text=text,
+                      refresh=running, done=order, ledger_error=broken,
+                      stock_name=_name(order.symbol) if order is not None else None)
+
+    @app.post("/orders/cancel")
+    async def cancel(request: Request):
+        order_id = (await _fields(request)).get("order_id", "")
+        if not ORDER_ID_RE.fullmatch(order_id):
+            return order_page(request, "", 400, "취소할 주문을 알 수 없습니다")
+        engine, note = live()
+        if engine is None:
+            return finished(Result(False, note))
+        return finished(await run_in_threadpool(engine.cancel_order, order_id))
+
+    # ------------------------------------------------------------ 자동
+    def event_view(event: dict, state) -> dict:
+        kind = event["type"]
+        order = state.orders.get(event.get("order_id", ""))
+        protection = state.protections.get(event.get("protection_id", ""))
+        symbol = (event.get("symbol") or (order.symbol if order else None)
+                  or (protection.symbol if protection else None))
+        parts = []
+        if kind == "start":
+            title, parts = "모의 장부 시작", [f"{int(event['cash']):,}원"]
+        elif kind == "order_created":
+            title = f"{SIDE_LABELS.get(event['side'], event['side'])} 주문"
+            price = "시장가" if event.get("price") is None else f"{int(event['price']):,}원"
+            parts = [f"{event['quantity']}주", price]
+        elif kind == "order_fill":
+            title = f"{SIDE_LABELS.get(order.side, order.side)} 체결"
+            parts = [f"{event['quantity']}주", f"{int(event['price']):,}원"]
+        elif kind in ("order_canceled", "order_rejected"):
+            title = ("주문 만료" if event.get("reason") == "expired"
+                     else "주문 취소" if kind == "order_canceled" else "주문 거절")
+        elif kind == "protection_registered":
+            title = "보호 매도 등록"
+            parts = [f"{event['quantity']}주",
+                     f"익절 {event['first']['trigger_price']:,}원",
+                     f"손절 {event['second']['trigger_price']:,}원"]
+        elif kind == "protection_triggered":
+            title = "익절 발동" if event.get("leg") == "first" else "손절 발동"
+        elif kind == "protection_canceled":
+            title = "보호 매도 해제"
+        elif kind == "protection_expired":
+            title = "보호 매도 만료"
+        elif kind == "position_status":
+            title = "보호 상태"
+            parts = [STATUS_LABELS.get(event["status"], event["status"])]
+        elif kind == "incident":
+            title = f"사고 기록 · {INCIDENT_LABELS.get(event['kind'], event['kind'])}"
+            parts = [_detail(event.get("detail", ""))]
+        else:
+            title = kind
+        return {"title": title, "at": datetime.fromisoformat(event["at"]),
+                "name": _name(symbol) if symbol else None, "text": " · ".join(parts)}
+
+    def _detail(detail: str) -> str:
+        return re.sub(r"^\[[^\]]*\] ", "", detail)      # the once-only key is internal
+
+    def auto_page(request: Request, status: int = 200, error: str | None = None,
+                  saved: bool = False):
+        engine = app.state.engine
+        stop_rate, take_rate, unusable = load_exit_rates(
+            engine.settings_path if engine is not None else None)
+        # the events first: the state read after them knows every order they name, even
+        # when the engine writes in between
+        try:
+            raw = ledger().events(EVENTS_SHOWN)
+        except LedgerError:
+            raw = None                  # `state_or_error` says why
+        state, broken = state_or_error()
+        protections = events = incidents = None
+        if state is not None:
+            if raw is not None:
+                events = [event_view(e, state) for e in raw]
+            protections = [{"name": _name(p.symbol), "record": p}
+                           for p in state.protections.values() if p.active]
+            incidents = [{"label": INCIDENT_LABELS.get(i.kind, i.kind), "at": i.at,
+                          "detail": _detail(i.detail)}
+                         for i in reversed(state.incidents[-EVENTS_SHOWN:])]
+        return render(request, "auto.html", status, tab="auto", error=error, saved=saved,
+                      unusable=unusable, stop_percent=_percent(stop_rate),
+                      take_percent=_percent(take_rate), limits=load_limits(),
+                      ledger_error=broken, protections=protections, events=events,
+                      incidents=incidents)
+
+    @app.get("/auto")
+    def auto(request: Request, saved: str = ""):
+        return auto_page(request, saved=saved == "1")
+
+    @app.post("/auto")
+    async def save_ratios(request: Request):
+        fields = await _fields(request)
+
+        def run():
+            engine, _ = live()
+            if engine is None:
+                return auto_page(request, 409, "매매 엔진이 없어 설정을 바꾸지 않았습니다")
+            stop_text, take_text = fields.get("stop", ""), fields.get("take", "")
+            if not (PERCENT_RE.fullmatch(stop_text) and PERCENT_RE.fullmatch(take_text)):
+                return auto_page(request, 400, "손절 비율은 1~10%, 익절 비율은 2~30% 사이의 "
+                                 "숫자로 넣어 주십시오")
+            try:
+                engine.set_exit_rates(Decimal(stop_text) / 100, Decimal(take_text) / 100)
+            except ValueError as e:
+                return auto_page(request, 400, str(e))
+            return RedirectResponse("/auto?saved=1", status_code=303)
+
+        return await run_in_threadpool(run)

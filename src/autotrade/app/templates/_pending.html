@@ -1,0 +1,31 @@
+<section class="card" id="pending">
+  <h2>미체결 주문</h2>
+  {% if pending is none %}
+  <p>{{ "확인 불가" }}</p>
+  {% elif not pending %}
+  <p>미체결 주문이 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for o in pending %}
+    <li>
+      <div class="line">
+        <strong>{{ o.name }}</strong>
+        <span class="side-tag {{ "buy" if o.side == "BUY" else "sell" }}">{{ side_labels[o.side] }}</span>
+      </div>
+      <div class="line muted">
+        <span>{{ o.symbol }} · {{ o.remaining|shares }}</span>
+        <span>{% if o.price is none %}시장가{% else %}지정가 {{ o.price|won }}{% endif %}</span>
+      </div>
+      {% if o.protective %}<p class="error">보호 매도(손절·익절) 주문입니다. 취소하면 보호가 풀립니다.</p>{% endif %}
+      {% if live %}
+      <form method="post" action="/orders/cancel">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="order_id" value="{{ o.id }}">
+        <button type="submit" class="soft">주문 취소</button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>

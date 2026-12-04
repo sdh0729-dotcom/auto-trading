@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}모의 자동{% endblock %}
+{% block content %}
+{% include "_paper_status.html" %}
+{% if error %}<div class="notice error" role="alert"><p>{{ error }}</p></div>{% endif %}
+{% if saved %}<div class="notice" role="status"><p>저장했습니다. 새로 사는 것부터 적용합니다.</p></div>{% endif %}
+
+<section class="card" id="ratios">
+  <h1>손절·익절 비율</h1>
+  {% if unusable %}<p class="error">{{ unusable }}</p>{% endif %}
+  <p class="muted">새로 사는 것에만 적용합니다. 손절 1~10%, 익절 2~30%.</p>
+  {% if live %}
+  <form method="post" action="/auto">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="stop">손절(%)</label>
+    <input id="stop" name="stop" inputmode="decimal" value="{{ stop_percent }}" required>
+    <label for="take">익절(%)</label>
+    <input id="take" name="take" inputmode="decimal" value="{{ take_percent }}" required>
+    <button type="submit">저장</button>
+  </form>
+  {% else %}
+  <p class="line"><span>손절</span> <strong>{{ stop_percent }}%</strong></p>
+  <p class="line"><span>익절</span> <strong>{{ take_percent }}%</strong></p>
+  {% endif %}
+</section>
+
+<section class="card" id="limits">
+  <h2>매수 한도(보기만)</h2>
+  {% if limits.error %}
+  <p class="error">{{ limits.error }}</p>
+  {% else %}
+  {% include "_limits.html" %}
+  {% endif %}
+  <p class="muted">바꾸려면 Mac의 data/app/limits.json 파일을 고칩니다.</p>
+</section>
+
+<section class="card" id="protections">
+  <h2>걸려 있는 보호 매도</h2>
+  {% if protections is none %}
+  <p>확인 불가</p>
+  {% elif not protections %}
+  <p>걸려 있는 보호 매도가 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for p in protections %}
+    <li>
+      <div class="line"><strong>{{ p.name }}</strong> <span>{{ p.record.quantity|shares }}</span></div>
+      <div class="line muted"><span>익절 감시가 {{ p.record.first.trigger_price|won }}</span> <span>손절 감시가 {{ p.record.second.trigger_price|won }} (주문가 {{ p.record.second.order_price|won }})</span></div>
+      <div class="line muted"><span>{{ "발동됨" if p.record.status == "ORDERED" else "감시 중" }}</span> <span>만료 {{ p.record.expire_date.isoformat() }}</span></div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="card" id="incidents">
+  <h2>사고 기록</h2>
+  {% if incidents is none %}
+  <p>확인 불가</p>
+  {% elif not incidents %}
+  <p>기록된 사고가 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for i in incidents %}
+    <li>
+      <div class="line"><strong>{{ i.label }}</strong> <span class="muted">{{ i.at|kst("%m-%d %H:%M:%S") }}</span></div>
+      <div class="muted">{{ i.detail }}</div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="card" id="events">
+  <h2>모든 동작 기록(최근 100건)</h2>
+  {% if events is none %}
+  <p>확인 불가</p>
+  {% elif not events %}
+  <p>기록이 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for e in events %}
+    <li>
+      <div class="line"><strong>{{ e.title }}</strong> <span class="muted">{{ e.at|kst("%m-%d %H:%M:%S") }}</span></div>
+      <div class="muted">{% if e.name %}{{ e.name }}{% if e.text %} · {% endif %}{% endif %}{{ e.text }}</div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endblock %}

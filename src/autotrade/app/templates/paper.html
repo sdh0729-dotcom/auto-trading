@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}모의 홈{% endblock %}
+{% block head %}{% if refresh %}<meta http-equiv="refresh" content="60">{% endif %}{% endblock %}
+{% block content %}
+{% if not stop %}<a class="button danger" href="/paper/stop">비상 정지</a>{% endif %}
+<div class="switch">
+  <a href="/">실계좌</a>
+  <a href="/paper" class="on" aria-current="page">모의</a>
+</div>
+{% include "_paper_status.html" %}
+
+<section class="card" id="summary">
+  <h1>모의 평가금액</h1>
+  <p class="total">{{ summary.value|won if summary else "확인 불가" }}</p>
+  <p class="line"><span>오늘 손익</span>
+    {% if summary %}{% set pair = summary.pnl|signed_won %}<span class="num {{ pair[0] }}">{{ pair[1] }}</span>{% else %}<span>확인 불가</span>{% endif %}</p>
+  {% if summary %}<p class="muted">모의 현금 {{ summary.cash|won }}</p>{% endif %}
+</section>
+
+<section class="card" id="holdings">
+  <h2>모의 보유 종목</h2>
+  {% if holdings is none %}
+  <p>확인 불가</p>
+  {% elif not holdings %}
+  <p>보유 종목이 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for h in holdings %}
+    <li>
+      <div class="line"><strong>{{ h.name }}</strong> <span>{{ h.value|won }}</span></div>
+      <div class="line muted">
+        <span>{{ h.symbol }} · {{ h.quantity|shares }}</span>
+        <span>평균 {{ h.avg_price|price("KRW") }} · 현재가 {{ h.price|price("KRW") }}</span>
+      </div>
+      {% if h.status == "protected" %}
+      <p class="state">보호 중 · 익절 {{ h.take|won }} / 손절 {{ h.stop|won }}</p>
+      {% elif h.status == "stop_unfilled" %}
+      <p class="state error">손절 주문 미체결</p>
+      <p class="muted">자동으로 시장가 매도하지 않습니다. 팔려면 먼저 아래 미체결 손절 주문을 취소해 주십시오.</p>
+      {% elif h.status == "exiting" %}
+      <p class="state">보호 매도 진행 중</p>
+      {% elif h.status == "partially_protected" %}
+      <p class="state error">일부만 보호됨 · 익절 {{ h.take|won }} / 손절 {{ h.stop|won }}</p>
+      {% else %}
+      <p class="state error">보호 없음</p>
+      {% if h.status != "unprotected" %}<p class="muted">{{ h.label }}</p>{% endif %}
+      {% endif %}
+      {% if live and h.can_sell %}
+      <form method="post" action="/orders/review">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="kind" value="sell_now">
+        <input type="hidden" name="symbol" value="{{ h.symbol }}">
+        <button type="submit" class="danger">지금 팔기</button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+{% include "_pending.html" %}
+
+<section class="card" id="fills">
+  <h2>오늘 모의 체결</h2>
+  {% if fills is none %}
+  <p>확인 불가</p>
+  {% elif not fills %}
+  <p>오늘 체결된 내역이 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for f in fills %}
+    <li>
+      <div class="line">
+        <strong>{{ f.name }}</strong>
+        <span class="side-tag {{ "buy" if f.side == "BUY" else "sell" }}">{{ side_labels[f.side] }}</span>
+      </div>
+      <div class="line muted">
+        <span>{{ f.quantity|shares }} · {{ f.price|won }} · 비용 {{ f.costs|won }}</span>
+        <span>{{ f.at|kst("%H:%M:%S") }}</span>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="card" id="limits">
+  <h2>한도 사용</h2>
+  {% if usage is none %}
+  <p>확인 불가</p>
+  {% elif usage.error %}
+  <p class="error">{{ usage.error }}</p>
+  {% else %}
+  <p class="line"><span>총 투입</span> <strong>{{ usage.invested|won }} / {{ usage.limits.total_invested|won }}</strong></p>
+  <p class="line"><span>오늘 매수</span> <strong>{{ usage.bought|won }} / {{ usage.limits.daily_buys|won }}</strong></p>
+  <p class="line"><span>보유 종목</span> <strong>{{ usage.positions }} / {{ usage.limits.max_positions }}종목</strong></p>
+  <p class="line"><span>오늘 손실</span> <strong>{{ usage.loss|won }} / {{ usage.limits.daily_loss|won }}</strong></p>
+  <p class="line"><span>1회 매수</span> <strong>{{ usage.limits.per_order|won }}까지</strong></p>
+  <p class="muted">총 투입과 오늘 매수에는 미체결 매수가 들어 있습니다.</p>
+  {% endif %}
+</section>
+{% endblock %}

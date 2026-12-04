@@ -11,8 +11,13 @@
 </head>
 <body>
   <header>
+    {% if paper %}
+    <span class="brand">모의 투자</span>
+    <span class="badge paper">모의</span>
+    {% else %}
     <span class="brand">내 자산</span>
     <span class="badge">보기 전용</span>
+    {% endif %}
     {% if logged_in %}
     <form method="post" action="/logout">
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -36,6 +41,11 @@
   {% endif %}
   <main>
     {% block content %}{% endblock %}
+    {% if paper %}
+    <footer class="muted notes">
+      {% for note in paper_notes %}<p>{{ note }}</p>{% endfor %}
+    </footer>
+    {% endif %}
   </main>
 </body>
 </html>

@@ -1,0 +1,39 @@
+{% if stop %}
+<div class="notice error stopped" role="alert">
+  <p><strong>비상 정지 중: {{ stop.reason }}</strong></p>
+  <p>새 매수를 막았습니다. 보호 매도(손절·익절)는 남아 있습니다. 해제는 Mac에서 <code>uv run lab app resume</code>로 합니다.</p>
+</div>
+{% endif %}
+{% if note %}
+<div class="notice error" role="status"><p>{{ note }}</p><p>모의 주문을 받을 수 없습니다.</p></div>
+{% endif %}
+{% if ledger_error %}
+<div class="notice error" role="alert"><p>{{ ledger_error }}</p></div>
+{% endif %}
+{% if alerts %}
+<section class="card" id="alerts">
+  <h2>확인이 필요합니다</h2>
+  <ul>{% for line in alerts %}<li class="error">{{ line }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% if questions %}
+<section class="card" id="questions">
+  <h2>지금 팔까요?</h2>
+  {% for q in questions %}
+  <p class="error"><strong>{{ q.name }}</strong> {{ q.text }}</p>
+  <div class="actions">
+    <form method="post" action="/orders/review">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="kind" value="answer">
+      <input type="hidden" name="symbol" value="{{ q.symbol }}">
+      <button type="submit" class="danger">지금 팔기</button>
+    </form>
+    <form method="post" action="/paper/answer">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="symbol" value="{{ q.symbol }}">
+      <button type="submit" class="soft">팔지 않기</button>
+    </form>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}

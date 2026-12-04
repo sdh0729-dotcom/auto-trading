@@ -845,7 +845,7 @@ class Ledger:
                               f"({self.marker_path.name} exists): restore it, do not reset")
 
     # -- reading
-    def state(self) -> State:
+    def _committed(self) -> bytes:
         try:
             with self._locked(exclusive=False):
                 try:
@@ -856,7 +856,19 @@ class Ledger:
                 self._check_marker(committed)
         except OSError as e:
             raise LedgerError(f"ledger cannot be read: {e}") from None
-        return _replay(committed, self.starting_cash)
+        return committed
+
+    def state(self) -> State:
+        return _replay(self._committed(), self.starting_cash)
+
+    def events(self, limit: int) -> list[dict]:
+        """The last `limit` events as written, newest first (for the pages). The whole file
+        is checked first, as for `state()`."""
+        committed = self._committed()
+        _replay(committed, self.starting_cash)
+        lines = committed.split(b"\n")[:-1][-limit:]
+        return [{k: v for k, v in json.loads(line).items() if k != "h"}
+                for line in reversed(lines)]
 
     def try_state(self) -> State | LedgerError:
         try:

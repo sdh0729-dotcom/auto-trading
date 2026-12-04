@@ -9,8 +9,8 @@ has no event for:
   day (after a restart) still uses that day's real limits. Never today's for another day.
 - `days`: per KRX day and symbol the bars applied, live prices applied and gap minutes (for
   the report), plus the engine's steps that day.
-- `exits`: the stop / take fractions chosen when a symbol was bought (new buys only), and
-  `settings` (the current fractions).
+- `exits`: the stop / take fractions chosen when a symbol was bought (new buys only; the
+  current fractions are in `data/app/settings.json`).
 - `gap_open`: per symbol the KST day of the gap episode still open (no bar applied since):
   further missing minutes extend it (coverage counts grow) without a new incident.
 - `unprotected`: per symbol the start of the current unprotected episode and whether it was
@@ -85,7 +85,7 @@ def continuous_seconds(session: KrSession, a: datetime, b: datetime) -> float:
 
 def _empty() -> dict:
     return {"version": 1, "cursors": {}, "limits": {}, "days": {}, "exits": {},
-            "settings": {}, "unprotected": {}, "gap_open": {}, "eod": None,
+            "unprotected": {}, "gap_open": {}, "eod": None,
             "last_step": None}
 
 

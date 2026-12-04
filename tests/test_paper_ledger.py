@@ -1001,3 +1001,16 @@ def test_a_users_own_sell_closing_restarts_the_lost_at_time(tmp_path):
     clock["now"] = at(20)
     led.append({"type": "order_canceled", "order_id": "paper-4", "reason": "expired"})
     assert led.state().positions["005930"].lost_at == at(20)
+
+
+def test_events_returns_the_latest_events_newest_first(tmp_path):
+    led = Ledger(tmp_path / "ledger.jsonl")
+    assert led.events(5) == []
+    for i in range(4):
+        led.append({"type": "incident", "kind": "engine_error", "detail": f"n{i}"})
+    got = led.events(3)
+    assert [e["detail"] for e in got] == ["n3", "n2", "n1"]
+    assert all(e["type"] == "incident" and e["at"] and "h" not in e for e in got)
+    (tmp_path / "ledger.jsonl").write_text("garbage\n")
+    with pytest.raises(LedgerError):
+        led.events(3)

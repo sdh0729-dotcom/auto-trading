@@ -97,6 +97,14 @@ def search(q: str, limit: int = 30) -> list[dict] | None:
     return [dict(s) for s in found[:limit]]
 
 
+def lookup(symbol: str) -> dict | None:
+    """{symbol, name, delisted} of a stored Korean stock, or None when it is unknown or the
+    stored list cannot be read."""
+    if not SYMBOL_RE.fullmatch(symbol):
+        return None
+    return (_cached("meta", _read_stocks) or {}).get(symbol)
+
+
 def _closes(symbol: str) -> list[tuple] | None:
     """The last stored (date, close) pairs: [] without any, None when unreadable."""
     try:

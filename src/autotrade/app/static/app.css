@@ -161,3 +161,40 @@ footer p { margin: 0; }
   }
   main > .card:not(.narrow), main > .notice { max-width: 720px; margin-left: auto; margin-right: auto; }
 }
+
+/* paper trading */
+.badge.paper { background: #3a2f14; color: #ffcc4d; }
+.switch {
+  display: flex; gap: 4px; padding: 4px; margin-bottom: 10px;
+  background: var(--card); border-radius: 14px;
+}
+.switch a {
+  flex: 1; text-align: center; padding: 8px 0; border-radius: 10px; text-decoration: none;
+  color: var(--muted); font-weight: 700;
+}
+.switch a.on { background: var(--soft); color: var(--text); }
+a.button {
+  display: block; width: 100%; min-height: 48px; padding: 12px; margin-bottom: 10px;
+  border-radius: 14px; background: var(--accent); color: #fff; font-weight: 700;
+  text-align: center; text-decoration: none;
+}
+button.danger, a.button.danger { background: #c22f3d; }
+button.sell { background: #2f6fd0; }
+button.soft, a.button.soft { background: var(--soft); color: var(--text); }
+.card form, .card a.button { margin-top: 10px; }
+.actions { display: flex; gap: 8px; }
+.actions form { flex: 1; min-width: 0; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.choices label {
+  flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0;
+  min-height: 48px; border-radius: 14px; background: var(--soft); color: var(--text);
+  font-size: 15px;
+}
+input[type="radio"] { width: auto; min-height: 0; margin: 0; padding: 0; }
+.state { font-weight: 700; }
+.card ul { padding-left: 18px; }
+.card ul.rows { padding-left: 0; }
+.card a:not(.button) { color: var(--accent); }
+.card .rows a { color: inherit; }
+code { overflow-wrap: anywhere; }
+.notes { padding: 8px 4px 0; }

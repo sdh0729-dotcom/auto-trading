@@ -1,4 +1,5 @@
-"""The app's web server: read-only pages behind a login.
+"""The app's web server: pages behind a login. The real account is read-only; the paper
+trading pages (`paper_web`) place orders in the paper ledger only.
 
 Every request passes `_guard`: allowed Host, same origin for anything that is not a read,
 a valid session everywhere but the login page and the style sheet, and for anything that is
@@ -24,7 +25,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from autotrade.app import history, security, stocks
+from autotrade.app import history, paper_web, security, stocks
 from autotrade.app.account import KST, LOADING, AccountCache
 from autotrade.app.charts import line_svg
 
@@ -60,7 +61,7 @@ log = logging.getLogger(__name__)
 # None is always 확인 불가, never 0.
 def _number(value: Decimal, least: int, most: int) -> str:
     """With thousands separators and `least` to `most` decimals."""
-    text = f"{value.quantize(Decimal(1).scaleb(-most), ROUND_HALF_UP):,f}"
+    text = f"{_rounded(value, most):,f}"
     if most > least:
         whole, _, decimals = text.partition(".")
         decimals = decimals.rstrip("0").ljust(least, "0")
@@ -68,8 +69,9 @@ def _number(value: Decimal, least: int, most: int) -> str:
     return text
 
 
-def _rounded(value: Decimal, places: int) -> Decimal:
-    return value.quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
+def _rounded(value: Decimal | int, places: int) -> Decimal:
+    # int: the paper ledger keeps prices and quantities as whole numbers
+    return Decimal(value).quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
 
 
 def _won(value: Decimal | None) -> str:
@@ -197,8 +199,8 @@ class _HttpOnly:
 
 def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = time.time,
                *, engine=None, engine_note: str | None = None) -> FastAPI:
-    """`engine`: the running paper engine, or None (then orders are refused and
-    `engine_note` — e.g. `매매 엔진이 다른 곳에서 실행 중입니다` — says why; Task 6 shows it)."""
+    """`engine`: the running paper engine, or None (then paper orders are refused and
+    `engine_note` — e.g. `매매 엔진이 다른 곳에서 실행 중입니다` — says why)."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     app.state.cache, app.state.client = cache, client
     app.state.engine, app.state.engine_note = engine, engine_note
@@ -206,6 +208,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     limiter = security.LoginLimiter(clock)
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters.update(FILTERS)
+    templates.env.globals["paper_notes"] = paper_web.NOTES
     # in the cache, so that a snapshot fetched in the background is kept even when no
     # page is asked for it afterwards
     cache.on_fresh = history.record
@@ -213,6 +216,8 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     def page(request: Request, name: str, status: int = 200, **context) -> HTMLResponse:
         # the token of the forms (logout, later the orders) on every logged-in page
         cookie = request.cookies.get(COOKIE)
+        # which badge the header shows: paper pages and real-account pages never mix
+        context["paper"] = paper_web.is_paper(request.scope["path"])
         context["csrf"] = (security.csrf_token(cookie)
                            if context.get("logged_in") and cookie
                            and security.valid_session(cookie, clock()) else None)
@@ -375,13 +380,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                     chart=line_svg(stock["closes"] or [], width=CHART_WIDTH),
                     unknown=UNKNOWN)
 
-    @app.get("/orders")
-    def orders(request: Request):
-        return message(request, "주문", LATER, tab="orders")
-
-    @app.get("/auto")
-    def auto(request: Request):
-        return message(request, "자동", LATER, tab="auto")
+    paper_web.register(app, page, clock)
 
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     app.add_middleware(_HttpOnly)          # added last: the outermost layer

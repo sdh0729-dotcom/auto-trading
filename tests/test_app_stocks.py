@@ -480,3 +480,107 @@ def test_hanging_calls_are_limited_over_all_stocks():
         assert len(toss.calls) == stocks.MAX_RUNNING
     finally:
         toss.finish()
+
+
+# ------------------------------------------------------------------ top by market cap
+def board_meta(rows: dict[str, tuple]) -> None:
+    """rows: symbol -> (name, board, security_type, common, delisted)."""
+    save_meta("kr", pd.DataFrame(
+        {"name": [r[0] for r in rows.values()], "market_board": [r[1] for r in rows.values()],
+         "security_type": [r[2] for r in rows.values()],
+         "is_common_share": [r[3] for r in rows.values()],
+         "delisted": [r[4] for r in rows.values()]},
+        index=pd.Index(list(rows), name="symbol")))
+
+
+@pytest.fixture
+def boards():
+    board_meta({
+        "005930": ("삼성전자", "KOSPI", "STOCK", True, False),
+        "000660": ("SK하이닉스", "KOSPI", "STOCK", True, False),
+        "005935": ("삼성전자우", "KOSPI", "STOCK", False, False),
+        "069500": ("KODEX 200", "KOSPI", "ETF", False, False),
+        "000010": ("삼성옛날", "KOSPI", "STOCK", True, True),
+        "247540": ("에코프로비엠", "KOSDAQ", "STOCK", True, False),
+    })
+
+
+class RankToss(Toss):
+    def __init__(self, shares: dict, prices: dict, **kw):
+        super().__init__(**kw)
+        self.shares, self.price_map = shares, prices
+
+    def get_stocks(self, symbols):
+        self.calls.append(("stocks", *symbols))
+        return [{"symbol": s, "sharesOutstanding": self.shares[s]}
+                for s in symbols if s in self.shares]
+
+    def get_prices(self, symbols):
+        self.calls.append(("prices", *symbols))
+        return [{"symbol": s, "lastPrice": self.price_map[s], "currency": "KRW"}
+                for s in symbols if s in self.price_map]
+
+
+def rank_toss(**changes):
+    shares = {"005930": "1000", "000660": "100", "247540": "10"}
+    prices = {"005930": "100", "000660": "2000", "247540": "5"}
+    return RankToss({**shares, **changes.get("shares", {})},
+                    {**prices, **changes.get("prices", {})})
+
+
+def test_top_is_by_market_cap_per_board_common_listed_stocks_only(boards):
+    toss = rank_toss()
+    got = stocks.top(toss, stocks.TossCalls())
+    assert symbols(got["KOSPI"]) == ["000660", "005930"]      # 200,000 > 100,000
+    assert symbols(got["KOSDAQ"]) == ["247540"]
+    assert got["KOSPI"][0]["price"] == D("2000") and got["KOSPI"][0]["cap"] == D("200000")
+    asked = {s for call in toss.calls for s in call[1:]}
+    assert not asked & {"005935", "069500", "000010"}
+
+
+def test_top_is_cut_at_100(monkeypatch, boards):
+    monkeypatch.setattr(stocks, "TOP_N", 1)
+    assert symbols(stocks.top(rank_toss(), stocks.TossCalls())["KOSPI"]) == ["000660"]
+
+
+def test_top_leaves_out_unusable_values_instead_of_ranking_them_as_zero(boards):
+    toss = rank_toss(shares={"000660": None}, prices={"247540": "0"})
+    got = stocks.top(toss, stocks.TossCalls())
+    assert symbols(got["KOSPI"]) == ["005930"]
+    assert got["KOSDAQ"] == []
+
+
+def test_top_is_asked_once_in_10_minutes_and_a_failure_is_not_kept(boards):
+    calls = stocks.TossCalls()
+    broken = rank_toss()
+    broken.get_prices = lambda symbols: (_ for _ in ()).throw(RuntimeError("x"))
+    assert stocks.top(broken, calls) is None
+    toss = rank_toss()
+    stocks.top(toss, calls)
+    count = len(toss.calls)
+    assert stocks.top(toss, calls) is not None and len(toss.calls) == count
+
+
+def test_top_without_a_client_is_unknown(boards):
+    assert stocks.top(None) is None
+
+
+def test_stocks_page_shows_the_chosen_board(boards):
+    text = page("/stocks", rank_toss())
+    top = section(text, "top")
+    assert "SK하이닉스" in top and "에코프로비엠" not in top
+    assert top.index("SK하이닉스") < top.index("삼성전자")
+    assert 'href="/stocks/000660"' in top and 'href="/stocks?board=KOSDAQ"' in top
+    assert "에코프로비엠" in section(page("/stocks?board=KOSDAQ", rank_toss()), "top")
+    assert "SK하이닉스" in section(page("/stocks?board=nonsense", rank_toss()), "top")
+
+
+def test_stocks_page_with_a_query_does_not_ask_for_the_top(boards):
+    toss = rank_toss()
+    text = page("/stocks?q=005930", toss)
+    assert 'id="top"' not in text
+    assert not any(call[0] == "stocks" for call in toss.calls)
+
+
+def test_stocks_page_top_unknown_when_toss_fails(boards):
+    assert UNKNOWN in section(page("/stocks", Toss()), "top")      # Toss has no get_stocks

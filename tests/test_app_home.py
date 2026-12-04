@@ -342,3 +342,10 @@ def test_line_svg_skips_values_that_are_not_numbers():
     assert line_svg([(day, float("nan")), (day, 1.0)]) == ""
     svg = line_svg([(day, 1.0), (day, float("inf")), (day, 2.0)])
     assert len(polyline(svg)) == 2 and "inf" not in svg
+
+
+def test_line_svg_has_a_readout_for_every_point_without_script():
+    svg = line_svg([(date(2026, 12, 1), 70000.0), (date(2026, 12, 2), 71500.0)])
+    assert svg.count('class="pt"') == 2
+    assert ">2026-12-01 · 70,000원</text>" in svg and ">2026-12-02 · 71,500원</text>" in svg
+    assert "<script" not in svg and " on" not in svg.replace(" on-", "")

@@ -41,4 +41,33 @@
   <p class="line"><span>{{ name }}</span> <strong>{{ value|index_value }}</strong></p>
   {% endfor %}
 </section>
+
+{% if not q %}
+<section class="card" id="top">
+  <h2>시가총액 상위 100</h2>
+  <p class="boards">
+    {% for b in boards %}
+    <a href="/stocks?board={{ b }}"{% if b == board %} class="on" aria-current="true"{% endif %}>{{ b }}</a>
+    {% endfor %}
+  </p>
+  {% if top is none %}
+  <p>{{ unknown }}: 잠시 뒤 새로 고쳐 주십시오.</p>
+  {% elif not top %}
+  <p>표시할 종목이 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for s in top %}
+    <li>
+      <a class="line" href="/stocks/{{ s.symbol }}">
+        <strong>{{ loop.index }}. {{ s.name }}</strong>
+        <span>{{ s.price|price("KRW") }}</span>
+      </a>
+      <div class="muted">{{ s.symbol }} · 시가총액 {{ "{:,.0f}".format(s.cap / 100000000) }}억 원</div>
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="muted">보통주만, 10분마다 새로 계산합니다.</p>
+  {% endif %}
+</section>
+{% endif %}
 {% endblock %}

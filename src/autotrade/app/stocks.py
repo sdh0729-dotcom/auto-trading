@@ -26,6 +26,9 @@ CHART_BARS = 250
 FILINGS_SHOWN = 20
 CACHE_S = 600.0
 INDICES = ("KOSPI", "KOSDAQ")
+BOARDS = ("KOSPI", "KOSDAQ")
+TOP_N = 100
+SHARES_S = 86400.0              # share counts change rarely
 WARNING_LABELS = {"LIQUIDATION_TRADING": "정리매매", "OVERHEATED": "단기과열",
                   "INVESTMENT_WARNING": "투자경고", "INVESTMENT_RISK": "투자위험",
                   "STOCK_WARRANTS": "신주인수권"}
@@ -42,9 +45,13 @@ _cache: dict[tuple, tuple[float, object]] = {}
 _cache_lock = threading.Lock()
 
 
+_toss_cache: dict[tuple, tuple[float, object]] = {}     # filled by Toss reader threads
+
+
 def clear_cache() -> None:
     with _cache_lock:
         _cache.clear()
+    _toss_cache.clear()
 
 
 def _cached(name: str, read: Callable):
@@ -236,6 +243,73 @@ def indices(client, calls: TossCalls | None = None) -> list[tuple[str, Decimal |
         calls = calls or _default_calls
         values = calls.run({"indices": lambda: _read_indices(client)})["indices"]
     return [(name, (values or {}).get(name)) for name in INDICES]
+
+
+# ---------------------------------------------------------------- top by market cap
+def _read_boards() -> dict[str, dict]:
+    """symbol -> {symbol, name, board}: the listed common shares of KOSPI and KOSDAQ."""
+    meta = load_meta("kr")
+    out = {}
+    for symbol, row in meta.iterrows():
+        symbol = str(symbol)
+        if (SYMBOL_RE.fullmatch(symbol) and row["market_board"] in BOARDS
+                and row["security_type"] == "STOCK" and row["is_common_share"] == True  # noqa: E712
+                and not (pd.notna(row["delisted"]) and row["delisted"])):
+            out[symbol] = {"symbol": symbol, "name": _text(row["name"]) or symbol,
+                           "board": row["market_board"]}
+    return out
+
+
+def _fresh(key: tuple, seconds: float, read: Callable):
+    """`read()` kept for `seconds`; a call that raises keeps nothing. No lock is held while
+    reading (TossCalls already runs one call per key at a time)."""
+    entry = _toss_cache.get(key)
+    if entry is not None and _now() - entry[0] < seconds:
+        return entry[1]
+    value = read()
+    _toss_cache[key] = (_now(), value)
+    return value
+
+
+def _read_top(client, universe: dict[str, dict]) -> dict[str, list[dict]]:
+    wanted = sorted(universe)
+
+    def read_shares() -> dict[str, Decimal]:
+        found = {item.get("symbol"): _positive(item.get("sharesOutstanding"))
+                 for item in client.get_stocks(wanted)}
+        if not any(found.values()):
+            raise ValueError("no share counts")
+        return found
+
+    shares = _fresh(("shares", data_root()), SHARES_S, read_shares)
+    rows: dict[str, list[dict]] = {board: [] for board in BOARDS}
+    priced = 0
+    for item in client.get_prices(wanted):
+        stock = universe.get(item.get("symbol"))
+        price = _positive(item.get("lastPrice"))
+        count = shares.get(item.get("symbol"))
+        priced += price is not None
+        if stock is None or price is None or count is None:
+            continue                       # unknown is left out, never ranked as zero
+        rows[stock["board"]].append({**stock, "price": price, "cap": price * count})
+    if not priced:
+        raise ValueError("no prices")
+    for board in BOARDS:
+        rows[board].sort(key=lambda r: (-r["cap"], r["symbol"]))
+        del rows[board][TOP_N:]
+    return rows
+
+
+def top(client, calls: TossCalls | None = None) -> dict[str, list[dict]] | None:
+    """board -> the TOP_N largest by market cap (current price x shares), kept CACHE_S
+    seconds. None when it cannot be obtained now."""
+    universe = _cached("boards", _read_boards)
+    if client is None or not universe:
+        return None
+    calls = calls or _default_calls
+    key = ("top", data_root())
+    return calls.run({key: lambda: _fresh(key, CACHE_S,
+                                          lambda: _read_top(client, universe))})[key]
 
 
 def detail(symbol: str, client, calls: TossCalls | None = None) -> dict | None:

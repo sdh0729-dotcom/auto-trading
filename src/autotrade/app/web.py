@@ -358,15 +358,18 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                     unknown=UNKNOWN, later=LATER)
 
     @app.get("/stocks")
-    def stock_search(request: Request, q: str = ""):
+    def stock_search(request: Request, q: str = "", board: str = ""):
         q = q.strip()[:stocks.MAX_QUERY]
+        board = board if board in stocks.BOARDS else stocks.BOARDS[0]
+        ranked = None if q else stocks.top(client, toss_calls)
         # one more than is shown, to know whether the list was cut
         results = stocks.search(q, SEARCH_SHOWN + 1)
         more = results is not None and len(results) > SEARCH_SHOWN
         return page(request, "stocks.html", tab="stocks", logged_in=True, q=q,
                     results=None if results is None else results[:SEARCH_SHOWN], more=more,
                     indices=stocks.indices(client, toss_calls),
-                    max_query=stocks.MAX_QUERY, unknown=UNKNOWN)
+                    max_query=stocks.MAX_QUERY, unknown=UNKNOWN, board=board,
+                    boards=stocks.BOARDS, top=None if ranked is None else ranked[board])
 
     # `:path`, so that a symbol with slashes gets the same answer as any other unknown one
     @app.get("/stocks/{symbol:path}")

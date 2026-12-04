@@ -143,6 +143,22 @@ img, svg, table { max-width: 100%; }
 .chart polyline { stroke-linejoin: round; stroke-linecap: round; }
 .chart polygon { opacity: 0.12; }
 .chart text { fill: var(--muted); font-size: 12px; }
+.chart .pt { outline: none; }
+.chart .hit { fill: transparent; pointer-events: all; }
+.chart .guide { stroke: var(--muted); stroke-width: 1; }
+.chart .dot { fill: var(--chart); }
+.chart .tip { fill: var(--text); font-size: 18px; font-weight: 700; }
+@media (min-width: 900px) { .chart .tip { font-size: 14px; } }
+.chart .guide, .chart .dot, .chart .tip { opacity: 0; pointer-events: none; }
+.chart .pt:hover :is(.guide, .dot, .tip), .chart .pt:focus :is(.guide, .dot, .tip) { opacity: 1; }
+/* the pointed-at readout replaces a tapped one */
+.chart:has(.pt:hover) .pt:focus:not(:hover) :is(.guide, .dot, .tip) { opacity: 0; }
+.boards { display: flex; gap: 8px; }
+.boards a {
+  padding: 8px 14px; border-radius: 12px; color: var(--muted); text-decoration: none;
+  font-weight: 600;
+}
+.boards a.on { background: var(--soft); color: var(--text); }
 footer { text-align: center; padding-top: 4px; }
 footer p { margin: 0; }
 

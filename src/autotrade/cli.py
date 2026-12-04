@@ -142,6 +142,17 @@ def flows_validate():
     typer.echo(f"report: {evaluate.report_path()}")
 
 
+@app.command("study-brackets")
+@_expected_errors
+def study_brackets():
+    """Compare -3%/+6% exits with plain holding on the same entries (descriptive)."""
+    from autotrade.study import brackets
+
+    path = pipeline.research_root() / "study-brackets-kr.md"
+    brackets.run(path)
+    typer.echo(f"report: {path}")
+
+
 @app.command("collect-events")
 @_expected_errors
 def collect_events(market: str = typer.Option(..., help="kr | us"),

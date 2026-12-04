@@ -134,6 +134,9 @@ class EngineFile:
         for sym in list(self.data["cursors"]):
             if sym not in keep:
                 del self.data["cursors"][sym]
+        for sym in list(self.data["gap_open"]):
+            if sym not in keep:
+                del self.data["gap_open"][sym]      # a new watch starts a new episode
 
     # -- limits
     def limits(self, symbol: str, day: date) -> tuple[int, int] | None:

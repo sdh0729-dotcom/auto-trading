@@ -85,10 +85,11 @@ Event vocabulary (all carry `at`; the ledger fills it from its clock when missin
                                                    `stop_unfilled`, `protection_failed`; the
                                                    flag wins over any protection until the next
                                                    `protection_registered` clears it
-                                                   (`Position.lost_at` = when it last lost its
-                                                   protection: the protection ended, or a flag
-                                                   landed over a live one; the engine starts its
-                                                   unprotected clock there)
+                                                   (`Position.lost_at` = when its protection
+                                                   situation last changed: a protection ended, a
+                                                   flag was set, or the user's own sell order
+                                                   closed while shares are still held; the engine
+                                                   starts an unprotected clock there)
 - `incident` kind detail                         — engine_error, unprotected,
                                                    reconcile_mismatch, monitoring_gap
 
@@ -478,6 +479,8 @@ def _on_order_fill(s: State, ev: dict, at: datetime) -> None:
     s.fill_ids[fid] = key
     if own is not None and filled == o.quantity:
         _end_protection(s, own, "COMPLETED", None, at)
+    elif own is None and o.side == "SELL" and filled == o.quantity and pos is not None:
+        pos.lost_at = at              # the user's own sell is over: shares exposed again
     if pos is not None and pos.qty == 0:
         del s.positions[o.symbol]
 
@@ -495,6 +498,8 @@ def _close_order(s: State, ev: dict, at: datetime, status: str) -> None:
     if own is not None:
         _end_protection(s, own, "EXPIRED" if reason == "expired" else "CANCELED",
                         f"order {o.id}: {reason or status.lower()}", at)
+    elif o.side == "SELL" and o.symbol in s.positions:
+        s.positions[o.symbol].lost_at = at   # the user's own sell is over
 
 
 def _on_order_canceled(s: State, ev: dict, at: datetime) -> None:
@@ -609,9 +614,8 @@ def _on_position_status(s: State, ev: dict, at: datetime) -> None:
     pos = s.positions.get(symbol)
     if pos is None:
         raise _bad(f"no position in {symbol}")
-    if pos.protection is not None and pos.flag is None:
-        pos.lost_at = at              # a flag over a live protection: protection lost now
     pos.flag = status
+    pos.lost_at = at
 
 
 def _on_incident(s: State, ev: dict, at: datetime) -> None:

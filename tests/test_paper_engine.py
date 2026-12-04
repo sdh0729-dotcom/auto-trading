@@ -745,7 +745,7 @@ def test_a_last_bar_that_never_comes_becomes_a_gap_after_three_minutes(env):
     env.step(10, 8, 10)
     gaps = env.incidents("monitoring_gap")
     assert len(gaps) == 1 and "10:05" in gaps[0].detail
-    assert env.engine.file.cursor(STOCK) == t(10, 5)   # 10:06, 10:07 still awaited
+    assert env.engine.file.cursor(STOCK) == t(10, 7)   # a stalled feed: gapped to the target
 
 
 def test_a_hole_before_a_later_bar_is_a_gap_at_once(env):
@@ -829,7 +829,6 @@ def test_the_unprotected_clock_starts_when_protection_was_lost(env):
     env.client.price[STOCK] = 9400
     env.step(9, 0, 30, day=DAY2)
     s = env.state
-    assert s.positions[STOCK].lost_at == t(15, 30)
     assert s.positions[STOCK].status == "out_of_range"
     assert not env.incidents("unprotected")       # 30 s of trading since the expiry
     assert len([i for i in s.incidents if i.kind == "unprotected"]) == 0
@@ -962,3 +961,111 @@ def test_a_symbol_missing_from_the_price_answer_is_an_alert(env):
     del env.client.price[STOCK]
     env.step(10, 0, 30)
     assert any(STOCK in a and "현재가" in a for a in env.engine.status()["alerts"])
+
+
+# --- fix round 2 (re-review) ----------------------------------------------------------------
+
+def run_steps(env, start, end, every=60):
+    now = start
+    while now <= end:
+        env.clock.now = now
+        env.engine.step()
+        now += timedelta(seconds=every)
+
+
+def stall(env, after):
+    for k in [k for k in env.client.bars[STOCK] if k > after]:
+        del env.client.bars[STOCK][k]
+
+
+def test_a_stalled_feed_falls_back_to_live_prices_so_the_stop_still_triggers(env):
+    env.hold_limit()
+    env.step(10, 0, 30)
+    stall(env, t(10, 0))                       # the feed answers, but nothing new comes
+    run_steps(env, t(10, 0, 40), t(10, 9, 50), every=10)
+    env.client.price[STOCK] = 9600             # live price under the stop trigger 9,700
+    run_steps(env, t(10, 10), t(10, 12), every=10)
+    s = env.state
+    assert s.positions[STOCK].status == "stop_unfilled"     # 9,600 < limit 9,650
+    assert env.engine.coverage(DAY)[STOCK]["live"] > 0
+    assert len(env.incidents("monitoring_gap")) == 1
+
+
+def test_a_manual_sell_works_while_the_feed_is_stalled(env):
+    env.hold_limit()
+    env.step(10, 0, 30)
+    stall(env, t(10, 0))
+    run_steps(env, t(10, 0, 40), t(10, 10), every=10)
+    r = env.engine.request_sell(STOCK, 3, "MARKET", None, "tokS")
+    assert r.ok, r.message
+    assert STOCK not in env.state.positions
+
+
+def test_an_expired_own_sell_does_not_count_its_open_time_as_unprotected(env):
+    env.hold_limit()
+    env.step(10, 0, 30)
+    assert env.engine.request_sell(STOCK, 3, "LIMIT", 10500, "tokS").ok
+    run_steps(env, t(10, 1, 30), t(16, 5, 30), every=300)
+    s = env.state
+    assert s.positions[STOCK].status == "protected"          # re-protected after the close
+    assert not env.incidents("unprotected")
+
+
+def test_the_clock_restarts_when_out_of_range_turns_into_a_refusal(env, monkeypatch):
+    env.hold_limit()
+    env.step(10, 0, 30)
+    env.client.price[STOCK] = 9650
+    env.client.flat(STOCK, t(10, 0), t(15, 31), 9650)
+    assert env.engine.request_sell(STOCK, 1, "MARKET", None, "tokS").ok
+    assert env.state.positions[STOCK].status == "out_of_range"
+    run_steps(env, t(10, 1, 30), t(12, 59, 30), every=600)
+    env.client.price[STOCK] = 10000
+    env.client.flat(STOCK, t(12, 50), t(15, 31), 10000)
+
+    def failing(*a, **k):
+        raise BrokerError("invalid-request", "x")
+    monkeypatch.setattr(env.engine.broker, "place_conditional", failing)
+    env.step(13, 0, 30)
+    assert env.state.positions[STOCK].status == "protection_failed"
+    assert not env.incidents("unprotected")
+    env.step(13, 1, 40)
+    assert len(env.incidents("unprotected")) == 1
+
+
+def test_gap_episodes_of_symbols_no_longer_watched_are_dropped(env):
+    env.hold_limit()
+    env.step(10, 0, 30)
+    stall(env, t(10, 0))
+    run_steps(env, t(10, 0, 40), t(10, 5), every=10)
+    assert STOCK in env.engine.file.data["gap_open"]
+    assert env.engine.request_sell(STOCK, 3, "MARKET", None, "tokS").ok
+    env.step(10, 5, 10)
+    assert STOCK not in env.engine.file.data["gap_open"]
+
+
+def test_a_limit_buy_above_the_take_trigger_is_accepted_and_reprotected(env):
+    env.hold_limit()
+    env.client.price[STOCK] = 10700
+    env.step(10, 0, 30)
+    r = env.buy(1, "LIMIT", 10700, symbol=STOCK)
+    assert r.ok, r.message
+    env.client.bar(STOCK, t(10, 2), 10700, 10700, 10650, 10700)   # fills the buy
+    env.client.flat(STOCK, t(10, 2), t(10, 5), 10700)
+    env.step(10, 2, 30)
+    s = env.state
+    assert s.orders[r.order.id].status == "FILLED"
+    assert s.positions[STOCK].qty == 4 and s.positions[STOCK].status == "protected"
+    assert active(s).quantity == 4
+
+
+def test_an_engine_file_from_before_gap_episodes_still_works(env):
+    env.hold_limit()
+    env.step(10, 0, 30)
+    env.engine.file.data.pop("gap_open")
+    env.engine.file.save()
+    env.engine.release()
+    env.engine = env.new_engine()
+    for k in [k for k in env.client.bars[STOCK] if t(10, 1) <= k <= t(10, 8)]:
+        del env.client.bars[STOCK][k]
+    env.step(10, 10, 30)
+    assert env.incidents("monitoring_gap") and not env.incidents("engine_error")

@@ -21,7 +21,10 @@ Each cycle (`step`, every 10 s in continuous trading and the closing auction, 60
    the cursor then moves past them): a continuous minute missing BEFORE the last returned
    bar (a hole that will not be filled), a missing minute AFTER it once it is older than
    `GAP_AFTER` (until then it may only be late: the cursor waits before it and live prices
-   stay off for the symbol), a `StaleBar`, or a fetch failing for `GAP_AFTER`. One incident
+   stay off for the symbol), every missing minute of a STALLED feed (the minute after the
+   newest bar is older than `GAP_AFTER`, or an outage is open and nothing new came: live
+   prices then take over, so stops and manual sells still work), a `StaleBar`, or a fetch
+   failing for `GAP_AFTER`. One incident
    per outage episode per symbol and KST day (`gap_open` in the sidecar; the episode ends
    when a bar is applied); later minutes of the episode only add to the day's coverage;
 4. `end_of_day(d)` once every watched symbol's bars of `d` are through and close + 30 min;
@@ -38,7 +41,8 @@ Each cycle (`step`, every 10 s in continuous trading and the closing auction, 60
    blocked by `check_buy`);
 7. `unprotected` incident: a position countable as unprotected for more than 60 s of
    continuous trading (checked before and after step 6, so downtime after a fill counts),
-   counted from the latest of `Position.lost_at` (the ledger time it lost its protection),
+   counted from the latest of `Position.lost_at` (the ledger time its protection situation
+   last changed: a protection ended, a flag was set, or the user's own sell closed),
    its last buy fill and the ledger start. Ruling: after an unfilled TRIGGERED stop expires,
    the position is unprotected from that expiry on.
 
@@ -449,11 +453,19 @@ class Engine:
         absent = [m for m in continuous_minutes(self.session, cursor, target) if m not in have]
         # holes before the last returned bar will not be filled: gaps now. Minutes after it
         # may just be late (published after the grace): wait for them, prices stay off, and
-        # only a minute older than GAP_AFTER becomes a gap.
-        missing = [m for m in absent if m < last_seen or m <= now - GAP_AFTER]
-        waiting = [m for m in absent if m > last_seen and m > now - GAP_AFTER]
+        # only a minute older than GAP_AFTER becomes a gap. A STALLED feed (the newest bar
+        # minute after the newest bar older than GAP_AFTER, or an outage already open with no bar since) is not waited
+        # for: its minutes are gaps at once and live prices take over (stops, manual sells).
+        stalled = (symbol in self.file.data["gap_open"] and not have) or (
+            last_seen + MINUTE <= now - GAP_AFTER)
+        if stalled:
+            missing, waiting = list(absent), []
+        else:
+            missing = [m for m in absent if m < last_seen or m <= now - GAP_AFTER]
+            waiting = [m for m in absent if m > last_seen and m > now - GAP_AFTER]
         upto = waiting[0] - MINUTE if waiting else target
         done = cursor
+        applied: datetime | None = None
         checked: set[date] = set()
         try:
             for bar in got:
@@ -471,11 +483,14 @@ class Engine:
                         missing.append(bar.end)
                     else:
                         self.file.count(day, symbol, "bars")
-                        self.file.data["gap_open"].pop(symbol, None)   # the outage is over
+                        applied = bar.end
                 done = bar.end
             done = upto
         finally:
-            self._gap(symbol, sorted(m for m in missing if m <= done), "1분봉 없음")
+            gaps = sorted(m for m in missing if m <= done)
+            self._gap(symbol, gaps, "1분봉 없음")
+            if applied is not None and (not gaps or applied > gaps[-1]):
+                self.file.data["gap_open"].pop(symbol, None)   # a bar after it: outage over
             self.file.set_cursor(symbol, done)
         if waiting:
             self._alerts[key] = (f"{symbol} {waiting[0]:%H:%M} 1분봉이 아직 오지 않아 기다리는 "
@@ -695,9 +710,12 @@ class Engine:
 
     def _watch_unprotected(self, state: State, now: datetime) -> None:
         """The clock of an unprotected episode starts at the latest of: the time the position
-        lost its protection or got a flag (`Position.lost_at`), its last buy fill, the ledger
-        start. Ruling: after an unfilled TRIGGERED stop expires (at the close), the position
-        counts as unprotected from that expiry: nothing protects it then."""
+        last changed its protection situation (`Position.lost_at`: a protection ended, a flag
+        was set, or the user's own sell order closed while shares are held), its last buy fill,
+        the ledger start. Leaving a non-countable state (out of range, the user's own sell,
+        exiting) therefore restarts the clock. Ruling: after an unfilled TRIGGERED stop
+        expires (at the close), the position counts as unprotected from that expiry: nothing
+        protects it then."""
         recs = self.file.data["unprotected"]
         for sym in list(recs):
             if sym not in state.positions:

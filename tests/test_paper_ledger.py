@@ -979,4 +979,25 @@ def test_a_position_records_when_it_lost_its_protection(tmp_path):
     assert led.state().positions["005930"].lost_at == at(9)
     clock["now"] = at(10)
     led.append({"type": "position_status", "symbol": "005930", "status": "out_of_range"})
-    assert led.state().positions["005930"].lost_at == at(9)   # already unprotected at 9
+    assert led.state().positions["005930"].lost_at == at(10)  # any flag restarts it
+
+
+def test_a_users_own_sell_closing_restarts_the_lost_at_time(tmp_path):
+    from datetime import datetime as _dt
+    from autotrade.app.paper.ledger import KST as _KST, Ledger as _Ledger
+    at = lambda m: _dt(2026, 12, 2, 9, m, tzinfo=_KST)       # noqa: E731
+    clock = {"now": at(1)}
+    led = _Ledger(tmp_path / "l.jsonl", clock=lambda: clock["now"])
+    led.append({"type": "order_created", "order_id": "paper-2", "client_order_id": "c1",
+                "symbol": "005930", "side": "BUY", "order_type": "LIMIT", "quantity": 2,
+                "price": 10000, "time_in_force": "DAY"})
+    clock["now"] = at(2)
+    led.append({"type": "order_fill", "fill_id": "f1", "order_id": "paper-2", "quantity": 2,
+                "price": 10000, "commission": 3, "tax": 0, "at": at(2)})
+    clock["now"] = at(3)
+    led.append({"type": "order_created", "order_id": "paper-4", "client_order_id": "c2",
+                "symbol": "005930", "side": "SELL", "order_type": "LIMIT", "quantity": 1,
+                "price": 10500, "time_in_force": "DAY"})
+    clock["now"] = at(20)
+    led.append({"type": "order_canceled", "order_id": "paper-4", "reason": "expired"})
+    assert led.state().positions["005930"].lost_at == at(20)

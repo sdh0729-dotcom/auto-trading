@@ -96,6 +96,28 @@ def collect_minute(market: str = typer.Option(..., help="kr | us"),
                f"not found {s['not_found']}, failed {s['failed']}")
 
 
+@app.command("collect-flows")
+@_expected_errors
+def collect_flows(limit: Optional[int] = typer.Option(None, help="first N symbols only")):
+    """Daily investor, short-selling and program-trade series of Korean stocks (resumable)."""
+    from autotrade.data.collect import market_today
+    from autotrade.flows import collect as flows
+
+    client = pipeline.make_client_from_env(pipeline.token_path())
+    try:
+        with flows.collect_lock():
+            symbols = flows.universe()[:limit]
+            typer.echo(f"symbols {len(symbols)}")
+            s = flows.collect(client, symbols, market_today("kr").date(),
+                              progress=lambda n, o: typer.echo(
+                                  f"{n}/{len(symbols)} complete {o['complete']}, "
+                                  f"not found {o['not_found']}, failed {o['failed']}"))
+    except flows.Busy as e:
+        raise pipeline.LabError(str(e)) from None
+    typer.echo(f"complete {s['complete']}, not found {s['not_found']}, failed {s['failed']}"
+               + (" | stopped after repeated failures" if s["stopped"] else ""))
+
+
 @app.command("collect-events")
 @_expected_errors
 def collect_events(market: str = typer.Option(..., help="kr | us"),

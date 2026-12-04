@@ -207,7 +207,8 @@ def test_rate_table_pinned():
     from autotrade.toss.client import RATES
     assert RATES == {"MARKET_DATA_CHART": 20, "MARKET_DATA": 15, "STOCK_ALL": 1, "STOCK": 5,
                      "ORDER_INFO": 6, "MARKET_INFO": 3, "AUTH": 5,
-                     "ACCOUNT": 1, "ASSET": 3, "ORDER_HISTORY": 3, "MARKET_INDICATOR": 3}
+                     "ACCOUNT": 1, "ASSET": 3, "ORDER_HISTORY": 3, "MARKET_INDICATOR": 3,
+                     "STOCK_TRADING_TREND": 8}
 
 
 def test_5xx_retried_with_exponential_backoff(respx_mock, client, monkeypatch):

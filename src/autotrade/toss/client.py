@@ -24,9 +24,11 @@ PRICES_PER_CALL = 200
 MAX_ORDER_PAGES = 20
 ORDERS_PER_PAGE = 100
 SYMBOL_RE = re.compile(r"[A-Za-z0-9.\-]+")
+TREND_KINDS = ("investor-trading", "short-selling", "program-trades")
 RATES = {"MARKET_DATA_CHART": 20, "MARKET_DATA": 15, "STOCK_ALL": 1, "STOCK": 5,
          "ORDER_INFO": 6, "MARKET_INFO": 3, "AUTH": 5,
-         "ACCOUNT": 1, "ASSET": 3, "ORDER_HISTORY": 3, "MARKET_INDICATOR": 3}
+         "ACCOUNT": 1, "ASSET": 3, "ORDER_HISTORY": 3, "MARKET_INDICATOR": 3,
+         "STOCK_TRADING_TREND": 8}                      # limit 10/s (X-RateLimit-Limit)
 MAX_ATTEMPTS = 5
 CANDLE_COLS = ["timestamp", "open", "high", "low", "close", "volume"]
 
@@ -203,6 +205,15 @@ class TossClient:
         if not SYMBOL_RE.fullmatch(symbol):
             raise ValueError("invalid symbol")
         return self._get("/api/v1/price-limits", "MARKET_DATA", {"symbol": symbol})
+
+    def get_trading_trend(self, symbol: str, kind: str, until: str | None = None,
+                          count: int = 100) -> dict:
+        """One newest-first page of a daily series of a Korean stock: {records, nextUntil}.
+        `kind` is investor-trading, short-selling or program-trades."""
+        if not SYMBOL_RE.fullmatch(symbol) or kind not in TREND_KINDS:
+            raise ValueError("unknown symbol or series")
+        params = {"count": count} | ({"until": until} if until else {})
+        return self._get(f"/api/v1/stocks/{symbol}/{kind}", "STOCK_TRADING_TREND", params)
 
     def get_indicator_prices(self, symbols: list[str]) -> list[dict]:
         """Current values of market indicators (e.g. KOSPI, KOSDAQ), 200 per call."""

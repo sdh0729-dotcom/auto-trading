@@ -154,10 +154,13 @@ def test_app_doc_covers_paper_trading_and_its_commands():
             "uv run lab app paper-reset --yes", "uv run lab sync", "해제", "비상 정지",
             "100,000원", "50,000원", "3,000원", "data/app/limits.json", "09:00", "15:20",
             "16:00", "10거래일", "5건",
+            "Mac과 앱이 장 시간의 절반 이상 켜져 있던 날만 세고, 오류·감시 공백이 있으면 처음부터 다시 셉니다",
+            "세는 날", "건너뜀", "처음부터 다시",
             "−3% 손절은 지정가라 급락하면 체결되지 않거나 손실이 더 클 수 있습니다",
             "모의 자동 매도는 Mac과 앱이 켜져 있을 때만 감시합니다",
     ):
         assert needed in text, needed
+    assert "8시 50분" not in text and "90%" not in text
 
 
 def test_app_doc_lists_the_labelled_assumptions():

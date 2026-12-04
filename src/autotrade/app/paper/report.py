@@ -3,20 +3,22 @@
 Pure: it takes the ledger events, the engine's sidecar data, the KRX session clock and the
 time, and changes nothing.
 
-The pass rule (global constraints "오류 0건", made precise here, never looser):
-- a KRX trading day is CONFIRMED (`covered`) when the engine's first cycle that day was at or
-  before the open, its last at or after close + 30 minutes (when the day's bars are final),
-  cycles ran in at least 90% of the continuous-trading minutes, and the day's bars were
-  processed (`eod`). Today is `pending` until then: neither counted nor a break;
-- the streak is the run of consecutive confirmed, clean KRX days, from the day the paper
-  ledger started. A day is not clean when an incident is attributed to it, or the engine's
-  record of it holds gap minutes or errors (a repeating error is one incident in the ledger).
-  An unconfirmed day breaks the streak too;
-- an incident is dated when it was written. One written on a non-trading day counts against
-  the next trading day, and ends the streak at once;
-- a qualifying buy is a filled BUY order of a streak day whose shares got a protection
-  (registered after its last fill, while still held);
-- phase 2 passes with a streak of 10 days holding at least 5 qualifying buys.
+The pass rule (global constraints "오류 0건"; controller ruling on which days count). Each KRX
+trading day since the paper ledger started is:
+- `reset`: it has an incident, or the engine's record of it holds gap minutes or errors (a
+  repeating error is one incident in the ledger), watched or not. The streak starts over;
+- `counted`: else, cycles ran in at least 50% of its continuous-trading minutes and its bars
+  were processed (`eod`: every minute with a position or pending order was then evaluated live
+  or replayed, since there are no gap minutes). Clean replay is not a failure;
+- `skipped`: else (clean, but not watched enough, or not processed yet). Neither counted nor
+  a reset;
+- `pending`: today, until its bars can have been processed. Not counted yet.
+
+An incident is dated when it was written. One written on a non-trading day counts against the
+next trading day, and ends the streak at once. A qualifying buy is a filled BUY order of a
+counted day of the streak whose shares got a protection (registered after its last fill, while
+still held). Phase 2 passes with 10 counted days since the last reset holding at least 5
+qualifying buys.
 
 Unfilled stops (a stop order that did not fill when it triggered) are shown, not incidents.
 """
@@ -34,20 +36,24 @@ from autotrade.app.paper.ledger import KST, Ledger, kst_day
 from autotrade.app.paper.market import KrSession
 
 PASS_DAYS, PASS_BUYS = 10, 5
-COVERED_PERCENT = 90                       # of the continuous-trading minutes
+LIVE_PERCENT = 50                          # of the continuous-trading minutes
 PENDING_MARGIN = timedelta(minutes=5)      # today stays "pending" this long after settling
 SHOWN_DETAILS = 20
 KIND_LABELS = {"engine_error": "엔진 오류", "unprotected": "보호 없이 방치",
                "reconcile_mismatch": "장부 불일치", "monitoring_gap": "감시 공백"}
 WEEKDAYS = "월화수목금토일"
+STATUS_TEXT = {"counted": "세는 날", "reset": "처음부터 다시", "skipped": "건너뜀",
+               "pending": "진행 중", "closed": "휴장일"}
+RULE = ("Mac과 앱이 장 시간의 절반 이상 켜져 있던 날만 세고, 오류·감시 공백이 있으면 "
+        "처음부터 다시 셉니다")
 
 
 @dataclass
 class DayRow:
     day: date
     trading: bool
-    status: str = "closed"                 # covered | uncovered | pending | closed
-    why: str = ""                          # why it is not confirmed
+    status: str = "closed"                 # counted | reset | skipped | pending | closed
+    why: str = ""                          # the reason, in Korean
     incidents: dict = field(default_factory=dict)
     buys: int = 0
     protected_buys: int = 0
@@ -55,7 +61,7 @@ class DayRow:
     unfilled_stops: int = 0
     gap_minutes: int = 0
     errors: int = 0
-    counted: bool = False                  # part of the current streak
+    in_streak: bool = False                # one of the days counted since the last reset
 
 
 @dataclass
@@ -129,33 +135,43 @@ def _facts(events: list[dict]) -> _Facts:
     return f
 
 
-def _judge(row: DayRow, engine_data: dict, session: KrSession, now: datetime) -> None:
-    """Set the day's status (covered / uncovered / pending) and why."""
+def _judge(row: DayRow, carried: bool, engine_data: dict, session: KrSession,
+           now: datetime) -> None:
+    """Set a trading day's status and why. `carried`: an incident or error of the non-trading
+    days before it counts against it."""
     day = row.day
+    bad = []
+    if row.incidents:
+        bad.append("사고 " + ", ".join(f"{KIND_LABELS.get(k, k)} {n}건"
+                                     for k, n in sorted(row.incidents.items())))
+    if row.errors:
+        bad.append(f"엔진 오류 {row.errors}회")
+    if row.gap_minutes:
+        bad.append(f"감시 공백 {row.gap_minutes}분")
+    if carried:
+        bad.append("앞선 휴장일에 기록된 사고·오류")
+    if bad:
+        row.status, row.why = "reset", ", ".join(bad)
+        return
     hours = session.for_day(day)
     cover = engine_data.get("days", {}).get(day.isoformat(), {}).get("_engine", {})
-    settled = hours.close + AUCTION_SETTLE + BAR_GRACE
-    eod = engine_data.get("eod")
     expected = len(continuous_minutes(session, hours.open, hours.continuous_end))
-    why = []
-    if not cover:
-        why.append("앱이 감시한 기록 없음")
-    else:
-        if datetime.fromisoformat(cover["first"]) > hours.open:
-            why.append(f"장 시작({hours.open:%H:%M}) 뒤에 켜짐")
-        if datetime.fromisoformat(cover["last"]) < settled:
-            why.append(f"{settled:%H:%M} 전에 꺼짐")
-        minutes = cover.get("session_minutes", 0)
-        if minutes * 100 < expected * COVERED_PERCENT:
-            why.append(f"정규장 {expected}분 중 {minutes}분만 감시")
-    if eod is None or date.fromisoformat(eod) < day:
-        why.append("장 마감 처리 전")
-    if not why:
-        row.status = "covered"
+    minutes = cover.get("session_minutes", 0)
+    eod = engine_data.get("eod")
+    watched = minutes * 100 >= expected * LIVE_PERCENT
+    processed = eod is not None and date.fromisoformat(eod) >= day
+    seen = f"정규장 {expected}분 중 {minutes}분 감시"
+    settled = hours.close + AUCTION_SETTLE + BAR_GRACE
+    if watched and processed:
+        row.status, row.why = "counted", seen
     elif day == now.astimezone(KST).date() and now < settled + PENDING_MARGIN:
-        row.status = "pending"
+        row.status, row.why = "pending", f"{seen}, 장 마감 처리 전"
+    elif not cover:
+        row.status, row.why = "skipped", "앱이 감시한 기록 없음"
+    elif not watched:
+        row.status, row.why = "skipped", f"{seen}(절반 미만)"
     else:
-        row.status, row.why = "uncovered", ", ".join(why)
+        row.status, row.why = "skipped", f"{seen}, 장 마감 처리 전(앱을 켜면 처리합니다)"
 
 
 def build_report(events: list[dict], engine_data: dict, session: KrSession,
@@ -170,8 +186,8 @@ def build_report(events: list[dict], engine_data: dict, session: KrSession,
         incidents.setdefault(at.date(), Counter())[kind] += 1
 
     days: list[DayRow] = []
-    run: list[DayRow] = []                  # the confirmed clean days of the streak
-    unattributed = False                    # an incident not yet given to a trading day
+    run: list[DayRow] = []                  # the counted days since the last reset
+    carried = False                         # from non-trading days, not yet given to a day
     day = first
     while day <= today:
         trading = session.for_day(day) is not None
@@ -185,22 +201,22 @@ def build_report(events: list[dict], engine_data: dict, session: KrSession,
         row.gap_minutes = sum(v.get("gap_minutes", 0) for k, v in per_symbol.items()
                               if k != "_engine")
         row.errors = per_symbol.get("_engine", {}).get("errors", 0)
-        unattributed = unattributed or bool(row.incidents)
         if trading:
-            _judge(row, engine_data, session, now)
-            dirty = unattributed or row.gap_minutes or row.errors
-            unattributed = False
-            if dirty or row.status == "uncovered":
+            _judge(row, carried, engine_data, session, now)
+            carried = False
+            if row.status == "reset":
                 run = []
-            elif row.status == "covered":
+            elif row.status == "counted":
                 run.append(row)
-        if trading or row.incidents:
+        else:
+            carried = carried or bool(row.incidents or row.errors or row.gap_minutes)
+        if trading or row.incidents or row.errors:
             days.append(row)
         day += timedelta(days=1)
-    if unattributed:                        # e.g. written on the weekend: ends it now
+    if carried:                             # e.g. written on the weekend: ends it now
         run = []
     for row in run:
-        row.counted = True
+        row.in_streak = True
     buys = sum(r.protected_buys for r in run)
     return Report(now, days, len(run), buys, len(run) >= PASS_DAYS and buys >= PASS_BUYS,
                   sorted(facts.incidents, key=lambda i: i[0]))
@@ -211,29 +227,18 @@ def _day(day: date) -> str:
 
 
 def _line(row: DayRow) -> str:
-    if not row.trading:
-        state = "휴장일"
-    elif row.status == "covered":
-        state = "확인됨"
-    elif row.status == "pending":
-        state = "진행 중"
+    if row.trading:
+        parts = [_day(row.day), f"{STATUS_TEXT[row.status]}({row.why})"]
     else:
-        state = f"확인 안 됨({row.why})"
-    parts = [_day(row.day), state]
-    if row.incidents:
-        parts.append("사고: " + ", ".join(f"{KIND_LABELS.get(k, k)} {n}"
-                                        for k, n in sorted(row.incidents.items())))
-    else:
-        parts.append("사고 없음")
+        parts = [_day(row.day), "휴장일(여기의 사고·오류는 다음 거래일에 셉니다)"]
+        if row.incidents:
+            parts.append("사고: " + ", ".join(f"{KIND_LABELS.get(k, k)} {n}"
+                                            for k, n in sorted(row.incidents.items())))
     parts.append(f"매수 {row.buys}건(보호 {row.protected_buys}건)")
     parts.append(f"보호 등록 {row.protections}회")
     parts.append(f"손절 미체결 {row.unfilled_stops}건")
-    if row.gap_minutes:
-        parts.append(f"감시 못 한 시간 {row.gap_minutes}분")
-    if row.errors:
-        parts.append(f"엔진 오류 발생 {row.errors}회")
-    if row.counted:
-        parts.append("[연속에 포함]")
+    if row.in_streak:
+        parts.append("[합계에 포함]")
     return " · ".join(parts)
 
 
@@ -248,16 +253,15 @@ def render(report: Report) -> str:
         out.extend(f"  {at:%m-%d %H:%M} {KIND_LABELS.get(kind, kind)}: {detail}"
                    for at, kind, detail in report.details[-SHOWN_DETAILS:])
     out += ["",
-            f"연속 무사고 거래일 {report.streak} / {PASS_DAYS}",
-            f"그 기간의 보호 매도가 걸린 모의 매수 {report.buys} / {PASS_BUYS}",
+            f"세는 거래일(마지막으로 처음부터 다시 센 뒤) {report.streak} / {PASS_DAYS}",
+            f"그 날들의 보호 매도가 걸린 모의 매수 {report.buys} / {PASS_BUYS}",
             "판정: 통과" if report.passed else "판정: 아직 통과가 아닙니다"]
     if report.passed:
         out.append("통과해도 실전 주문은 켜지지 않습니다. 실전 주문 기능은 아직 없습니다.")
     out += ["",
-            "기준: 앱이 장 시작 전부터 장 마감 30분 뒤까지 켜져 있고 정규장 시간의 90% 이상을 "
-            "감시한 날만 '확인됨'입니다.",
-            "사고가 있거나 확인 안 된 거래일이 끼면 0일부터 다시 셉니다. 손절 미체결은 사고가 "
-            "아닙니다."]
+            f"기준: {RULE}.",
+            "건너뛴 날은 세지도, 처음부터 다시 세지도 않습니다. 그 날의 매수는 세지 않습니다.",
+            "손절 미체결은 사고가 아닙니다."]
     return "\n".join(out)
 
 

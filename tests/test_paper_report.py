@@ -33,6 +33,8 @@ def trading_days(n, start=FIRST):
 
 
 DAYS = trading_days(14)
+RULE = ("Mac과 앱이 장 시간의 절반 이상 켜져 있던 날만 세고, 오류·감시 공백이 있으면 "
+        "처음부터 다시 셉니다")
 
 
 def t(day, h, m, s=0):
@@ -187,7 +189,7 @@ def test_an_incident_written_on_a_weekend_counts_against_the_next_trading_day(en
     r = env.run()
     assert r.streak == 12 - 4                  # Monday is dirty too
     assert row(r, saturday).incidents == {"reconcile_mismatch": 1}
-    assert not row(r, monday).counted
+    assert row(r, monday).status == "reset" and "휴장일" in row(r, monday).why
 
 
 def test_a_weekend_incident_resets_before_monday_arrives(env):
@@ -198,65 +200,94 @@ def test_a_weekend_incident_resets_before_monday_arrives(env):
     assert (r.streak, r.buys) == (0, 0)
 
 
-def test_an_unwatched_trading_day_breaks_the_streak(env):
-    for day in DAYS[:12]:
-        if day != DAYS[5]:
-            env.watched(day)
-    env.buy(DAYS[0])
-    r = env.run()
-    assert r.streak == 6
-    assert row(r, DAYS[5]).status == "uncovered" and not row(r, DAYS[0]).counted
+# --- the three statuses ------------------------------------------------------------------
+
+def live(env, day, minutes, *, eod=True):
+    """The engine ran live in the first `minutes` continuous minutes of `day` only."""
+    s = SESSION.for_day(day)
+    for m in continuous_minutes(SESSION, s.open, s.continuous_end)[:minutes]:
+        env.file.step_done(m - timedelta(seconds=30), in_session=True)
+    if eod:
+        env.file.eod = day
+    env.file.save()
 
 
 @pytest.mark.parametrize("how", [
-    {"start": (9, 1)},                          # started after the open
-    {"end": (15, 45)},                          # off before the day was settled
-    {"skip": (11,)},                            # asleep for an hour of the session
-    {"eod": False},                             # the day's bars never came through
+    {},
+    {"start": (11, 0)},                         # on late, still most of the session
+    {"end": (15, 45)},                          # off after the close, processed later
+    {"skip": (11,)},                            # asleep for an hour: replayed, no gap
 ])
-def test_what_makes_a_day_unwatched(env, how):
+def test_a_clean_day_watched_for_half_the_session_counts(env, how):
+    env.watched(DAYS[0], **how)
+    env.buy(DAYS[0])
+    r = env.run()
+    assert row(r, DAYS[0]).status == "counted" and row(r, DAYS[0]).why
+    assert (r.streak, r.buys) == (1, 1)
+
+
+@pytest.mark.parametrize("minutes,status", [(190, "counted"), (189, "skipped")])
+def test_half_of_the_continuous_minutes_is_the_line(env, minutes, status):
+    live(env, DAYS[0], minutes)
+    env.buy(DAYS[0])
+    assert row(env.run(), DAYS[0]).status == status
+
+
+@pytest.mark.parametrize("how", ["not at all", "too little", "not processed"])
+def test_a_clean_day_not_watched_enough_is_skipped(env, how):
+    """Neither counted nor a reset, and its buys do not count."""
     env.watched(DAYS[0])
     env.buy(DAYS[0])
-    env.watched(DAYS[1], **how)
+    if how == "too little":
+        env.watched(DAYS[1], skip=(9, 10, 11, 12))
+        env.buy(DAYS[1])
+    elif how == "not processed":
+        env.watched(DAYS[1], eod=False)
+        env.buy(DAYS[1])
+    else:
+        env.buy(DAYS[1])
     r = env.run(t(DAYS[1], 17, 0))
-    assert row(r, DAYS[1]).status == "uncovered" and row(r, DAYS[1]).why
-    assert r.streak == 0
+    assert row(r, DAYS[1]).status == "skipped" and row(r, DAYS[1]).why
+    assert not row(r, DAYS[1]).in_streak and row(r, DAYS[0]).in_streak
+    assert (r.streak, r.buys) == (1, 1)
 
 
-def test_a_short_pause_keeps_the_day(env):
-    s = SESSION.for_day(DAYS[0])
-    env.file.step_done(t(DAYS[0], 8, 0), in_session=False)
-    minutes = continuous_minutes(SESSION, s.open, s.continuous_end)
-    for m in minutes[20:]:                      # 20 of 380 minutes missed
-        env.file.step_done(m - timedelta(seconds=30), in_session=True)
-    env.file.step_done(t(DAYS[0], 16, 5), in_session=False)
-    env.file.eod = DAYS[0]
+def test_ten_counted_days_pass_around_a_skipped_one(env):
+    clean_run(env, [d for d in DAYS[:11] if d != DAYS[7]])
+    r = env.run()
+    assert row(r, DAYS[7]).status == "skipped"
+    assert (r.streak, r.passed) == (10, True)
+
+
+@pytest.mark.parametrize("what", ["incident", "gap_minutes", "errors"])
+@pytest.mark.parametrize("watched", [True, False])
+def test_an_incident_gap_or_error_resets_even_on_a_day_not_watched(env, what, watched):
+    """A repeating error is one incident in the ledger and a failed incident write is none:
+    the day's own record resets too."""
+    clean_run(env, DAYS[:3])
+    day = DAYS[3]
+    if watched:
+        env.watched(day)
+    if what == "incident":
+        env.incident(t(day, 11, 0))
+    elif what == "gap_minutes":
+        env.file.count(day, SYM, "gap_minutes", 4)
+    else:
+        env.file.mark_error(t(day, 11, 0))
+    env.file.eod = day
     env.file.save()
-    env.buy(DAYS[0])
-    assert env.run().streak == 1
+    r = env.run(t(day, 17, 0))
+    assert row(r, day).status == "reset" and row(r, day).why
+    assert (r.streak, r.buys) == (0, 0)
 
 
-def test_today_in_progress_is_neither_counted_nor_a_break(env):
+def test_today_in_progress_is_neither_counted_nor_a_reset(env):
     clean_run(env, DAYS[:3])
     env.watched(DAYS[3], end=(15, 0), eod=False)
     env.buy(DAYS[3])
     r = env.run(t(DAYS[3], 15, 0))
     assert row(r, DAYS[3]).status == "pending"
     assert (r.streak, r.buys) == (3, 3)
-
-
-@pytest.mark.parametrize("what", ["gap_minutes", "errors"])
-def test_gap_minutes_or_engine_errors_in_the_sidecar_make_a_day_unclean(env, what):
-    """A repeating error is one incident in the ledger and a failed incident write is none:
-    the day's own record still breaks the streak."""
-    clean_run(env, DAYS[:3])
-    if what == "gap_minutes":
-        env.file.count(DAYS[1], SYM, "gap_minutes", 4)
-    else:
-        env.file.mark_error(t(DAYS[1], 11, 0))
-    env.file.save()
-    r = env.run()
-    assert r.streak == 1 and not row(r, DAYS[1]).counted
 
 
 def test_unfilled_stops_are_reported_but_are_not_incidents(env):
@@ -291,10 +322,10 @@ def test_no_ledger_yet(env):
 
 
 def test_render_shows_the_days_totals_verdict_and_rule(env):
-    clean_run(env, DAYS[:10])
-    env.incident(t(DAYS[9], 16, 30), "monitoring_gap", "[key] 005930 감시 공백 내용")
+    clean_run(env, [d for d in DAYS[:11] if d != DAYS[1]])
+    env.incident(t(DAYS[10], 16, 30), "monitoring_gap", "[key] 005930 감시 공백 내용")
     text = report.render(env.run())
-    for needed in ("12-02(수)", "감시 공백", "연속 무사고 거래일 0 / 10", "보호 매도가 걸린 모의 매수 0 / 5",
+    for needed in ("12-02(수)", "세는 날", "건너뜀", "처음부터 다시", "앱이 감시한 기록 없음", RULE, "감시 공백", "세는 거래일(마지막으로 처음부터 다시 센 뒤) 0 / 10", "보호 매도가 걸린 모의 매수 0 / 5",
                    "아직 통과가 아닙니다", "005930 감시 공백 내용", "손절 미체결"):
         assert needed in text, needed
     assert "[key]" not in text

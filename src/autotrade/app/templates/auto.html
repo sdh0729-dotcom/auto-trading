@@ -45,7 +45,7 @@
     {% for p in protections %}
     <li>
       <div class="line"><strong>{{ p.name }}</strong> <span>{{ p.record.quantity|shares }}</span></div>
-      <div class="line muted"><span>익절 감시가 {{ p.record.first.trigger_price|won }}</span> <span>손절 감시가 {{ p.record.second.trigger_price|won }} (주문가 {{ p.record.second.order_price|won }})</span></div>
+      <div class="line muted"><span>익절 감시 가격 {{ p.record.first.trigger_price|won }}</span> <span>손절 감시 가격 {{ p.record.second.trigger_price|won }} (주문가 {{ p.record.second.order_price|won }})</span></div>
       <div class="line muted"><span>{{ "발동됨" if p.record.status == "ORDERED" else "감시 중" }}</span> <span>만료 {{ p.record.expire_date.isoformat() }}</span></div>
     </li>
     {% endfor %}

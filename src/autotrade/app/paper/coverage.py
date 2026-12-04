@@ -7,14 +7,18 @@ has no event for:
   there.
 - `limits`: the day price limits fetched per KRX day and symbol, so a replay of an earlier
   day (after a restart) still uses that day's real limits. Never today's for another day.
-- `days`: per KRX day and symbol the bars applied, live prices applied and gap minutes (for
-  the report), plus under `_engine` the engine's steps that day (`steps`, `first`, `last`),
+- `days`: per KRX day and symbol the bars applied, live prices applied, gap minutes and
+  no-trade minutes (a minute between returned bars without a bar of its own, but with a live
+  price applied for the symbol in it: evaluated, not a gap) (for the report), plus under `_engine` the engine's steps that day (`steps`, `first`, `last`),
   the distinct continuous-trading minutes it ran in (`session_minutes`) and the errors it
   hit (`errors`, counted every time, also when the ledger already has the incident).
 - `exits`: the stop / take fractions chosen when a symbol was bought (new buys only; the
   current fractions are in `data/app/settings.json`).
 - `gap_open`: per symbol the KST day of the gap episode still open (no bar applied since):
   further missing minutes extend it (coverage counts grow) without a new incident.
+- `live_minutes`: per symbol the bar END times (after the cursor) in which a live price was
+  applied. Only this record makes a bar-less minute "evaluated"; it is saved with the cycle,
+  so a restart can never turn a gap into an evaluated minute.
 - `unprotected`: per symbol the start of the current unprotected episode and whether it was
   reported; `eod`: the last day `end_of_day` ran; `last_step`: the last cycle's time.
 
@@ -87,7 +91,7 @@ def continuous_seconds(session: KrSession, a: datetime, b: datetime) -> float:
 
 def _empty() -> dict:
     return {"version": 1, "cursors": {}, "limits": {}, "days": {}, "exits": {},
-            "unprotected": {}, "gap_open": {}, "eod": None,
+            "unprotected": {}, "gap_open": {}, "live_minutes": {}, "eod": None,
             "last_step": None}
 
 
@@ -139,6 +143,29 @@ class EngineFile:
         for sym in list(self.data["gap_open"]):
             if sym not in keep:
                 del self.data["gap_open"][sym]      # a new watch starts a new episode
+        for sym in list(self.data["live_minutes"]):
+            if sym not in keep:
+                del self.data["live_minutes"][sym]
+
+    # -- live minutes
+    def mark_live(self, symbol: str, end: datetime) -> None:
+        """A live price was applied for `symbol` inside the bar ending at `end`."""
+        got = self.data["live_minutes"].setdefault(symbol, [])
+        v = end.isoformat()
+        if v not in got:
+            got.append(v)
+
+    def live_minutes(self, symbol: str) -> set[datetime]:
+        return {datetime.fromisoformat(v) for v in self.data["live_minutes"].get(symbol, [])}
+
+    def prune_live(self, symbol: str, upto: datetime) -> None:
+        """Minutes at or before the cursor are judged: forget them."""
+        keep = [v for v in self.data["live_minutes"].get(symbol, [])
+                if datetime.fromisoformat(v) > upto]
+        if keep:
+            self.data["live_minutes"][symbol] = keep
+        else:
+            self.data["live_minutes"].pop(symbol, None)
 
     # -- limits
     def limits(self, symbol: str, day: date) -> tuple[int, int] | None:
@@ -161,10 +188,12 @@ class EngineFile:
     # -- coverage
     def _cov(self, day: date, symbol: str) -> dict:
         per = self.data["days"].setdefault(day.isoformat(), {})
-        return per.setdefault(symbol, {"bars": 0, "live": 0, "gap_minutes": 0})
+        return per.setdefault(symbol, {"bars": 0, "live": 0, "gap_minutes": 0,
+                                           "no_trade_minutes": 0})
 
     def count(self, day: date, symbol: str, key: str, n: int = 1) -> None:
-        self._cov(day, symbol)[key] += n
+        cov = self._cov(day, symbol)
+        cov[key] = cov.get(key, 0) + n      # older files lack the newer keys
 
     def _engine_day(self, at: datetime) -> dict:
         per = self.data["days"].setdefault(at.astimezone(KST).date().isoformat(), {})

@@ -490,7 +490,7 @@ class PaperBroker:
                     return []
             if not request.first.trigger_price > cur > request.second.trigger_price:
                 raise BrokerError("invalid-request",
-                                  f"현재가 {cur:,}원이 감시가 범위(손절 "
+                                  f"현재가 {cur:,}원이 감시 가격 범위(손절 "
                                   f"{request.second.trigger_price:,}원 ~ 익절 "
                                   f"{request.first.trigger_price:,}원) 밖이라 보호 매도를 "
                                   "걸 수 없습니다.", field="price_range")

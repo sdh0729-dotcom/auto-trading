@@ -540,3 +540,16 @@ def test_app_help_lists_the_commands():
     r = cli("--help")
     for command in ("stop", "resume", "paper-report", "paper-reset"):
         assert command in r.output, command
+
+
+def test_minutes_without_a_trade_are_shown_and_do_not_reset(env):
+    clean_run(env, DAYS[:3])
+    day = DAYS[3]
+    env.watched(day)
+    env.file.count(day, SYM, "no_trade_minutes", 2)
+    env.file.eod = day
+    env.file.save()
+    r = env.run(t(day, 17, 0))
+    assert row(r, day).status == "counted"
+    assert row(r, day).no_trade_minutes == 2
+    assert "거래 없던 분 2분" in report.render(r)

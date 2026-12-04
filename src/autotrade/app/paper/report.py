@@ -63,6 +63,7 @@ class DayRow:
     protections: int = 0
     unfilled_stops: int = 0
     gap_minutes: int = 0
+    no_trade_minutes: int = 0              # no bar (no trade, a halt) but watched live: fine
     errors: int = 0
     in_streak: bool = False                # one of the days counted since the last reset
 
@@ -151,7 +152,7 @@ def _judge(row: DayRow, carried: bool, engine_data: dict, session: KrSession,
     if row.errors:
         bad.append(f"엔진 오류 {row.errors}회")
     if row.gap_minutes:
-        bad.append(f"감시 공백 {row.gap_minutes}분")
+        bad.append(f"감시하지 못한 분 {row.gap_minutes}분")
     if carried:
         bad.append("앞선 휴장일에 기록된 사고·오류")
     if bad:
@@ -203,6 +204,8 @@ def build_report(events: list[dict], engine_data: dict, session: KrSession,
         per_symbol = engine_data.get("days", {}).get(day.isoformat(), {})
         row.gap_minutes = sum(v.get("gap_minutes", 0) for k, v in per_symbol.items()
                               if k != "_engine")
+        row.no_trade_minutes = sum(v.get("no_trade_minutes", 0) for k, v in per_symbol.items()
+                                   if k != "_engine")
         row.errors = per_symbol.get("_engine", {}).get("errors", 0)
         if trading:
             _judge(row, carried, engine_data, session, now)
@@ -247,6 +250,8 @@ def _line(row: DayRow) -> str:
     parts.append(f"매수 {row.buys}건(보호 {row.protected_buys}건)")
     parts.append(f"보호 등록 {row.protections}회")
     parts.append(f"손절 미체결 {row.unfilled_stops}건")
+    if row.no_trade_minutes:
+        parts.append(f"거래 없던 분 {row.no_trade_minutes}분(현재가로 감시함, 공백 아님)")
     if row.in_streak:
         parts.append("[합계에 포함]")
     return " · ".join(parts)

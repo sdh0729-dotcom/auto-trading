@@ -750,7 +750,7 @@ def test_a_last_bar_that_never_comes_becomes_a_gap_after_three_minutes(env):
 
 def test_a_hole_before_a_later_bar_is_a_gap_at_once(env):
     env.hold_limit()
-    env.step(10, 4, 30)
+    env.step(10, 3, 30)                           # no live price inside 10:04:00-10:04:59
     del env.client.bars[STOCK][t(10, 5)]
     env.step(10, 7, 30)                           # 10:06 and 10:07 came, 10:05 never will
     gaps = env.incidents("monitoring_gap")
@@ -1189,3 +1189,93 @@ def test_the_error_of_a_failed_cycle_is_saved(env, monkeypatch):
     env.engine.run(env.stop_event)
     saved = json.loads((env.tmp / "engine.json").read_text())
     assert saved["days"][DAY.isoformat()]["_engine"]["errors"] == 1
+
+
+# --- a minute without a trade, watched with live prices ---------------------------------
+
+def _hole_at_10_30(env):
+    """The 10:30 bar (10:29:00-10:29:59) has no trade: the bars on both sides exist."""
+    env.hold_limit()
+    del env.client.bars[STOCK][t(10, 30)]
+
+
+def test_a_minute_without_a_trade_but_with_live_prices_is_not_a_gap(env):
+    _hole_at_10_30(env)
+    seen = []
+    orig = env.engine.broker.on_price
+    env.engine.broker.on_price = lambda s, p, at: (seen.append(at), orig(s, p, at))[1]
+    run_steps(env, t(9, 8), t(10, 40), every=10)
+    assert [a for a in seen if t(10, 29) <= a < t(10, 30)]       # live during the hole
+    assert not env.incidents("monitoring_gap")
+    cov = env.engine.coverage(DAY)[STOCK]
+    assert cov["gap_minutes"] == 0 and cov["no_trade_minutes"] == 1
+
+
+def test_a_minute_without_a_trade_and_without_live_prices_is_a_gap(env):
+    _hole_at_10_30(env)
+    run_steps(env, t(9, 8), t(10, 28, 50), every=10)
+    del env.client.price[STOCK]                  # no live price during 10:29
+    run_steps(env, t(10, 29), t(10, 29, 50), every=10)
+    env.client.price[STOCK] = 10000
+    run_steps(env, t(10, 30), t(10, 40), every=10)
+    gaps = env.incidents("monitoring_gap")
+    assert len(gaps) == 1 and "10:30" in gaps[0].detail
+    cov = env.engine.coverage(DAY)[STOCK]
+    assert cov["gap_minutes"] == 1 and cov.get("no_trade_minutes", 0) == 0
+
+
+def test_live_minutes_survive_a_restart(env):
+    _hole_at_10_30(env)
+    run_steps(env, t(9, 8), t(10, 30, 10), every=10)
+    env.engine.release()
+    env.engine = env.new_engine()                # restarted before the hole is judged
+    run_steps(env, t(10, 31, 30), t(10, 40), every=10)
+    assert not env.incidents("monitoring_gap")
+    assert env.engine.coverage(DAY)[STOCK]["no_trade_minutes"] == 1
+
+
+def test_a_restart_never_turns_a_gap_into_an_evaluated_minute(env):
+    """Without a stored live minute (only the day's live counter), the hole stays a gap."""
+    _hole_at_10_30(env)
+    run_steps(env, t(9, 8), t(10, 30, 10), every=10)
+    env.engine.release()
+    saved = json.loads((env.tmp / "engine.json").read_text())
+    saved.pop("live_minutes", None)
+    (env.tmp / "engine.json").write_text(json.dumps(saved))
+    env.engine = env.new_engine()
+    run_steps(env, t(10, 31, 30), t(10, 40), every=10)
+    assert len(env.incidents("monitoring_gap")) == 1
+
+
+def test_alerts_name_the_stock(tmp_path):
+    env = Env(tmp_path)
+    env.engine.release()
+    broker = PaperBroker(env.led, env.costs, env.session, clock=env.clock)
+    env.engine = Engine(broker, env.led, env.client, env.session, env.clock, env.sleep,
+                        state_path=tmp_path / "engine.json", lock_path=tmp_path / "engine.lock",
+                        rates=CostRates.from_market(env.mc, lambda s: PRODUCTS[s]),
+                        limits_loader=lambda: Limits(),
+                        names=lambda s: {STOCK: "삼성전자"}.get(s))
+    env.engine.acquire()
+    env.hold_limit()
+    del env.client.price[STOCK]
+    env.step(9, 8)
+    alerts = env.engine.status()["alerts"]
+    assert any(a.startswith("삼성전자 (005930) 현재가") for a in alerts), alerts
+    env.engine.release()
+
+
+def test_alerts_fall_back_to_the_code(env):
+    env.hold_limit()
+    del env.client.price[STOCK]
+    env.step(9, 8)
+    assert any(a.startswith("005930 현재가") for a in env.engine.status()["alerts"])
+
+
+def test_two_quiet_minutes_in_a_row_with_live_prices_are_not_a_gap(env):
+    env.hold_limit()
+    del env.client.bars[STOCK][t(10, 30)]
+    del env.client.bars[STOCK][t(10, 31)]
+    run_steps(env, t(9, 8), t(10, 40), every=10)
+    assert not env.incidents("monitoring_gap")
+    assert env.engine.coverage(DAY)[STOCK]["no_trade_minutes"] == 2

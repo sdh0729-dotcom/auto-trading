@@ -25,7 +25,7 @@
   <h1>보호 매도 취소 확인</h1>
   <p class="line"><strong>{{ stock_name }}</strong> <span class="muted">{{ cancelled.symbol }}</span></p>
   <p class="line"><span>매도 {{ cancelled.remaining|shares }}</span> <span>지정가 {{ cancelled.price|won }}</span></p>
-  <p class="error">보호 매도(손절·익절) 주문입니다. 취소하면 보호가 풀립니다. 가격이 감시가 범위 안이면 엔진이 보호 매도를 다시 겁니다.</p>
+  <p class="error">보호 매도(손절·익절) 주문입니다. 취소하면 보호가 풀립니다. 가격이 감시 가격 범위 안이면 엔진이 보호 매도를 다시 겁니다.</p>
   <form method="post" action="/orders/confirm">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="token" value="{{ token }}">
@@ -65,8 +65,8 @@
   <p class="line"><span>{{ "예상 필요 금액" if order.side == "BUY" else "예상 받을 금액" }}</span> <strong>{{ estimate.total|won }}</strong></p>
   {% if order.side == "BUY" %}
   {% if estimate.protection %}
-  <p class="line"><span>익절 감시가(+{{ take_percent }}%)</span> <strong class="up">{{ estimate.protection.take_trigger|won }}</strong></p>
-  <p class="line"><span>손절 감시가(−{{ stop_percent }}%)</span> <strong class="down">{{ estimate.protection.stop_trigger|won }}</strong></p>
+  <p class="line"><span>익절 감시 가격(+{{ take_percent }}%)</span> <strong class="up">{{ estimate.protection.take_trigger|won }}</strong></p>
+  <p class="line"><span>손절 감시 가격(−{{ stop_percent }}%)</span> <strong class="down">{{ estimate.protection.stop_trigger|won }}</strong></p>
   <p class="line"><span>손절 주문가</span> <span>{{ estimate.protection.stop_price|won }}</span></p>
   <p class="muted">실제 보호 매도 가격은 체결 평균가로 다시 계산합니다.</p>
   {% else %}

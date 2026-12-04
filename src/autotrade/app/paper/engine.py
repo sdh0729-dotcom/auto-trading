@@ -19,7 +19,9 @@ Each cycle (`step`, every 10 s in continuous trading and the closing auction, 60
    minutes (the non-NXT 15:30 bar may change until 16:00), both in one go, so a revised 15:30
    bar is never sent after 15:31. Older bars are never sent again. Gaps (`monitoring_gap`,
    the cursor then moves past them): a continuous minute missing BEFORE the last returned
-   bar (a hole that will not be filled), a missing minute AFTER it once it is older than
+   bar (a hole that will not be filled) unless a live price was applied for the symbol in
+   that minute (saved in `live_minutes`: a minute without a trade or in a halt, evaluated
+   live, counted as `no_trade_minutes`, no incident), a missing minute AFTER it once it is older than
    `GAP_AFTER` (until then it may only be late: the cursor waits before it and live prices
    stay off for the symbol), every missing minute of a STALLED feed (the first missing
    minute after the newest bar is older than `GAP_AFTER` (never judged from the old cursor,
@@ -161,6 +163,13 @@ def add_months(day: date, months: int) -> date:
     return date(y, m, min(day.day, calendar.monthrange(y, m)[1]))
 
 
+def _stored_name(symbol: str) -> str | None:
+    """The stored Korean name of a stock (the same cached list the pages use), or None."""
+    from autotrade.app.stocks import lookup
+    found = lookup(symbol)
+    return found["name"] if found else None
+
+
 def _labels(codes: list[str]) -> list[str]:
     """Korean labels of warning codes; every code refuses a buy (unknown ones too)."""
     from autotrade.app.stocks import VI_LABEL, WARNING_LABELS
@@ -211,7 +220,8 @@ class Engine:
                  clock: Callable[[], datetime], sleep: Callable[[float], object], *,
                  state_path: str | Path | None = None, lock_path: str | Path | None = None,
                  rates: CostRates | None = None, limits_loader=load_limits,
-                 settings_path: str | Path | None = None):
+                 settings_path: str | Path | None = None,
+                 names: Callable[[str], str | None] | None = None):
         self.broker, self.ledger, self.client, self.session = broker, ledger, client, session
         self.clock, self.sleep = clock, sleep
         self.lock_path = Path(lock_path) if lock_path is not None else lock_path_default()
@@ -221,6 +231,7 @@ class Engine:
         self._rates = rates or CostRates.from_market(broker.costs.market,
                                                      broker.costs.product_of)
         self._limits_loader = limits_loader
+        self._names = names if names is not None else _stored_name
         self._lock = threading.RLock()
         self._fd: int | None = None
         self._busy = False
@@ -240,6 +251,14 @@ class Engine:
         if self.file.error:
             self._alerts["file"] = self.file.error
         self._snapshot()
+
+    def _name(self, symbol: str) -> str:
+        """`이름 (코드)` for the pages; the code alone when no stored name is known."""
+        try:
+            name = self._names(symbol)
+        except Exception:
+            name = None
+        return f"{name} ({symbol})" if name and name != symbol else symbol
 
     # --- the engine lock ------------------------------------------------------------------
 
@@ -432,7 +451,7 @@ class Engine:
 
     def _limits_missing(self, symbol: str, day: date) -> None:
         self._alerts[f"limits:{symbol}"] = (
-            f"{symbol} {day:%m-%d} 가격 제한폭을 받지 못했습니다. 손절 주문이 체결되지 않을 수 "
+            f"{self._name(symbol)} {day:%m-%d} 가격 제한폭을 받지 못했습니다. 손절 주문이 체결되지 않을 수 "
             "있어 계속 다시 받습니다.")
         self._incident("engine_error", f"{symbol} {day} 가격 제한폭을 받지 못해 손절 체결을 "
                        "평가할 수 없습니다", key=f"limits {symbol} {day}")
@@ -486,12 +505,13 @@ class Engine:
             got = self._fetch(symbol, cursor, target)
         except Exception as e:
             first = self._fail_since.setdefault(symbol, now)
-            self._alerts[key] = f"{symbol} 1분봉을 받지 못해 감시가 늦어지고 있습니다(다시 시도 중)."
+            self._alerts[key] = f"{self._name(symbol)} 1분봉을 받지 못해 감시가 늦어지고 있습니다(다시 시도 중)."
             if now - first < GAP_AFTER:
                 return False
             self._gap(symbol, continuous_minutes(self.session, cursor, target),
                       f"1분봉 조회 실패 {type(e).__name__}")
             self.file.set_cursor(symbol, target)
+            self.file.prune_live(symbol, target)
             self._fail_since.pop(symbol, None)
             return True
         self._fail_since.pop(symbol, None)
@@ -521,6 +541,7 @@ class Engine:
         upto = waiting[0] - MINUTE if waiting else target
         done = cursor
         applied: datetime | None = None
+        stale: list[datetime] = []
         checked: set[date] = set()
         try:
             for bar in got:
@@ -535,20 +556,28 @@ class Engine:
                     try:
                         self.broker.on_bar(symbol, bar)
                     except StaleBar:
-                        missing.append(bar.end)
+                        stale.append(bar.end)
                     else:
                         self.file.count(day, symbol, "bars")
                         applied = bar.end
                 done = bar.end
             done = upto
         finally:
-            gaps = sorted(m for m in missing if m <= done)
+            # an interior minute (bars on both sides) with no bar of its own had no trade
+            # (or a halt); when a live price was applied for the symbol in it, it WAS
+            # evaluated: no gap. Only the saved live minutes count (never the day's counter).
+            live = self.file.live_minutes(symbol)
+            quiet = sorted(m for m in missing if m <= done and m < last_seen and m in live)
+            gaps = sorted({m for m in missing + stale if m <= done} - set(quiet))
+            for m in quiet:
+                self.file.count(kst_day(m), symbol, "no_trade_minutes")
             self._gap(symbol, gaps, "1분봉 없음")
             if applied is not None and (not gaps or applied > gaps[-1]):
                 self.file.data["gap_open"].pop(symbol, None)   # a bar after it: outage over
             self.file.set_cursor(symbol, done)
+            self.file.prune_live(symbol, done)
         if waiting:
-            self._alerts[key] = (f"{symbol} {waiting[0]:%H:%M} 1분봉이 아직 오지 않아 기다리는 "
+            self._alerts[key] = (f"{self._name(symbol)} {waiting[0]:%H:%M} 1분봉이 아직 오지 않아 기다리는 "
                                  "중입니다(그동안 현재가로는 판단하지 않습니다).")
             return False
         self._alerts.pop(key, None)
@@ -589,8 +618,9 @@ class Engine:
             chunk = [m for m in minutes if kst_day(m) == day]
             first, last = chunk[0], chunk[-1]
             self._incident("monitoring_gap",
-                           f"{symbol} {first:%m-%d %H:%M}~{last:%H:%M} 정규장 {n}분을 평가하지 "
-                           f"못했습니다({reason}). 이어지는 분은 일별 기록에 더해집니다.")
+                           f"{symbol} {first:%m-%d %H:%M}~{last:%H:%M} 정규장 {n}분을 감시하지 "
+                           f"못했습니다({reason}, 그 분에 1분봉도 현재가 판단도 없음). "
+                           "이어지는 분은 일별 기록에 더해집니다.")
             opened[symbol] = day.isoformat()
 
     # --- the close ------------------------------------------------------------------------
@@ -633,7 +663,7 @@ class Engine:
             if sym in got:
                 self._alerts.pop(f"price:{sym}", None)
             else:
-                self._alerts[f"price:{sym}"] = (f"{sym} 현재가가 응답에 없어 이 종목의 현재가 "
+                self._alerts[f"price:{sym}"] = (f"{self._name(sym)} 현재가가 응답에 없어 이 종목의 현재가 "
                                                 "판단과 보호 등록을 기다립니다.")
         for sym, price in got.items():
             self._quotes[sym] = (price, at)
@@ -650,6 +680,7 @@ class Engine:
             return                                    # take-profit only from bars
         self.broker.on_price(symbol, price, at)
         self.file.count(kst_day(at), symbol, "live")
+        self.file.mark_live(symbol, floor_minute(at) + MINUTE)    # the bar END it falls in
 
     def _fetch_quote(self, symbol: str) -> int | None:
         """A fresh price right before an order, recorded with its fetch time."""
@@ -730,7 +761,7 @@ class Engine:
             return
         quote = self._quote(symbol, now)
         if quote is None:
-            self._alerts[key] = f"{symbol} 현재가가 없어 보호 매도 등록을 기다립니다."
+            self._alerts[key] = f"{self._name(symbol)} 현재가가 없어 보호 매도 등록을 기다립니다."
             return
         stop, take = self._exit_rates(symbol)
         limits = self.broker.price_limits(symbol, today)
@@ -739,7 +770,7 @@ class Engine:
                                        limits[0] if limits else None)
         except ValueError as e:
             self._flag(state, symbol, "protection_failed")
-            self._alerts[key] = f"{symbol} 보호 매도 등록 실패: 가격을 정할 수 없습니다({e})."
+            self._alerts[key] = f"{self._name(symbol)} 보호 매도 등록 실패: 가격을 정할 수 없습니다({e})."
             return
         if not can_register(prices, quote):
             if p is None or p.quantity != want or pos.flag is not None:
@@ -760,7 +791,7 @@ class Engine:
             status = "out_of_range" if e.field == "price_range" else "protection_failed"
             self._flag(self.ledger.state(), symbol, status)
             if status == "protection_failed":
-                self._alerts[key] = (f"{symbol} 보호 매도 등록 실패: {e.message} — 매 주기 다시 "
+                self._alerts[key] = (f"{self._name(symbol)} 보호 매도 등록 실패: {e.message} — 매 주기 다시 "
                                      "시도하며 그동안 새 매수를 막습니다.")
             return
         if rec.status != "WATCHING":
@@ -870,7 +901,7 @@ class Engine:
             held = self.ledger.state().active_protection(symbol)
             if (order_type == "MARKET" and held is not None and held.status == "WATCHING"
                     and quote >= held.first.trigger_price):
-                return Result(False, "현재가가 이 종목의 익절 감시가 이상이라 시장가 매수를 받지 "
+                return Result(False, "현재가가 이 종목의 익절 감시 가격 이상이라 시장가 매수를 받지 "
                               "않습니다(익절은 1분봉으로 판단합니다). 지정가로 주문해 주십시오.",
                               code="invalid-request")
             unit = (Decimal(price) if order_type == "LIMIT"
@@ -1037,7 +1068,7 @@ class Engine:
         return out
 
     def coverage(self, day: date) -> dict:
-        """Per symbol {"bars", "live", "gap_minutes"} and "_engine" {"steps", "first",
+        """Per symbol {"bars", "live", "gap_minutes", "no_trade_minutes"} and "_engine" {"steps", "first",
         "last", "session_minutes", "errors"} for a KRX day."""
         return dict(self._days.get(day.isoformat(), {}))
 
@@ -1054,17 +1085,17 @@ class Engine:
         if state is not None:
             for sym, pos in sorted(state.positions.items()):
                 if pos.status == "stop_unfilled":
-                    alerts.append(f"{sym} 손절 주문 미체결 — 자동으로 시장가 매도하지 않습니다. "
+                    alerts.append(f"{self._name(sym)} 손절 주문 미체결 — 자동으로 시장가 매도하지 않습니다. "
                                   "직접 판단해 주십시오.")
                 elif pos.status in ("unprotected", "partially_protected") and (
                         state.sellable(sym) <= 0 and state.open_sell_quantity(sym) > 0):
-                    alerts.append(f"{sym} 보유분 전부에 매도 주문이 걸려 있어 보호 매도를 걸지 "
+                    alerts.append(f"{self._name(sym)} 보유분 전부에 매도 주문이 걸려 있어 보호 매도를 걸지 "
                                   "않았습니다. 매도 주문을 취소하면 엔진이 보호 매도를 겁니다.")
                 elif pos.status == "unprotected":
-                    alerts.append(f"{sym} 보호 없음 — 엔진이 보호 매도를 다시 겁니다.")
+                    alerts.append(f"{self._name(sym)} 보호 없음 — 엔진이 보호 매도를 다시 겁니다.")
                 elif pos.status == "out_of_range" and sym not in self._acknowledged:
                     questions.append({"symbol": sym, "text": (
-                        f"{sym} 현재가가 손절·익절 감시가 범위 밖이라 보호 매도를 걸지 "
+                        f"{self._name(sym)} 현재가가 손절·익절 감시 가격 범위 밖이라 보호 매도를 걸지 "
                         "못했습니다(보호 없음). 지금 팔까요?")})
         info = control.stop_info()
         if info is not None:

@@ -1,0 +1,487 @@
+"""The paper report (phase 2 pass verdict) and the Mac-only commands: stop, resume,
+paper-report, paper-reset. The ledger is the real one; the engine's coverage sidecar is
+written as the engine writes it. No network."""
+from __future__ import annotations
+
+import fcntl
+import os
+from datetime import date, datetime, timedelta
+
+import pytest
+from typer.testing import CliRunner
+
+from autotrade.app.paper import control, report
+from autotrade.app.paper.coverage import EngineFile, continuous_minutes
+from autotrade.app.paper.ledger import KST, Ledger
+from autotrade.app.paper.market import KrSession
+from autotrade.app.paper.types import OrderRequest
+from autotrade.cli import app
+from autotrade.data.store import data_root
+
+SESSION = KrSession()
+SYM = "005930"
+FIRST = date(2026, 12, 2)                      # a Wednesday
+
+
+def trading_days(n, start=FIRST):
+    out, d = [], start
+    while len(out) < n:
+        if SESSION.for_day(d) is not None:
+            out.append(d)
+        d += timedelta(days=1)
+    return out
+
+
+DAYS = trading_days(14)
+
+
+def t(day, h, m, s=0):
+    return datetime(day.year, day.month, day.day, h, m, s, tzinfo=KST)
+
+
+class Env:
+    """A ledger written through its public API and an engine sidecar written through the
+    EngineFile the engine uses."""
+
+    def __init__(self):
+        self.now = t(FIRST, 9, 0)
+        self.ledger = Ledger(clock=lambda: self.now)
+        self.file = EngineFile()
+        self.n = 0
+
+    def watched(self, day, *, start=(8, 0), end=(16, 5), skip=(), eod=True):
+        """The engine ran on `day`: a step before the open, one every continuous minute not
+        in `skip`, one after the close."""
+        s = SESSION.for_day(day)
+        self.file.step_done(t(day, *start), in_session=False)
+        for m in continuous_minutes(SESSION, s.open, s.continuous_end):
+            at = m - timedelta(seconds=30)
+            if at.hour not in skip and t(day, *start) <= at:
+                self.file.step_done(at, in_session=True)
+        self.file.step_done(t(day, *end), in_session=False)
+        if eod:
+            self.file.eod = day
+        self.file.save()
+
+    def buy(self, day, *, protect=True, sell=True, hour=10):
+        """A filled 1-share market buy, protected, then (by default) sold again."""
+        self.now = t(day, hour, 0)
+        self.n += 1
+        order, _ = self.ledger.create_order(
+            f"tok{self.n}", OrderRequest(symbol=SYM, side="BUY", order_type="MARKET",
+                                         quantity=1, price=None),
+            at=self.now)
+        self.fill(order.id)
+        if protect:
+            self.protect()
+        if sell:
+            self.sell()
+        return order.id
+
+    def fill(self, order_id, price=10_000):
+        self.ledger.append({"type": "order_fill", "fill_id": f"{order_id}@x",
+                            "order_id": order_id, "quantity": 1, "price": price,
+                            "commission": 2, "tax": 0, "at": self.now})
+
+    def protect(self):
+        self.n += 1
+        pid = f"oco-{self.n}"
+        self.ledger.append({
+            "type": "protection_registered", "protection_id": pid, "symbol": SYM,
+            "quantity": 1, "client_order_id": f"e-{self.n}", "expire_date": date(2027, 3, 1),
+            "first": {"order_side": "SELL", "trigger_price": 10_600, "order_price": 10_600},
+            "second": {"order_side": "SELL", "trigger_price": 9_700, "order_price": 9_650}})
+        return pid
+
+    def sell(self):
+        self.n += 1
+        protection = self.ledger.state().active_protection(SYM)
+        if protection is not None:
+            self.ledger.append({"type": "protection_canceled", "protection_id": protection.id})
+        order, _ = self.ledger.create_order(
+            f"tok{self.n}", OrderRequest(symbol=SYM, side="SELL", order_type="MARKET",
+                                         quantity=1, price=None), at=self.now)
+        self.fill(order.id)
+
+    def incident(self, at, kind="engine_error", detail="x"):
+        self.now = at
+        self.ledger.append({"type": "incident", "kind": kind, "detail": detail})
+
+    def run(self, now=None):
+        if now is None:
+            now = t(self.file.eod, 17, 0)
+        return report.build_report(report.read_events(self.ledger),
+                                   EngineFile().data, SESSION, now)
+
+
+@pytest.fixture
+def env():
+    return Env()
+
+
+def clean_run(env, days, buys=5, **watched):
+    """`days` watched clean days, one qualifying buy on each of the first `buys`."""
+    for i, day in enumerate(days):
+        env.watched(day, **watched)
+        if i < buys:
+            env.buy(day)
+
+
+def row(result, day):
+    [found] = [r for r in result.days if r.day == day]
+    return found
+
+
+# --- the verdict -------------------------------------------------------------------------
+
+def test_ten_days_and_five_buys_pass(env):
+    clean_run(env, DAYS[:10])
+    r = env.run()
+    assert (r.streak, r.buys, r.passed) == (10, 5, True)
+
+
+def test_nine_days_do_not_pass(env):
+    clean_run(env, DAYS[:9])
+    r = env.run()
+    assert (r.streak, r.buys, r.passed) == (9, 5, False)
+
+
+def test_four_buys_do_not_pass(env):
+    clean_run(env, DAYS[:10], buys=4)
+    r = env.run()
+    assert (r.streak, r.buys, r.passed) == (10, 4, False)
+
+
+def test_an_unprotected_buy_does_not_count(env):
+    clean_run(env, DAYS[:10], buys=4)
+    env.buy(DAYS[9], protect=False)
+    r = env.run()
+    assert (r.buys, r.passed) == (4, False)
+    assert row(r, DAYS[9]).buys == 1 and row(r, DAYS[9]).protected_buys == 0
+
+
+def test_a_protection_after_the_shares_are_gone_does_not_count_the_old_buy(env):
+    env.watched(DAYS[0])
+    env.buy(DAYS[0], protect=False)            # bought and sold unprotected
+    env.buy(DAYS[0], sell=False, hour=11)      # the next one is protected
+    r = env.run()
+    assert (row(r, DAYS[0]).buys, row(r, DAYS[0]).protected_buys, r.buys) == (2, 1, 1)
+
+
+@pytest.mark.parametrize("kind", ["engine_error", "unprotected", "reconcile_mismatch",
+                                  "monitoring_gap"])
+def test_an_incident_resets_the_streak(env, kind):
+    clean_run(env, DAYS[:12], buys=12)
+    env.incident(t(DAYS[4], 11, 0), kind)
+    r = env.run()
+    assert (r.streak, r.buys, r.passed) == (7, 7, False)
+    assert row(r, DAYS[4]).incidents == {kind: 1}
+
+
+def test_an_incident_written_on_a_weekend_counts_against_the_next_trading_day(env):
+    friday, monday = DAYS[2], DAYS[3]
+    saturday = friday + timedelta(days=1)
+    assert friday.weekday() == 4 and monday - friday == timedelta(days=3)
+    clean_run(env, DAYS[:12])
+    env.incident(t(saturday, 10, 0), "reconcile_mismatch")
+    r = env.run()
+    assert r.streak == 12 - 4                  # Monday is dirty too
+    assert row(r, saturday).incidents == {"reconcile_mismatch": 1}
+    assert not row(r, monday).counted
+
+
+def test_a_weekend_incident_resets_before_monday_arrives(env):
+    clean_run(env, DAYS[:3])
+    saturday = DAYS[2] + timedelta(days=1)
+    env.incident(t(saturday, 10, 0))
+    r = env.run(t(saturday, 12, 0))
+    assert (r.streak, r.buys) == (0, 0)
+
+
+def test_an_unwatched_trading_day_breaks_the_streak(env):
+    for day in DAYS[:12]:
+        if day != DAYS[5]:
+            env.watched(day)
+    env.buy(DAYS[0])
+    r = env.run()
+    assert r.streak == 6
+    assert row(r, DAYS[5]).status == "uncovered" and not row(r, DAYS[0]).counted
+
+
+@pytest.mark.parametrize("how", [
+    {"start": (9, 1)},                          # started after the open
+    {"end": (15, 45)},                          # off before the day was settled
+    {"skip": (11,)},                            # asleep for an hour of the session
+    {"eod": False},                             # the day's bars never came through
+])
+def test_what_makes_a_day_unwatched(env, how):
+    env.watched(DAYS[0])
+    env.buy(DAYS[0])
+    env.watched(DAYS[1], **how)
+    r = env.run(t(DAYS[1], 17, 0))
+    assert row(r, DAYS[1]).status == "uncovered" and row(r, DAYS[1]).why
+    assert r.streak == 0
+
+
+def test_a_short_pause_keeps_the_day(env):
+    s = SESSION.for_day(DAYS[0])
+    env.file.step_done(t(DAYS[0], 8, 0), in_session=False)
+    minutes = continuous_minutes(SESSION, s.open, s.continuous_end)
+    for m in minutes[20:]:                      # 20 of 380 minutes missed
+        env.file.step_done(m - timedelta(seconds=30), in_session=True)
+    env.file.step_done(t(DAYS[0], 16, 5), in_session=False)
+    env.file.eod = DAYS[0]
+    env.file.save()
+    env.buy(DAYS[0])
+    assert env.run().streak == 1
+
+
+def test_today_in_progress_is_neither_counted_nor_a_break(env):
+    clean_run(env, DAYS[:3])
+    env.watched(DAYS[3], end=(15, 0), eod=False)
+    env.buy(DAYS[3])
+    r = env.run(t(DAYS[3], 15, 0))
+    assert row(r, DAYS[3]).status == "pending"
+    assert (r.streak, r.buys) == (3, 3)
+
+
+@pytest.mark.parametrize("what", ["gap_minutes", "errors"])
+def test_gap_minutes_or_engine_errors_in_the_sidecar_make_a_day_unclean(env, what):
+    """A repeating error is one incident in the ledger and a failed incident write is none:
+    the day's own record still breaks the streak."""
+    clean_run(env, DAYS[:3])
+    if what == "gap_minutes":
+        env.file.count(DAYS[1], SYM, "gap_minutes", 4)
+    else:
+        env.file.mark_error(t(DAYS[1], 11, 0))
+    env.file.save()
+    r = env.run()
+    assert r.streak == 1 and not row(r, DAYS[1]).counted
+
+
+def test_unfilled_stops_are_reported_but_are_not_incidents(env):
+    env.watched(DAYS[0])
+    env.buy(DAYS[0], sell=False)
+    pid = env.ledger.state().active_protection(SYM).id
+    env.now = t(DAYS[0], 11, 0)
+    env.ledger.append_many([
+        {"type": "protection_triggered", "protection_id": pid, "leg": "second"},
+        {"type": "position_status", "symbol": SYM, "status": "stop_unfilled"}])
+    r = env.run()
+    assert row(r, DAYS[0]).unfilled_stops == 1 and row(r, DAYS[0]).protections == 1
+    assert r.streak == 1
+
+
+def test_a_stop_filled_at_its_trigger_is_not_unfilled(env):
+    env.watched(DAYS[0])
+    env.buy(DAYS[0], sell=False)
+    pid = env.ledger.state().active_protection(SYM).id
+    env.now = t(DAYS[0], 11, 0)
+    env.ledger.append({"type": "protection_triggered", "protection_id": pid, "leg": "second"})
+    [order] = env.ledger.state().open_orders("SELL")
+    env.fill(order.id, price=9_650)
+    assert row(env.run(), DAYS[0]).unfilled_stops == 0
+
+
+def test_no_ledger_yet(env):
+    env.watched(DAYS[0])
+    r = env.run()
+    assert (r.days, r.streak, r.buys, r.passed) == ([], 0, 0, False)
+    assert "아직" in report.render(r)
+
+
+def test_render_shows_the_days_totals_verdict_and_rule(env):
+    clean_run(env, DAYS[:10])
+    env.incident(t(DAYS[9], 16, 30), "monitoring_gap", "[key] 005930 감시 공백 내용")
+    text = report.render(env.run())
+    for needed in ("12-02(수)", "감시 공백", "연속 무사고 거래일 0 / 10", "보호 매도가 걸린 모의 매수 0 / 5",
+                   "아직 통과가 아닙니다", "005930 감시 공백 내용", "손절 미체결"):
+        assert needed in text, needed
+    assert "[key]" not in text
+
+
+def test_render_pass_says_real_orders_stay_off(env):
+    clean_run(env, DAYS[:10])
+    text = report.render(env.run())
+    assert "판정: 통과" in text and "실전 주문은 켜지지 않습니다" in text
+
+
+# --- the commands ------------------------------------------------------------------------
+
+def cli(*args, text=None):
+    return CliRunner().invoke(app, ["app", *args], input=text)
+
+
+def hold_engine_lock():
+    path = data_root() / "app" / "paper" / "engine.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+def pending_buy_and_protected_position():
+    ledger = Ledger()
+    held, _ = ledger.create_order("a", OrderRequest(symbol=SYM, side="BUY", order_type="LIMIT",
+                                                    quantity=1, price=10_000))
+    ledger.append({"type": "order_fill", "fill_id": "f1", "order_id": held.id, "quantity": 1,
+                   "price": 10_000, "commission": 2, "tax": 0, "at": datetime.now(KST)})
+    ledger.append({
+        "type": "protection_registered", "protection_id": "oco-1", "symbol": SYM,
+        "quantity": 1, "client_order_id": "e-1", "expire_date": date(2100, 1, 1),
+        "first": {"order_side": "SELL", "trigger_price": 10_600, "order_price": 10_600},
+        "second": {"order_side": "SELL", "trigger_price": 9_700, "order_price": 9_650}})
+    open_buy, _ = ledger.create_order("b", OrderRequest(symbol="069500", side="BUY",
+                                                        order_type="LIMIT", quantity=1,
+                                                        price=10_000))
+    return ledger, open_buy.id
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_stop_engages_the_flag_and_cancels_open_buys(running):
+    ledger, open_buy = pending_buy_and_protected_position()
+    fd = hold_engine_lock() if running else None
+    try:
+        r = cli("stop")
+    finally:
+        if fd is not None:
+            os.close(fd)
+    assert r.exit_code == 0, r.output
+    state = ledger.state()
+    assert control.stop_active()
+    assert state.orders[open_buy].status == "CANCELED" and not state.open_orders("BUY")
+    assert state.protections["oco-1"].status == "WATCHING"
+    assert "1건" in r.output and "보호 매도" in r.output and "lab app resume" in r.output
+
+
+def test_stop_with_no_ledger_creates_none():
+    r = cli("stop")
+    assert r.exit_code == 0 and control.stop_active()
+    assert not (data_root() / "app" / "paper" / "ledger.jsonl").exists()
+
+
+def test_stop_with_a_broken_ledger_still_stops_and_says_so():
+    path = data_root() / "app" / "paper" / "ledger.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("broken\n")
+    r = cli("stop")
+    assert r.exit_code == 1 and control.stop_active()
+    assert "정지는 켰지만" in r.output
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_resume_releases_only_after_typing_the_word(running):
+    control.engage_stop("test")
+    fd = hold_engine_lock() if running else None
+    try:
+        for wrong in ("yes\n", "\n"):
+            r = cli("resume", text=wrong)
+            assert r.exit_code == 1 and control.stop_active(), r.output
+        r = cli("resume", text="해제\n")
+    finally:
+        if fd is not None:
+            os.close(fd)
+    assert r.exit_code == 0, r.output
+    assert not control.stop_active()
+
+
+def test_resume_when_not_stopped():
+    r = cli("resume")
+    assert r.exit_code == 0 and "정지 상태가 아닙니다" in r.output
+
+
+def test_paper_report_command(env):
+    clean_run(env, DAYS[:2])
+    r = cli("paper-report")
+    assert r.exit_code == 0, r.output
+    assert "판정" in r.output and "12-02" in r.output
+
+
+def test_paper_report_on_a_broken_ledger():
+    path = data_root() / "app" / "paper" / "ledger.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("broken\n")
+    r = cli("paper-report")
+    assert r.exit_code == 1 and "error:" in r.output
+
+
+def test_paper_report_says_when_the_engine_record_is_unreadable(env):
+    env.buy(DAYS[0])
+    env.file.path.write_text("{")
+    r = cli("paper-report")
+    assert r.exit_code == 0 and "엔진 상태 파일" in r.output
+    assert "아직 통과가 아닙니다" in r.output
+
+
+def paper_files():
+    paper = data_root() / "app" / "paper"
+    names = ("ledger.jsonl", "ledger.jsonl.started", "engine.json")
+    return paper, {n: (paper / n).read_bytes() for n in names if (paper / n).exists()}
+
+
+def archives():
+    root = data_root() / "app" / "paper-archive"
+    return sorted(root.iterdir()) if root.exists() else []
+
+
+def test_paper_reset_archives_and_never_deletes(env):
+    env.watched(DAYS[0])
+    env.buy(DAYS[0])
+    control.engage_stop("test")
+    paper, before = paper_files()
+    assert len(before) == 3
+
+    r = cli("paper-reset", "--yes")
+    assert r.exit_code == 0, r.output
+    [archive] = archives()
+    assert {p.name: p.read_bytes() for p in archive.iterdir()} == before
+    assert not paper_files()[1]
+    state = Ledger().state()
+    assert state.cash == 100_000 and not state.positions and not state.orders
+    assert control.stop_active()                # a reset never releases the stop
+
+    Env().buy(DAYS[1])                          # a second reset keeps the first archive
+    assert cli("paper-reset", "--yes").exit_code == 0
+    assert len(archives()) == 2
+    assert {p.name: p.read_bytes() for p in archive.iterdir()} == before
+
+
+def test_paper_reset_finishes_a_half_moved_account(env):
+    """The marker without a ledger (a reset cut short) is archived, not an error."""
+    env.buy(DAYS[0])
+    paper = data_root() / "app" / "paper"
+    (paper / "ledger.jsonl").rename(paper / "elsewhere")
+    assert cli("paper-reset", "--yes").exit_code == 0
+    assert Ledger().state().cash == 100_000
+
+
+def test_paper_reset_without_yes_moves_nothing(env):
+    env.buy(DAYS[0])
+    _, before = paper_files()
+    r = cli("paper-reset")
+    assert r.exit_code == 1 and "--yes" in r.output
+    assert paper_files()[1] == before and not archives()
+
+
+def test_paper_reset_refuses_while_the_app_runs(env):
+    env.buy(DAYS[0])
+    _, before = paper_files()
+    fd = hold_engine_lock()
+    try:
+        r = cli("paper-reset", "--yes")
+    finally:
+        os.close(fd)
+    assert r.exit_code == 1
+    assert "launchctl bootout gui/$(id -u)/com.autotrade.app" in r.output
+    assert paper_files()[1] == before and not archives()
+
+
+def test_paper_reset_with_nothing_to_reset():
+    r = cli("paper-reset", "--yes")
+    assert r.exit_code == 0 and not archives()
+
+
+def test_app_help_lists_the_commands():
+    r = cli("--help")
+    for command in ("stop", "resume", "paper-report", "paper-reset"):
+        assert command in r.output, command

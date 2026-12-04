@@ -324,7 +324,7 @@ class Engine:
         self._watch_unprotected(state, now)
         self.file.drop_cursors(self._watched(state))
         self.file.prune_limits(kst_day(now) - timedelta(days=LIMITS_KEEP_DAYS))
-        self.file.step_done(now)
+        self.file.step_done(now, in_session=self.session.phase(now) == "continuous")
         self._save()
 
     def _save(self) -> None:
@@ -362,6 +362,7 @@ class Engine:
     def _engine_error(self, where: str, e: Exception) -> None:
         sig = f"{type(e).__name__}: {e}"[:300]
         log.warning("paper engine error in %s: %s", where, type(e).__name__)
+        self.file.mark_error(self.clock())            # every time: the report reads the days
         if self._errors.get(where) == sig:
             return                                    # the same error again: one incident
         self._errors[where] = sig
@@ -380,6 +381,7 @@ class Engine:
         try:
             self.ledger.append({"type": "incident", "kind": kind, "detail": detail})
         except Exception as e:
+            self.file.mark_error(self.clock())
             self._alerts[f"incident:{kind}"] = (f"사고 기록({kind})을 장부에 쓰지 못했습니다: "
                                                 f"{detail} ({type(e).__name__})")
 
@@ -1031,7 +1033,7 @@ class Engine:
 
     def coverage(self, day: date) -> dict:
         """Per symbol {"bars", "live", "gap_minutes"} and "_engine" {"steps", "first",
-        "last"} for a KRX day."""
+        "last", "session_minutes", "errors"} for a KRX day."""
         return dict(self._days.get(day.isoformat(), {}))
 
     def status(self) -> dict:

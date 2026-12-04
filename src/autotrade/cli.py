@@ -17,7 +17,7 @@ from autotrade.validate.seal import SealViolation
 # no local variables in tracebacks: they can hold passwords, keys and account data
 app = typer.Typer(no_args_is_help=True, add_completion=False,
                   pretty_exceptions_show_locals=False,
-                  help="Auto-trading research lab (read-only market data, no orders).")
+                  help="Auto-trading research lab and app (no real orders).")
 
 EXPECTED_ERRORS = (pipeline.LabError, ConfigError, SealViolation, DartError, EdgarError)
 
@@ -559,7 +559,9 @@ def alloc_forward_run(market: str = typer.Option(..., help="us")):
 
 
 # ---------------------------------------------------------------- web app
-web_app = typer.Typer(no_args_is_help=True, help="Read-only account dashboard (this Mac only).")
+web_app = typer.Typer(no_args_is_help=True,
+                      help="Web app: read-only account dashboard and paper trading (this "
+                           "Mac only).")
 app.add_typer(web_app, name="app")
 
 APP_HOST = "127.0.0.1"          # never another address: phones come in through Tailscale
@@ -664,3 +666,108 @@ def _start_paper_engine(client):
                               daemon=True)
     thread.start()
     return engine, None, stop_event, thread
+
+
+# ---------------------------------------------------------------- paper trading, Mac only
+CLI_STOP_REASON = "Mac에서 비상 정지를 켰습니다"
+RESUME_WORD = "해제"
+STOP_APP_HINT = ("앱이 켜져 있어 초기화하지 않았습니다. 먼저 앱을 끄십시오.\n"
+                 "  자동 실행: launchctl bootout gui/$(id -u)/com.autotrade.app\n"
+                 "  직접 실행: 그 터미널 창에서 Ctrl+C\n"
+                 "초기화한 뒤 다시 켜기: launchctl bootstrap gui/$(id -u) "
+                 "~/Library/LaunchAgents/com.autotrade.app.plist")
+
+
+@web_app.command("stop")
+def app_stop():
+    """Emergency stop: block new buys and cancel open paper buys (app running or not).
+    Protective sells stay. Nothing is sold."""
+    from autotrade.app.paper import control
+    from autotrade.app.paper.ledger import Ledger, LedgerError
+
+    try:
+        control.engage_stop(CLI_STOP_REASON)
+    except OSError as e:
+        _fail(f"비상 정지를 켜지 못했습니다({type(e).__name__})")
+    canceled: list[str] = []
+
+    def cancels(state):
+        canceled[:] = [o.id for o in state.open_orders("BUY")]
+        return [{"type": "order_canceled", "order_id": i, "reason": "canceled"}
+                for i in canceled]
+    try:
+        ledger = Ledger()
+        if ledger.state().open_orders("BUY"):   # nothing open: nothing is written
+            ledger.transact(cancels)            # safe beside a running app (file lock)
+    except (LedgerError, OSError) as e:
+        _fail(f"정지는 켰지만 미체결 모의 매수를 취소하지 못했습니다: {e}")
+    typer.echo(f"비상 정지를 켰습니다. 미체결 모의 매수 {len(canceled)}건을 취소했습니다.")
+    typer.echo("보호 매도(손절·익절)는 남겨 두었고, 보유분은 팔지 않았습니다.")
+    typer.echo("해제: uv run lab app resume")
+
+
+@web_app.command("resume")
+def app_resume():
+    """Release the emergency stop (asks to type 해제). Only on this Mac."""
+    from autotrade.app.paper import control
+
+    info = control.stop_info()
+    if info is None:
+        typer.echo("비상 정지 상태가 아닙니다")
+        return
+    typer.echo(f"비상 정지 중입니다: {info['reason']}")
+    answer = typer.prompt(f"해제하려면 {RESUME_WORD} 라고 입력해 주십시오", default="",
+                          show_default=False)
+    if answer.strip() != RESUME_WORD:
+        _fail("해제하지 않았습니다. 정지는 그대로입니다")
+    try:
+        control.release_stop()
+    except OSError as e:
+        _fail(f"정지를 해제하지 못했습니다({type(e).__name__})")
+    typer.echo("비상 정지를 해제했습니다. 새 모의 매수를 할 수 있습니다")
+
+
+@web_app.command("paper-report")
+def app_paper_report():
+    """Per KRX day: watched or not, incidents, buys, protections, unfilled stops; and the
+    phase 2 verdict. Reads only."""
+    from autotrade.app.paper import report
+    from autotrade.app.paper.coverage import EngineFile
+    from autotrade.app.paper.ledger import KST, Ledger, LedgerError
+    from autotrade.app.paper.market import KrSession
+
+    try:
+        events = report.read_events(Ledger())
+    except LedgerError as e:
+        _fail(f"모의 장부를 읽을 수 없어 보고를 만들지 못했습니다: {e}")
+    sidecar = EngineFile()
+    if sidecar.error:
+        typer.echo(f"주의: 엔진 상태 파일을 읽을 수 없어 감시 기록이 없는 것으로 봅니다 "
+                   f"({sidecar.path})")
+    typer.echo(report.render(report.build_report(events, sidecar.data, KrSession(),
+                                                 datetime.now(KST))))
+
+
+@web_app.command("paper-reset")
+def app_paper_reset(yes: bool = typer.Option(False, "--yes",
+                                              help="really start a new paper account")):
+    """Start the paper account over: move the ledger and the engine record to an archive
+    folder (never deleted). The app must be off."""
+    from autotrade.app.paper import archive
+    from autotrade.app.paper.engine import EngineBusy
+
+    if not yes:
+        _fail("모의 계좌를 처음 상태로 돌립니다. 지금 장부와 감시 기록은 data/app/paper-archive/ "
+              "로 옮기며 지우지 않습니다. 무사고 일수는 0부터 다시 셉니다. 진행하려면 --yes를 "
+              "붙여 주십시오")
+    try:
+        moved_to = archive.reset(datetime.now())
+    except EngineBusy:
+        _fail(STOP_APP_HINT)
+    except OSError as e:
+        _fail(f"초기화를 끝내지 못했습니다({type(e).__name__}). 같은 명령을 다시 실행해 주십시오")
+    if moved_to is None:
+        typer.echo("초기화할 모의 기록이 없습니다")
+        return
+    typer.echo(f"이전 기록을 옮겼습니다: {moved_to}")
+    typer.echo("모의 계좌는 100,000원에서 다시 시작합니다. 비상 정지와 설정은 그대로입니다")

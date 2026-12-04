@@ -143,3 +143,54 @@ def test_readme_says_the_app_cannot_place_or_change_orders():
 def test_readme_links_the_guide():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert re.search(r"\]\(docs/app\.md\)", readme)
+
+
+# --- paper trading (phase 2) ---------------------------------------------------------------
+
+def test_app_doc_covers_paper_trading_and_its_commands():
+    text = DOC.read_text(encoding="utf-8")
+    for needed in (
+            "uv run lab app stop", "uv run lab app resume", "uv run lab app paper-report",
+            "uv run lab app paper-reset --yes", "uv run lab sync", "해제", "비상 정지",
+            "100,000원", "50,000원", "3,000원", "data/app/limits.json", "09:00", "15:20",
+            "16:00", "10거래일", "5건",
+            "−3% 손절은 지정가라 급락하면 체결되지 않거나 손실이 더 클 수 있습니다",
+            "모의 자동 매도는 Mac과 앱이 켜져 있을 때만 감시합니다",
+    ):
+        assert needed in text, needed
+
+
+def test_app_doc_lists_the_labelled_assumptions():
+    body = _section("모의 체결의 가정")
+    for needed in (
+            "동시호가", "장 마감까지", "NXT",
+            "손절은 보호 매도를 등록한 1분봉부터", "익절은 그 1분봉에서는 보지 않습니다",
+            "익절은 1분봉으로만", "빠진 1분", "거래정지", "60초", "20초"):
+        assert needed in body, needed
+
+
+def test_app_doc_says_what_paper_cannot_tell_and_that_real_orders_do_not_exist():
+    assert "실제" in _section("모의로는 알 수 없는 것")
+    assert "실전 주문 기능은 아직 없습니다" in DOC.read_text(encoding="utf-8")
+    assert "이 앱은 보기 전용입니다" not in DOC.read_text(encoding="utf-8")
+
+
+def test_app_doc_operational_notes():
+    body = _section("운영할 때 주의할 것")
+    for needed in ("data/app/paper/", "paper-reset", "2027-11-18", "session_overrides",
+                   "launchctl kickstart -k gui/$(id -u)/com.autotrade.app", "다시 로그인",
+                   "모든 기기"):
+        assert needed in body, needed
+
+
+def test_app_doc_stored_files_include_the_paper_account():
+    body = _section("저장되는 것")
+    for needed in ("data/app/paper/", "ledger.jsonl", "engine.json", "data/app/paper-archive/",
+                   "settings.json", "limits.json", "stop.json"):
+        assert needed in body, needed
+
+
+def test_readme_separates_the_real_account_from_paper():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "모의" in readme and "실전 주문" in readme
+    assert "주문 기능은 없습니다." not in readme

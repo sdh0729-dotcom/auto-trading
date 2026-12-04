@@ -1152,3 +1152,28 @@ def test_selling_an_out_of_range_position_sells_the_protected_shares_too(env):
     r = env.engine.answer_out_of_range(STOCK, True, "sell-all")
     assert r.ok, r.message
     assert STOCK not in env.state.positions
+
+
+# --- what the report reads ---------------------------------------------------------------
+
+def test_coverage_counts_continuous_minutes_once(env):
+    env.step(8, 59, 30)
+    env.step(9, 0, 5)
+    env.step(9, 0, 15)
+    env.step(9, 1, 5)
+    env.step(15, 20, 5)                         # the auction is not continuous trading
+    assert env.engine.coverage(DAY)["_engine"]["session_minutes"] == 2
+
+
+def test_coverage_marks_every_day_an_error_happens(env, monkeypatch):
+    """The ledger records a repeating error once; the day's record marks it on each day."""
+    env.hold_limit()
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(env.engine, "_protect", boom)
+    env.step(9, 10)
+    env.step(9, 10, day=DAY2)
+    assert env.engine.coverage(DAY)["_engine"]["errors"] >= 1
+    assert env.engine.coverage(DAY2)["_engine"]["errors"] >= 1
+    assert len([i for i in env.incidents("engine_error") if "boom" in i.detail]) == 1

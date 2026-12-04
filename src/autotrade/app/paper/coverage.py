@@ -8,7 +8,9 @@ has no event for:
 - `limits`: the day price limits fetched per KRX day and symbol, so a replay of an earlier
   day (after a restart) still uses that day's real limits. Never today's for another day.
 - `days`: per KRX day and symbol the bars applied, live prices applied and gap minutes (for
-  the report), plus the engine's steps that day.
+  the report), plus under `_engine` the engine's steps that day (`steps`, `first`, `last`),
+  the distinct continuous-trading minutes it ran in (`session_minutes`) and the errors it
+  hit (`errors`, counted every time, also when the ledger already has the incident).
 - `exits`: the stop / take fractions chosen when a symbol was bought (new buys only; the
   current fractions are in `data/app/settings.json`).
 - `gap_open`: per symbol the KST day of the gap episode still open (no bar applied since):
@@ -164,12 +166,24 @@ class EngineFile:
     def count(self, day: date, symbol: str, key: str, n: int = 1) -> None:
         self._cov(day, symbol)[key] += n
 
-    def step_done(self, at: datetime) -> None:
+    def _engine_day(self, at: datetime) -> dict:
         per = self.data["days"].setdefault(at.astimezone(KST).date().isoformat(), {})
-        eng = per.setdefault("_engine", {"steps": 0, "first": at.isoformat()})
+        return per.setdefault("_engine", {"steps": 0, "first": at.isoformat(),
+                                          "last": at.isoformat()})
+
+    def step_done(self, at: datetime, *, in_session: bool = False) -> None:
+        eng = self._engine_day(at)
         eng["steps"] += 1
         eng["last"] = at.isoformat()
+        minute = floor_minute(at).isoformat()
+        if in_session and eng.get("minute") != minute:
+            eng["minute"] = minute
+            eng["session_minutes"] = eng.get("session_minutes", 0) + 1
         self.data["last_step"] = at.isoformat()
+
+    def mark_error(self, at: datetime) -> None:
+        eng = self._engine_day(at)
+        eng["errors"] = eng.get("errors", 0) + 1
 
     def coverage(self, day: date) -> dict:
         return json.loads(json.dumps(self.data["days"].get(day.isoformat(), {})))

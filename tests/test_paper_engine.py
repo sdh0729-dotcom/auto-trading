@@ -1069,3 +1069,69 @@ def test_an_engine_file_from_before_gap_episodes_still_works(env):
         del env.client.bars[STOCK][k]
     env.step(10, 10, 30)
     assert env.incidents("monitoring_gap") and not env.incidents("engine_error")
+
+
+# --- fix round 3 (re-review) ----------------------------------------------------------------
+
+def test_a_late_first_bar_of_the_next_session_is_waited_for(env):
+    env.hold_limit()
+    run_steps(env, t(10, 0, 30), t(16, 40, 30), every=600)
+    n0 = len(env.incidents("monitoring_gap"))
+    del env.client.bars[STOCK][t(9, 1, day=DAY2)]          # late, not missing
+    env.client.price[STOCK] = 9600                         # would trigger the stop live
+    env.step(9, 1, 25, day=DAY2)
+    assert len(env.incidents("monitoring_gap")) == n0
+    assert active(env.state).status == "WATCHING", "live price applied before a late bar"
+    env.client.bar(STOCK, t(9, 1, day=DAY2), 10000, 10000, 10000, 10000)
+    env.step(9, 1, 40, day=DAY2)
+    assert len(env.incidents("monitoring_gap")) == n0
+    assert env.engine.file.cursor(STOCK) == t(9, 1, day=DAY2)
+
+
+def test_a_late_first_bar_after_a_weekend_is_waited_for(env):
+    fri, mon = date(2026, 12, 4), date(2026, 12, 7)
+    for day in (fri, mon):
+        env.client.flat(STOCK, t(9, 0, day=day), t(15, 31, day=day), 10000)
+    env.hold_limit()
+    run_steps(env, t(16, 40, 30), t(16, 40, 30))
+    for day in (DAY2, fri):
+        run_steps(env, t(10, 0, day=day), t(16, 40, day=day), every=1800)
+    n0 = len(env.incidents("monitoring_gap"))
+    del env.client.bars[STOCK][t(9, 1, day=mon)]
+    env.client.price[STOCK] = 9600
+    env.step(9, 1, 25, day=mon)
+    assert len(env.incidents("monitoring_gap")) == n0
+    assert active(env.state).status == "WATCHING"
+
+
+def test_a_late_bar_is_still_waited_for_within_the_session(env):
+    env.hold_limit()
+    env.step(10, 4, 30)
+    del env.client.bars[STOCK][t(10, 5)]
+    env.client.price[STOCK] = 9600
+    env.step(10, 5, 25)
+    assert not env.incidents("monitoring_gap")
+    assert active(env.state).status == "WATCHING"
+
+
+def test_flapping_between_out_of_range_and_refused_still_counts(env, monkeypatch):
+    env.hold_limit()
+    env.step(10, 0, 30)
+    env.client.price[STOCK] = 9650
+    env.client.flat(STOCK, t(10, 0), t(15, 31), 9650)
+    assert env.engine.request_sell(STOCK, 1, "MARKET", None, "tokS").ok
+    assert env.state.positions[STOCK].status == "out_of_range"
+
+    def failing(*a, **k):
+        raise BrokerError("invalid-request", "x")
+    monkeypatch.setattr(env.engine.broker, "place_conditional", failing)
+    now = t(10, 1)
+    seen = set()
+    for i in range(60):                     # 10 minutes, the quote toggles every cycle
+        env.client.price[STOCK] = 10000 if i % 2 == 0 else 9650
+        env.clock.now = now
+        env.engine.step()
+        seen.add(env.state.positions[STOCK].status)
+        now += timedelta(seconds=10)
+    assert seen == {"out_of_range", "protection_failed"}
+    assert len(env.incidents("unprotected")) == 1

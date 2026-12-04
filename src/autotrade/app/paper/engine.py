@@ -21,8 +21,9 @@ Each cycle (`step`, every 10 s in continuous trading and the closing auction, 60
    the cursor then moves past them): a continuous minute missing BEFORE the last returned
    bar (a hole that will not be filled), a missing minute AFTER it once it is older than
    `GAP_AFTER` (until then it may only be late: the cursor waits before it and live prices
-   stay off for the symbol), every missing minute of a STALLED feed (the minute after the
-   newest bar is older than `GAP_AFTER`, or an outage is open and nothing new came: live
+   stay off for the symbol), every missing minute of a STALLED feed (the first missing
+   minute after the newest bar is older than `GAP_AFTER` (never judged from the old cursor,
+   so a new session's late first bar is waited for), or the same day's outage goes on: live
    prices then take over, so stops and manual sells still work), a `StaleBar`, or a fetch
    failing for `GAP_AFTER`. One incident
    per outage episode per symbol and KST day (`gap_open` in the sidecar; the episode ends
@@ -456,8 +457,16 @@ class Engine:
         # only a minute older than GAP_AFTER becomes a gap. A STALLED feed (the newest bar
         # minute after the newest bar older than GAP_AFTER, or an outage already open with no bar since) is not waited
         # for: its minutes are gaps at once and live prices take over (stops, manual sells).
-        stalled = (symbol in self.file.data["gap_open"] and not have) or (
-            last_seen + MINUTE <= now - GAP_AFTER)
+        # Decided on the FIRST missing minute after the newest bar, never on the old cursor:
+        # across a session boundary (overnight, a weekend) the cursor is old but the first
+        # minute of the new session is not.
+        trailing = [m for m in absent if m > last_seen]
+        first = trailing[0] if trailing else None
+        open_day = self.file.data["gap_open"].get(symbol)
+        stalled = first is not None and (
+            first <= now - GAP_AFTER
+            or (not have and open_day == kst_day(first).isoformat()
+                and first - MINUTE <= cursor))      # the same outage goes on
         if stalled:
             missing, waiting = list(absent), []
         else:
@@ -713,34 +722,51 @@ class Engine:
         last changed its protection situation (`Position.lost_at`: a protection ended, a flag
         was set, or the user's own sell order closed while shares are held), its last buy fill,
         the ledger start. Leaving a non-countable state (out of range, the user's own sell,
-        exiting) therefore restarts the clock. Ruling: after an unfilled TRIGGERED stop
+        exiting) therefore restarts the clock. Countable seconds ADD UP per position and KST
+        day while it is not protected (out of range / refused flapping still reaches 60 s);
+        the record ends when the position is protected again or gone. Ruling: after an unfilled TRIGGERED stop
         expires (at the close), the position counts as unprotected from that expiry: nothing
         protects it then."""
         recs = self.file.data["unprotected"]
+        today = kst_day(now).isoformat()
         for sym in list(recs):
-            if sym not in state.positions:
-                del recs[sym]
+            if sym not in state.positions or state.positions[sym].status == "protected":
+                del recs[sym]                         # the episode is over
         for sym, pos in state.positions.items():
+            if pos.status == "protected":
+                continue
             user_sell = any(o.symbol == sym and not o.client_order_id.startswith("t-")
                             for o in state.open_orders("SELL"))
-            if pos.status not in COUNTABLE or user_sell:
-                recs.pop(sym, None)
-                continue
+            countable = pos.status in COUNTABLE and not user_sell
             rec = recs.get(sym)
-            if rec is None:
+            if rec is not None and rec.get("day") != today:   # count per KST day
+                rec.update(day=today, acc=0.0, reported=False)
+            if not countable:
+                if rec is not None and rec.get("since"):
+                    since = datetime.fromisoformat(rec["since"])
+                    end = (pos.lost_at if pos.lost_at is not None and since < pos.lost_at <= now
+                           else now)
+                    rec["acc"] = rec.get("acc", 0.0) + continuous_seconds(self.session, since, end)
+                    rec["since"] = None               # kept: flapping still adds up
+                continue
+            if rec is None or not rec.get("since"):
                 cands = [x for x in (pos.lost_at, PaperBroker._last_buy_fill(state, sym),
                                      state.start_at) if x is not None]
-                since = max(cands) if cands else now
-                rec = recs[sym] = {"since": since.isoformat(), "reported": False}
-            if rec["reported"]:
+                start = max(cands) if cands else now
+                if rec is None:
+                    rec = recs[sym] = {"day": today, "acc": 0.0, "reported": False,
+                                       "first": start.isoformat()}
+                rec["since"] = start.isoformat()
+            if rec.get("reported"):
                 continue
             since = datetime.fromisoformat(rec["since"])
-            secs = continuous_seconds(self.session, since, now)
-            if secs > UNPROTECTED_LIMIT:
+            first = datetime.fromisoformat(rec.get("first") or rec["since"])
+            total = rec.get("acc", 0.0) + continuous_seconds(self.session, since, now)
+            if total > UNPROTECTED_LIMIT:
                 self._incident("unprotected",
-                               f"{sym} 보유분이 정규장 {int(secs)}초 동안 보호 없이 있었습니다"
-                               f"(시작 {since:%m-%d %H:%M:%S})",
-                               key=f"unprotected {sym} {since.isoformat()}")
+                               f"{sym} 보유분이 정규장 {int(total)}초 동안 보호 없이 있었습니다"
+                               f"(시작 {first:%m-%d %H:%M:%S})",
+                               key=f"unprotected {sym} {today} {first.isoformat()}")
                 rec["reported"] = True
 
     # --- user requests --------------------------------------------------------------------

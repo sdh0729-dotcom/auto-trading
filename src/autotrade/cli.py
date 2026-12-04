@@ -153,6 +153,41 @@ def study_brackets():
     typer.echo(f"report: {path}")
 
 
+@app.command("collect-financials")
+@_expected_errors
+def collect_financials():
+    """Annual financial statements of Korean stocks from DART (DART_API_KEY)."""
+    from autotrade.disclosure.dart import make_dart_client_from_env
+    from autotrade.flows import data
+    from autotrade.study import fundamentals
+
+    s = fundamentals.collect(make_dart_client_from_env(), data.stock_symbols(),
+                             progress=lambda y, n: typer.echo(f"{y}: {n} rows so far"))
+    typer.echo(f"symbols {s['symbols']}, rows {s['rows']}")
+
+
+@app.command("fundamentals-select")
+@_expected_errors
+def fundamentals_select():
+    """Financial ranking: run the four fixed settings on the train period and pick one."""
+    from autotrade.study import fundamentals
+
+    got = fundamentals.select()
+    _show(pd.DataFrame(got["variants"]))
+    typer.echo(f"chosen: {got['setting']} (covered {got['covered']:.0%})")
+
+
+@app.command("fundamentals-validate")
+@_expected_errors
+def fundamentals_validate():
+    """Financial ranking: the one judgement on the valid period (cannot be repeated)."""
+    from autotrade.study import fundamentals
+
+    got = fundamentals.validate()
+    typer.echo("합격" if got["passed"] else "불합격")
+    typer.echo(f"report: {fundamentals.report_path()}")
+
+
 @app.command("collect-events")
 @_expected_errors
 def collect_events(market: str = typer.Option(..., help="kr | us"),

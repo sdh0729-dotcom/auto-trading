@@ -136,6 +136,13 @@ class DartClient:
                                      "end_de": _ymd(end)})
         return list(body.get("list") or [])
 
+    def multi_accounts(self, corp_codes: list[str], year: int) -> list[dict]:
+        """Main accounts of up to 100 corporations' annual reports of `year`."""
+        body = self._json("fnlttMultiAcnt.json", {"corp_code": ",".join(corp_codes),
+                                                  "bsns_year": str(year),
+                                                  "reprt_code": "11011"})
+        return list(body.get("list") or [])
+
     def document(self, rcept_no: str) -> bytes:
         return self._zip_or_status("document.xml", {"rcept_no": rcept_no})
 

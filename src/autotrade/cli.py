@@ -608,6 +608,59 @@ def app_run(port: int = typer.Option(8765, min=1, max=65535)):
     cache = account.AccountCache(
         lambda: account.fetch_snapshot(client, datetime.now(account.KST).date()),
         first_wait=APP_FIRST_WAIT_S)
+    engine, note, stop_event, thread = _start_paper_engine(client)
+    if note:
+        typer.echo(note)
     typer.echo(f"http://{APP_HOST}:{port} 에서 실행합니다 (종료: Ctrl+C)")
-    uvicorn.run(create_app(cache, client), host=APP_HOST, port=port, access_log=False,
-                server_header=False, ws="none")
+    try:
+        uvicorn.run(create_app(cache, client, engine=engine, engine_note=note), host=APP_HOST,
+                    port=port, access_log=False, server_header=False, ws="none")
+    finally:
+        stop_event.set()
+        if thread is not None:
+            thread.join(timeout=30)
+        if engine is not None:
+            engine.release()
+
+
+def _start_paper_engine(client):
+    """The paper engine thread, or (None, why) when it cannot run here: another engine holds
+    the lock (`매매 엔진이 다른 곳에서 실행 중입니다`) or the cost / market setup is missing.
+    The dashboard still starts; orders are then refused."""
+    import threading
+
+    from autotrade.app.paper.broker import PaperBroker
+    from autotrade.app.paper.engine import Engine, EngineBusy
+    from autotrade.app.paper.ledger import KST, Ledger
+    from autotrade.app.paper.market import KrSession
+    from autotrade.config import load_market
+    from autotrade.costs.model import CostModel
+    from autotrade.data.store import load_meta
+
+    stop_event = threading.Event()
+    try:
+        meta = load_meta("kr")
+        product = meta["product"].to_dict() if "product" in meta.columns else {}
+        delisted = ({str(s) for s, d in meta["delisted"].items() if pd.notna(d) and d}
+                    if "delisted" in meta.columns else set())
+        costs = CostModel(load_market("kr"),
+                          lambda s: product.get(s) if product.get(s) in ("stock", "etf")
+                          else "stock")
+        clock = lambda: datetime.now(KST)               # noqa: E731
+        ledger = Ledger(clock=clock)
+        session = KrSession()
+        broker = PaperBroker(ledger, costs, session, clock=clock,
+                             restricted=lambda s: "상장폐지된 종목입니다." if s in delisted
+                             else None)
+        engine = Engine(broker, ledger, client, session, clock, stop_event.wait)
+    except Exception as e:                       # names the problem, never a secret
+        return None, f"매매 엔진을 시작하지 못했습니다({type(e).__name__}). 주문은 받지 않습니다", \
+            stop_event, None
+    try:
+        engine.acquire()
+    except EngineBusy as e:
+        return None, str(e), stop_event, None
+    thread = threading.Thread(target=engine.run, args=(stop_event,), name="paper-engine",
+                              daemon=True)
+    thread.start()
+    return engine, None, stop_event, thread

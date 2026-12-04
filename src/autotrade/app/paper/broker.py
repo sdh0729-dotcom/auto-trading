@@ -332,7 +332,7 @@ class PaperBroker:
                               "벗어났습니다.")
         fill_price = None
         if request.order_type == "MARKET":
-            quote = self._current(sym, now, request.side)
+            quote = self._current(sym, now, request.side, "시장가 주문을 받을")
             fill_price = self._cap(sym, kst_day(now), request.side,
                                    self._ticks_up(quote, sym) if request.side == "BUY"
                                    else self._ticks_down(quote, sym))
@@ -349,9 +349,14 @@ class PaperBroker:
                 free = state.sellable(sym)
                 if request.quantity > free:
                     held_back = state.held(sym) - state.open_sell_quantity(sym) - free
-                    msg = (f"매도 가능 수량이 부족합니다(가능 {max(free, 0)}주)."
-                           + (" 보호 매도(손절·익절)에 묶인 수량은 보호를 먼저 취소해야 팝니다."
-                              if held_back > 0 else ""))
+                    triggered = {p.order_id for p in state.protections.values()
+                                 if p.status == "ORDERED" and p.symbol == sym}
+                    msg = f"매도 가능 수량이 부족합니다(가능 {max(free, 0)}주)."
+                    if any(o.id in triggered for o in state.open_orders("SELL")):
+                        msg += (" 발동된 보호 매도(손절·익절) 주문이 열려 있습니다. 직접 팔려면 "
+                                "그 주문을 먼저 취소해야 합니다.")
+                    elif held_back > 0:
+                        msg += " 보호 매도(손절·익절)에 묶인 수량은 보호를 먼저 취소해야 팝니다."
                     raise BrokerError("invalid-request", msg, field="quantity")
             else:
                 need = Decimal(request.quantity * unit + self.commission(request.quantity,
@@ -401,7 +406,8 @@ class PaperBroker:
             total += o.remaining * unit + self.commission(o.remaining, unit)
         return total
 
-    def _current(self, symbol: str, now: datetime, side: str | None) -> int:
+    def _current(self, symbol: str, now: datetime, side: str | None,
+                 purpose: str = "주문을 받을") -> int:
         """The current price (see module doc): fresh continuous quote and last bar close;
         the worse for `side`, the newer when `side` is None."""
         d = self.session.for_day(kst_day(now))
@@ -417,7 +423,7 @@ class PaperBroker:
             cands.append(c)
         if not cands:
             raise BrokerError("invalid-request",
-                              "15초 안의 정규장 현재가가 없어 시장가 주문을 받을 수 없습니다.",
+                              f"15초 안의 정규장 현재가가 없어 {purpose} 수 없습니다.",
                               field="price")
         if side == "BUY":
             return max(x[0] for x in cands)
@@ -461,8 +467,8 @@ class PaperBroker:
             raise TypeError("request must be a ConditionalRequest")
         now = _aware(self.clock(), "clock")
         sym, product = request.symbol, self.product(request.symbol)
-        cur = _price(current, "current") if current is not None else self._current(sym, now,
-                                                                                     None)
+        cur = (_price(current, "current") if current is not None
+               else self._current(sym, now, None, "보호 매도를 등록할"))
         for leg in (request.first, request.second):
             for v in (leg.trigger_price, leg.order_price):
                 if v % tick_size(Decimal(v), product):

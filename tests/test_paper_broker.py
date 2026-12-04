@@ -464,6 +464,26 @@ def test_selling_shares_held_by_a_protection_is_refused(env):
     assert e.value.code == "invalid-request" and "보호" in e.value.message
 
 
+def test_selling_shares_under_a_triggered_protective_sell_hints_at_it(env):
+    env.hold(qty=2)
+    env.bar(t(9, 7), 9800, 9800, 9500, 9500)        # stop triggered, unfilled (close < 9,650)
+    assert env.position().status == "stop_unfilled"
+    with pytest.raises(BrokerError) as e:
+        env.place("SELL", 1, 10000, when=t(9, 8))
+    assert "보호" in e.value.message and "취소" in e.value.message
+
+
+def test_protection_without_a_quote_does_not_talk_about_market_orders(env):
+    env.hold(qty=1, protect=False)
+    env.at(t(9, 20))
+    req = ConditionalRequest(symbol=STOCK, quantity=1, client_order_id="c1",
+                             expire_date=date(2027, 3, 2), first=Leg("SELL", 10600, 10600),
+                             second=Leg("SELL", 9700, 9650))
+    with pytest.raises(BrokerError) as e:
+        env.broker.place_conditional(req)
+    assert "시장가" not in e.value.message and "보호 매도" in e.value.message
+
+
 def test_buy_refused_with_stop_active_but_sell_allowed(env):
     env.hold(qty=2, protect=False)
     control.engage_stop("test", now=t(9, 5, 40))

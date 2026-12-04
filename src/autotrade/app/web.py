@@ -195,10 +195,13 @@ class _HttpOnly:
             raise RuntimeError(f"refused ASGI scope type {scope['type']!r}")
 
 
-def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = time.time
-               ) -> FastAPI:
+def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = time.time,
+               *, engine=None, engine_note: str | None = None) -> FastAPI:
+    """`engine`: the running paper engine, or None (then orders are refused and
+    `engine_note` — e.g. `매매 엔진이 다른 곳에서 실행 중입니다` — says why; Task 6 shows it)."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     app.state.cache, app.state.client = cache, client
+    app.state.engine, app.state.engine_note = engine, engine_note
     toss_calls = stocks.TossCalls()
     limiter = security.LoginLimiter(clock)
     templates = Jinja2Templates(directory=HERE / "templates")

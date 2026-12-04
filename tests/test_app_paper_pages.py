@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from autotrade.app import security, stocks
 from autotrade.app.account import AccountCache, Snapshot
 from autotrade.app.paper import control
-from autotrade.app.paper.engine import STOP_NOTE, WATCH_NOTE
+from autotrade.app.paper.engine import STOP_ALERT_PREFIX, STOP_NOTE, WATCH_NOTE
 from autotrade.app.paper.ledger import Ledger
 from autotrade.app.paper.types import OrderRequest
 from autotrade.app.web import create_app
@@ -232,11 +232,11 @@ def test_a_confirm_while_the_first_is_still_running_goes_to_the_same_result(env,
     real = env.engine.request_buy
     calls = []
 
-    def slow(*args):
+    def slow(*args, **kwargs):
         calls.append(args)
         entered.set()
         assert release.wait(5)
-        return real(*args)
+        return real(*args, **kwargs)
 
     env.engine.request_buy = slow
     token = web.token()
@@ -466,14 +466,15 @@ def test_unfilled_stop_is_red_and_selling_needs_the_stop_order_cancelled_first(e
     open_stop_unfilled(env)
     text = web.get("/paper")
     holdings = section(text, "holdings")
-    assert 'class="state error">손절 주문 미체결' in holdings and "지금 팔기" in holdings
+    assert 'class="state error">손절 주문 미체결' in holdings
+    assert "먼저 손절 주문을 취소해 주십시오" in holdings and "지금 팔기" not in holdings
     assert "자동으로 시장가 매도하지 않습니다" in section(text, "alerts")
     token = web.token(kind="sell_now", symbol=STOCK)
     assert "먼저 취소해야" in web.get(web.confirm(token))
     assert env.state.held(STOCK) == 3
     [o] = env.state.open_orders("SELL")
     assert f'value="{o.id}"' in section(text, "pending")
-    assert web.post("/orders/cancel", {"order_id": o.id}).status_code == 303
+    web.get(web.confirm(cancel_token(web, o.id)))
     done = web.get(web.confirm(web.token(kind="sell_now", symbol=STOCK)))
     assert "모의 매도가 체결되었습니다" in done and STOCK not in env.state.positions
 
@@ -518,6 +519,96 @@ def test_unreadable_ledger_is_said_so(env, web):
 def section_or(text, name):
     found = re.search(rf'<section class="card" id="{name}">(.*?)</section>', text, re.S)
     return found.group(1) if found else ""
+
+
+def cancel_token(web, order_id):
+    r = web.post("/orders/cancel", {"order_id": order_id})
+    assert r.status_code == 200, r.status_code
+    [token] = TOKEN_RE.findall(r.text)
+    return token
+
+
+def test_cancelling_a_protective_order_needs_a_confirm(env, web):
+    open_stop_unfilled(env)
+    [o] = env.state.open_orders("SELL")
+    before = env.led.path.read_bytes()
+    r = web.post("/orders/cancel", {"order_id": o.id})
+    assert r.status_code == 200 and env.led.path.read_bytes() == before
+    assert "보호가 풀립니다" in r.text and PAPER_BADGE in r.text
+    assert STOP_NOTE in r.text and 'action="/orders/confirm"' in r.text
+    token = TOKEN_RE.findall(r.text)[0]
+    where = web.confirm(token)
+    assert "주문을 취소했습니다" in web.get(where)
+    assert env.state.orders[o.id].status == "CANCELED"
+    after = env.led.path.read_bytes()
+    assert web.confirm(token) == where and env.led.path.read_bytes() == after
+
+
+def test_an_old_protective_cancel_confirm_cancels_nothing(env, web):
+    open_stop_unfilled(env)
+    [o] = env.state.open_orders("SELL")
+    token = cancel_token(web, o.id)
+    web.now += 301
+    assert "확인 화면이 오래되어" in web.get(web.confirm(token))
+    assert env.state.orders[o.id].is_open
+
+
+# --- what was reviewed is what is used ------------------------------------------------------
+
+CHANGED = "설정이 바뀌어 다시 확인해 주십시오"
+
+
+@pytest.mark.parametrize("fields", [{}, {"order_type": "LIMIT", "price": "9900"}])
+def test_ratios_changed_after_the_review_send_nothing(env, web, fields):
+    token = web.token(**fields)
+    assert web.post("/auto", {"stop": "10", "take": "30"}).status_code == 303
+    assert CHANGED in web.get(web.confirm(token))
+    assert not orders(env) and not env.state.protections
+    assert CHANGED not in web.order(**fields)             # reviewed again: sent
+    assert len(orders(env)) == 1
+
+
+def test_the_engine_checks_the_reviewed_ratios_itself(env):
+    env.engine.set_exit_rates(Decimal("0.05"), Decimal("0.10"))
+    old = (Decimal("0.03"), Decimal("0.06"))
+    r = env.engine.request_buy(STOCK, 1, "MARKET", None, "t1", rates=old)
+    assert not r.ok and CHANGED in r.message and not orders(env)
+    r = env.engine.request_buy(STOCK, 1, "MARKET", None, "t2",
+                               rates=(Decimal("0.050"), Decimal("0.1")))
+    assert r.ok, r.message
+
+
+def test_an_answer_sells_only_the_reviewed_quantity(env, web):
+    open_out_of_range(env)
+    token = web.token(kind="answer", symbol=STOCK)            # reviewed: 2 shares
+    env.led.create_order("own", OrderRequest(symbol=STOCK, side="SELL", order_type="LIMIT",
+                                             quantity=1, price=12000), at=env.clock())
+    text = web.get(web.confirm(token))
+    assert "수량이 바뀌어" in text
+    assert [o.quantity for o in orders(env, "SELL")] == [1]    # only the user's own
+    assert env.state.held(STOCK) == 2
+
+
+# --- a failing engine report ----------------------------------------------------------------
+
+def test_a_failing_engine_status_is_an_alert_not_an_error(env, web, monkeypatch):
+    def boom():
+        raise RuntimeError("secret 123-45-678901")
+
+    monkeypatch.setattr(env.engine, "status", boom)
+    for path in ("/paper", "/orders", "/auto", "/paper/stop", "/orders/result/x"):
+        text = web.get(path)
+        assert "엔진 상태를 읽을 수 없습니다" in section(text, "alerts"), path
+        assert "123-45" not in text
+    env.engine.release()                                    # not running: also asks status
+    assert "매매 엔진이 실행 중이 아닙니다" in web.get("/orders")
+
+
+def test_the_stop_is_said_once_by_its_banner(env, web):
+    web.post("/paper/stop")
+    assert env.engine.status()["alerts"][-1].startswith(STOP_ALERT_PREFIX)
+    for path in ("/paper", "/orders", "/auto"):
+        assert web.get(path).count(STOP_ALERT_PREFIX) == 1, path
 
 
 # --- the emergency stop -------------------------------------------------------------------

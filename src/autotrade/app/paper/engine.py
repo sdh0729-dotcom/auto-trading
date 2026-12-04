@@ -84,6 +84,9 @@ NOT_RUNNING = "매매 엔진이 실행 중이 아닙니다"
 WATCH_NOTE = ("모의 자동 매도는 Mac과 앱이 켜져 있을 때만 감시합니다"
               "(실전의 토스 서버 감시와 다릅니다)")
 STOP_NOTE = "−3% 손절은 지정가라 급락하면 체결되지 않거나 손실이 더 클 수 있습니다"
+STOP_ALERT_PREFIX = "비상 정지 중"       # the pages show the stop as a banner of its own
+RATES_CHANGED = "손절·익절 설정이 바뀌어 다시 확인해 주십시오. 주문은 보내지 않았습니다"
+QUANTITY_CHANGED = "보유 수량이 바뀌어 다시 확인해 주십시오. 주문은 보내지 않았습니다"
 
 FAST, SLOW = 10, 60                     # seconds between cycles
 BAR_GRACE = timedelta(seconds=20)       # a 1-minute bar is final this long after its end
@@ -821,7 +824,9 @@ class Engine:
         return self._catch_up(symbol, now, state) is True
 
     def request_buy(self, symbol: str, qty: int, order_type: str, price: int | None,
-                    token: str) -> Result:
+                    token: str, *, rates: tuple[Decimal, Decimal] | None = None) -> Result:
+        """`rates`: the (stop, take) the user reviewed; when the setting is no longer that,
+        nothing is sent."""
         with self._lock:
             if not self.running:
                 return self._refusal()
@@ -833,6 +838,8 @@ class Engine:
             stop, take, unusable = load_exit_rates(self.settings_path)
             if unusable:
                 return Result(False, unusable, code="invalid-request")
+            if rates is not None and rates != (stop, take):     # under the settings' lock
+                return Result(False, RATES_CHANGED, code="invalid-request")
             now = self.clock()
             try:
                 codes = feed.warning_codes(self.client.get_warnings(symbol))
@@ -939,9 +946,12 @@ class Engine:
             self._guard(f"protect:{order.symbol}", lambda: self._protect(order.symbol))
             return Result(True, "주문을 취소했습니다.", order)
 
-    def answer_out_of_range(self, symbol: str, sell: bool, token: str) -> Result:
+    def answer_out_of_range(self, symbol: str, sell: bool, token: str, *,
+                            qty: int | None = None) -> Result:
         """The user's answer to "the price is outside the range: sell now?". Selling sells
-        everything at market; keeping leaves it 보호 없음 until the price is back inside."""
+        everything at market; keeping leaves it 보호 없음 until the price is back inside.
+        `qty`: the quantity the user reviewed; when selling would now mean another one,
+        nothing is sold."""
         with self._lock:
             if not self.running:
                 return self._refusal()
@@ -955,8 +965,10 @@ class Engine:
                               "겁니다.")
             # everything but the user's own open sells: `request_sell` cancels a smaller
             # WATCHING protection first, so its shares are sold too
-            return self.request_sell(symbol, pos.qty - state.open_sell_quantity(symbol),
-                                     "MARKET", None, token)
+            rest = pos.qty - state.open_sell_quantity(symbol)
+            if qty is not None and rest != qty:
+                return Result(False, QUANTITY_CHANGED, code="invalid-request")
+            return self.request_sell(symbol, rest, "MARKET", None, token)
 
     def emergency_stop(self, reason: str = "앱에서 비상 정지를 켰습니다") -> Result:
         """Engage the stop flag (first, without waiting for a cycle), then cancel every open
@@ -1049,7 +1061,7 @@ class Engine:
                         "못했습니다(보호 없음). 지금 팔까요?")})
         info = control.stop_info()
         if info is not None:
-            alerts.append(f"비상 정지 중: {info['reason']}")
+            alerts.append(f"{STOP_ALERT_PREFIX}: {info['reason']}")
         last = self._last_step
         return {"running": self.running,
                 "message": None if self.running else (BUSY_MESSAGE if self._busy
@@ -1062,5 +1074,5 @@ class Engine:
 
 
 __all__ = ["Engine", "EngineBusy", "Result", "mismatches", "add_months", "load_exit_rates",
-           "BUSY_MESSAGE",
+           "BUSY_MESSAGE", "STOP_ALERT_PREFIX", "RATES_CHANGED", "QUANTITY_CHANGED",
            "NOT_RUNNING", "WATCH_NOTE", "STOP_NOTE"]

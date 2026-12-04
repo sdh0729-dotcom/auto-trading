@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{% if kind == "stop" %}비상 정지{% elif kind == "result" %}주문 결과{% else %}주문 확인{% endif %}{% endblock %}
+{% block title %}{% if kind == "stop" %}비상 정지{% elif kind == "cancel" %}주문 취소 확인{% elif kind == "result" %}주문 결과{% else %}주문 확인{% endif %}{% endblock %}
 {% block head %}{% if refresh %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
 {% block content %}
 {% include "_paper_status.html" %}
@@ -17,6 +17,20 @@
     <button type="submit" class="danger">비상 정지 켜기</button>
   </form>
   {% endif %}
+  <a class="button soft" href="/paper">돌아가기</a>
+</section>
+
+{% elif kind == "cancel" %}
+<section class="card" id="confirm">
+  <h1>보호 매도 취소 확인</h1>
+  <p class="line"><strong>{{ stock_name }}</strong> <span class="muted">{{ cancelled.symbol }}</span></p>
+  <p class="line"><span>매도 {{ cancelled.remaining|shares }}</span> <span>지정가 {{ cancelled.price|won }}</span></p>
+  <p class="error">보호 매도(손절·익절) 주문입니다. 취소하면 보호가 풀립니다. 가격이 감시가 범위 안이면 엔진이 보호 매도를 다시 겁니다.</p>
+  <form method="post" action="/orders/confirm">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="token" value="{{ token }}">
+    <button type="submit" class="danger">보호 매도 주문 취소하기</button>
+  </form>
   <a class="button soft" href="/paper">돌아가기</a>
 </section>
 

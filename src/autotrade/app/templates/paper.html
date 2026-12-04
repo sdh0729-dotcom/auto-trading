@@ -36,7 +36,7 @@
       <p class="state">보호 중 · 익절 {{ h.take|won }} / 손절 {{ h.stop|won }}</p>
       {% elif h.status == "stop_unfilled" %}
       <p class="state error">손절 주문 미체결</p>
-      <p class="muted">자동으로 시장가 매도하지 않습니다. 팔려면 먼저 아래 미체결 손절 주문을 취소해 주십시오.</p>
+      <p class="muted">자동으로 시장가 매도하지 않습니다. 팔려면 먼저 손절 주문을 취소해 주십시오(아래 미체결 주문).</p>
       {% elif h.status == "exiting" %}
       <p class="state">보호 매도 진행 중</p>
       {% elif h.status == "partially_protected" %}

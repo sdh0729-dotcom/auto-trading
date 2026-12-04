@@ -2,10 +2,11 @@
 
 They show the paper ledger only (the real account is never read here) and change nothing on
 GET. Request safety:
-- an order (and a "sell now") is first reviewed: `POST /orders/review` keeps what was shown
-  under a new one-time token; `POST /orders/confirm` takes only that token, sends exactly
-  what was reviewed, once, and answers 303 to a result page that is safe to reload. A repeat
-  of the confirm (double tap, resubmit, one still running) goes to the same result;
+- an order (also a "sell now", and the cancel of a protective sell) is first reviewed: the
+  server keeps what was shown under a new one-time token; `POST /orders/confirm` takes only
+  that token, sends exactly what was reviewed (the same quantity and stop / take ratios, or
+  nothing), once, and answers 303 to a result page that is safe to reload. A repeat of the
+  confirm (double tap, resubmit, one still running) goes to the same result;
 - a review that is unknown (e.g. the app restarted) or older than REVIEW_S sends nothing;
 - without a running engine every order form is refused;
 - nothing here releases the emergency stop (Mac only: `lab app resume`).
@@ -27,8 +28,8 @@ from starlette.concurrency import run_in_threadpool
 
 from autotrade.app import stocks
 from autotrade.app.paper import control, feed
-from autotrade.app.paper.engine import (NOT_RUNNING, STOP_NOTE, WATCH_NOTE, Result,
-                                        load_exit_rates)
+from autotrade.app.paper.engine import (NOT_RUNNING, STOP_ALERT_PREFIX, STOP_NOTE,
+                                        WATCH_NOTE, Result, load_exit_rates)
 from autotrade.app.paper.ledger import KST, Ledger, LedgerError, client_order_id_for, kst_day
 from autotrade.app.paper.limits import STATUS_LABELS, load_limits
 from autotrade.app.paper.market import tick_size
@@ -46,6 +47,7 @@ NOT_FOUND = ("주문 결과를 찾을 수 없습니다. 확인 화면이 만료�
              "있습니다. 미체결 주문과 보유 종목을 확인한 뒤 다시 해 주십시오")
 UNSURE = ("처리 중에 오류가 났습니다. 접수되었을 수 있으니 미체결 주문과 보유 종목에서 "
           "접수 여부를 확인해 주십시오")
+STATUS_UNREADABLE = "엔진 상태를 읽을 수 없습니다"
 STALE_REVIEW = "확인 화면이 오래되어 보내지 않았습니다. 주문을 다시 확인해 주십시오"
 QUANTITY_RE = re.compile(r"[0-9]{1,6}")
 PRICE_RE = re.compile(r"[0-9]{1,9}|[0-9]{1,3}(,[0-9]{3}){1,2}")
@@ -95,13 +97,21 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
     toss = stocks.TossCalls()
 
     # ------------------------------------------------------------ the engine and the ledger
+    def report() -> dict | None:
+        """`engine.status()`, or None when there is no engine or it cannot tell."""
+        try:
+            return None if app.state.engine is None else app.state.engine.status()
+        except Exception as e:
+            log.error("engine status failed: %s", type(e).__name__)
+            return None
+
     def live():
         """(the running engine, None) or (None, why orders are refused)."""
         engine = app.state.engine
         if engine is not None and engine.running:
             return engine, None
         if engine is not None:
-            return None, engine.status()["message"] or NOT_RUNNING
+            return None, (report() or {}).get("message") or NOT_RUNNING
         return None, app.state.engine_note or NOT_RUNNING
 
     def ledger() -> Ledger:
@@ -131,10 +141,14 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         engine, note = live()
         alerts, questions = [], []
         if app.state.engine is not None:
-            report = app.state.engine.status()
-            # the stop has its own banner
-            alerts = [a for a in report["alerts"] if not a.startswith("비상 정지 중")]
-            questions = report["questions"] if engine is not None else []
+            status_now = report()
+            if status_now is None:
+                alerts = [STATUS_UNREADABLE]
+            else:
+                # the stop has its own banner
+                alerts = [a for a in status_now["alerts"]
+                          if not a.startswith(STOP_ALERT_PREFIX)]
+                questions = status_now["questions"] if engine is not None else []
         questions = [{**q, "name": _name(q["symbol"])} for q in questions]
         return page(request, name, status, tab=tab, logged_in=True, live=engine is not None,
                     note=note, alerts=alerts, questions=questions, stop=control.stop_info(),
@@ -169,7 +183,8 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                 "status": pos.status, "label": STATUS_LABELS.get(pos.status),
                 "take": protection.first.trigger_price if protection else None,
                 "stop": protection.second.trigger_price if protection else None,
-                "can_sell": pos.status not in ("protected", "exiting")})
+                # an unfilled stop's order holds the shares: it is cancelled first
+                "can_sell": pos.status not in ("protected", "exiting", "stop_unfilled")})
         return out
 
     def fills_view(state, today) -> list[dict]:
@@ -241,7 +256,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         engine, _ = live()
         acting = engine is not None and bool(
             context["pending"] or any(h["can_sell"] for h in context["holdings"] or [])
-            or engine.status()["questions"])
+            or (report() or {}).get("questions"))
         return render(request, "paper.html", tab="home", refresh=not acting, **context)
 
     # ------------------------------------------------------------ emergency stop
@@ -373,7 +388,8 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                 return order_page(request, "", 409, "모의 장부를 읽을 수 없어 주문을 받을 수 없습니다")
             token = secrets.token_urlsafe(24)
             with lock:
-                _keep(reviews, token, {**order, "at": clock()}, KEPT_REVIEWS)
+                _keep(reviews, token, {**order, "rates": estimate["rates"], "at": clock()},
+                      KEPT_REVIEWS)
             symbol = order["symbol"]
             blocking = any(o.symbol == symbol and o.client_order_id.startswith("t-")
                            for o in state.open_orders("SELL"))
@@ -386,11 +402,15 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return await run_in_threadpool(run)
 
     def send(engine, order: dict, token: str) -> Result:
-        symbol = order["symbol"]
+        if order["kind"] == "cancel":
+            return engine.cancel_order(order["order_id"])
+        symbol, qty = order["symbol"], order["qty"]
         if order["kind"] == "answer":
-            return engine.answer_out_of_range(symbol, True, token)
-        request = engine.request_buy if order["side"] == "BUY" else engine.request_sell
-        return request(symbol, order["qty"], order["order_type"], order["price"], token)
+            return engine.answer_out_of_range(symbol, True, token, qty=qty)
+        if order["side"] == "BUY":
+            return engine.request_buy(symbol, qty, order["order_type"], order["price"], token,
+                                      rates=order["rates"])
+        return engine.request_sell(symbol, qty, order["order_type"], order["price"], token)
 
     def confirm_once(token: str, handle: str) -> None:
         """Send the reviewed order of `token`, once. Everything about it happens in this one
@@ -455,10 +475,26 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         order_id = (await _fields(request)).get("order_id", "")
         if not ORDER_ID_RE.fullmatch(order_id):
             return order_page(request, "", 400, "취소할 주문을 알 수 없습니다")
-        engine, note = live()
-        if engine is None:
-            return finished(Result(False, note))
-        return finished(await run_in_threadpool(engine.cancel_order, order_id))
+
+        def run():
+            engine, note = live()
+            if engine is None:
+                return finished(Result(False, note))
+            state, broken = state_or_error()
+            if state is None:
+                return finished(Result(False, broken))
+            o = state.orders.get(order_id)
+            if o is None or not o.is_open or not o.client_order_id.startswith("t-"):
+                return finished(engine.cancel_order(order_id))
+            # a protective sell: cancelling it leaves the shares unprotected, so it is asked
+            token = secrets.token_urlsafe(24)
+            with lock:
+                _keep(reviews, token, {"kind": "cancel", "order_id": o.id, "at": clock()},
+                      KEPT_REVIEWS)
+            return render(request, "order_confirm.html", kind="cancel", token=token,
+                          cancelled=o, stock_name=_name(o.symbol))
+
+        return await run_in_threadpool(run)
 
     # ------------------------------------------------------------ 자동
     def event_view(event: dict, state) -> dict:

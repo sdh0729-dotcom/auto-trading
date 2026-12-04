@@ -736,11 +736,13 @@ def app_paper_report():
     from autotrade.app.paper.ledger import KST, Ledger, LedgerError
     from autotrade.app.paper.market import KrSession
 
+    # the engine record first: the ledger read after it holds every incident of the days
+    # that record calls processed, even when the running app writes in between
+    sidecar = EngineFile()
     try:
         events = report.read_events(Ledger())
     except LedgerError as e:
         _fail(f"모의 장부를 읽을 수 없어 보고를 만들지 못했습니다: {e}")
-    sidecar = EngineFile()
     if sidecar.error:
         typer.echo(f"주의: 엔진 상태 파일을 읽을 수 없어 감시 기록이 없는 것으로 봅니다 "
                    f"({sidecar.path})")

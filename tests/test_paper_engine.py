@@ -886,7 +886,7 @@ def test_a_cycle_error_is_recorded_again_after_a_good_cycle(env, monkeypatch):
 
     def save():
         calls["n"] += 1
-        if calls["n"] in (1, 3):
+        if calls["n"] in (1, 4):          # 2 is the save after the failed cycle
             raise OSError("disk full")
         real()
     monkeypatch.setattr(env.engine.file, "save", save)
@@ -1177,3 +1177,15 @@ def test_coverage_marks_every_day_an_error_happens(env, monkeypatch):
     assert env.engine.coverage(DAY)["_engine"]["errors"] >= 1
     assert env.engine.coverage(DAY2)["_engine"]["errors"] >= 1
     assert len([i for i in env.incidents("engine_error") if "boom" in i.detail]) == 1
+
+
+def test_the_error_of_a_failed_cycle_is_saved(env, monkeypatch):
+    """The cycle never reaches its own save: the day's error count must still be on disk."""
+    def boom():
+        raise RuntimeError("boom")
+    monkeypatch.setattr(env.engine, "_cycle", boom)
+    env.at(9, 5)
+    env.stop_after = 1
+    env.engine.run(env.stop_event)
+    saved = json.loads((env.tmp / "engine.json").read_text())
+    assert saved["days"][DAY.isoformat()]["_engine"]["errors"] == 1

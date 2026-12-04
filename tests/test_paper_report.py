@@ -233,23 +233,47 @@ def test_half_of_the_continuous_minutes_is_the_line(env, minutes, status):
     assert row(env.run(), DAYS[0]).status == status
 
 
-@pytest.mark.parametrize("how", ["not at all", "too little", "not processed"])
+@pytest.mark.parametrize("how", ["not at all", "too little"])
 def test_a_clean_day_not_watched_enough_is_skipped(env, how):
-    """Neither counted nor a reset, and its buys do not count."""
+    """Processed later, but not watched: neither counted nor a reset, its buys do not count."""
     env.watched(DAYS[0])
     env.buy(DAYS[0])
     if how == "too little":
         env.watched(DAYS[1], skip=(9, 10, 11, 12))
-        env.buy(DAYS[1])
-    elif how == "not processed":
-        env.watched(DAYS[1], eod=False)
-        env.buy(DAYS[1])
-    else:
-        env.buy(DAYS[1])
+    env.buy(DAYS[1])
+    env.file.eod = DAYS[1]
+    env.file.save()
     r = env.run(t(DAYS[1], 17, 0))
     assert row(r, DAYS[1]).status == "skipped" and row(r, DAYS[1]).why
     assert not row(r, DAYS[1]).in_streak and row(r, DAYS[0]).in_streak
-    assert (r.streak, r.buys) == (1, 1)
+    assert (r.streak, r.buys, r.unprocessed) == (1, 1, False)
+
+
+HELD = ("판정 보류: 앱이 아직 처리하지 않은 거래일이 있습니다. 앱을 켜고 장 마감 처리가 끝난 뒤 "
+        "다시 확인해 주십시오")
+
+
+def test_no_pass_while_a_later_trading_day_is_unprocessed(env):
+    """Ten counted days, then the app ran 09:00-10:00 with an unprotected position and stayed
+    off: that day may reset once replayed, so the old pass must not be shown."""
+    clean_run(env, DAYS[:10])
+    env.watched(DAYS[10], skip=tuple(range(10, 16)), end=(10, 0), eod=False)
+    env.buy(DAYS[10], protect=False, sell=False, hour=9)
+    r = env.run(t(DAYS[13], 17, 0))
+    assert (r.streak, r.buys, r.passed, r.unprocessed) == (10, 5, False, True)
+    for day in DAYS[10:14]:
+        assert row(r, day).status == "unprocessed", day
+    text = report.render(r)
+    assert HELD in text and "판정: 통과" not in text and "아직 처리 전" in text
+    assert "감시한 기록 없음" not in text
+
+
+@pytest.mark.parametrize("at,held", [((16, 0), False), ((16, 1), True)])
+def test_today_holds_the_verdict_only_once_it_could_be_processed(env, at, held):
+    clean_run(env, DAYS[:10])
+    r = env.run(t(DAYS[10], *at))
+    assert (r.unprocessed, r.passed) == (held, not held)
+    assert row(r, DAYS[10]).status == ("unprocessed" if held else "pending")
 
 
 def test_ten_counted_days_pass_around_a_skipped_one(env):
@@ -441,7 +465,7 @@ def test_paper_report_says_when_the_engine_record_is_unreadable(env):
     env.file.path.write_text("{")
     r = cli("paper-report")
     assert r.exit_code == 0 and "엔진 상태 파일" in r.output
-    assert "아직 통과가 아닙니다" in r.output
+    assert "판정 보류" in r.output and "판정: 통과" not in r.output
 
 
 def paper_files():

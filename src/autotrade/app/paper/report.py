@@ -10,9 +10,11 @@ trading day since the paper ledger started is:
 - `counted`: else, cycles ran in at least 50% of its continuous-trading minutes and its bars
   were processed (`eod`: every minute with a position or pending order was then evaluated live
   or replayed, since there are no gap minutes). Clean replay is not a failure;
-- `skipped`: else (clean, but not watched enough, or not processed yet). Neither counted nor
-  a reset;
-- `pending`: today, until its bars can have been processed. Not counted yet.
+- `skipped`: else (clean and processed, but not watched enough). Neither counted nor a reset;
+- `unprocessed`: its bars could have been processed (close + 30 minutes passed) and were not.
+  What happened in it is unknown, so while there is such a day the verdict is held: never a
+  pass;
+- `pending`: today, until its bars can be processed. Not counted yet.
 
 An incident is dated when it was written. One written on a non-trading day counts against the
 next trading day, and ends the streak at once. A qualifying buy is a filled BUY order of a
@@ -37,13 +39,14 @@ from autotrade.app.paper.market import KrSession
 
 PASS_DAYS, PASS_BUYS = 10, 5
 LIVE_PERCENT = 50                          # of the continuous-trading minutes
-PENDING_MARGIN = timedelta(minutes=5)      # today stays "pending" this long after settling
 SHOWN_DETAILS = 20
 KIND_LABELS = {"engine_error": "엔진 오류", "unprotected": "보호 없이 방치",
                "reconcile_mismatch": "장부 불일치", "monitoring_gap": "감시 공백"}
 WEEKDAYS = "월화수목금토일"
 STATUS_TEXT = {"counted": "세는 날", "reset": "처음부터 다시", "skipped": "건너뜀",
-               "pending": "진행 중", "closed": "휴장일"}
+               "pending": "진행 중", "unprocessed": "아직 처리 전", "closed": "휴장일"}
+HELD = ("판정 보류: 앱이 아직 처리하지 않은 거래일이 있습니다. 앱을 켜고 장 마감 처리가 끝난 뒤 "
+        "다시 확인해 주십시오")
 RULE = ("Mac과 앱이 장 시간의 절반 이상 켜져 있던 날만 세고, 오류·감시 공백이 있으면 "
         "처음부터 다시 셉니다")
 
@@ -52,7 +55,7 @@ RULE = ("Mac과 앱이 장 시간의 절반 이상 켜져 있던 날만 세고, 
 class DayRow:
     day: date
     trading: bool
-    status: str = "closed"                 # counted | reset | skipped | pending | closed
+    status: str = "closed"                 # counted|reset|skipped|unprocessed|pending|closed
     why: str = ""                          # the reason, in Korean
     incidents: dict = field(default_factory=dict)
     buys: int = 0
@@ -72,6 +75,7 @@ class Report:
     buys: int
     passed: bool
     details: list[tuple]                   # (at, kind, detail), oldest first
+    unprocessed: bool = False              # a trading day awaits processing: no verdict
 
 
 def read_events(ledger: Ledger) -> list[dict]:
@@ -161,17 +165,16 @@ def _judge(row: DayRow, carried: bool, engine_data: dict, session: KrSession,
     watched = minutes * 100 >= expected * LIVE_PERCENT
     processed = eod is not None and date.fromisoformat(eod) >= day
     seen = f"정규장 {expected}분 중 {minutes}분 감시"
-    settled = hours.close + AUCTION_SETTLE + BAR_GRACE
-    if watched and processed:
+    if processed and watched:
         row.status, row.why = "counted", seen
-    elif day == now.astimezone(KST).date() and now < settled + PENDING_MARGIN:
+    elif processed:
+        row.status = "skipped"
+        row.why = f"{seen}(절반 미만)" if cover else "앱이 감시한 기록 없음"
+    elif now < hours.close + AUCTION_SETTLE + BAR_GRACE:       # only today can be
         row.status, row.why = "pending", f"{seen}, 장 마감 처리 전"
-    elif not cover:
-        row.status, row.why = "skipped", "앱이 감시한 기록 없음"
-    elif not watched:
-        row.status, row.why = "skipped", f"{seen}(절반 미만)"
     else:
-        row.status, row.why = "skipped", f"{seen}, 장 마감 처리 전(앱을 켜면 처리합니다)"
+        row.status = "unprocessed"
+        row.why = f"{seen}, 앱을 켜면 처리합니다" if cover else "앱을 켜면 처리합니다"
 
 
 def build_report(events: list[dict], engine_data: dict, session: KrSession,
@@ -218,8 +221,15 @@ def build_report(events: list[dict], engine_data: dict, session: KrSession,
     for row in run:
         row.in_streak = True
     buys = sum(r.protected_buys for r in run)
-    return Report(now, days, len(run), buys, len(run) >= PASS_DAYS and buys >= PASS_BUYS,
-                  sorted(facts.incidents, key=lambda i: i[0]))
+    eod = engine_data.get("eod")
+    done = date.fromisoformat(eod) if eod else None
+    # also a day already marked `reset`: processing it may still add to later days
+    unprocessed = any(
+        r.trading and (done is None or done < r.day)
+        and now >= session.for_day(r.day).close + AUCTION_SETTLE + BAR_GRACE for r in days)
+    passed = not unprocessed and len(run) >= PASS_DAYS and buys >= PASS_BUYS
+    return Report(now, days, len(run), buys, passed,
+                  sorted(facts.incidents, key=lambda i: i[0]), unprocessed)
 
 
 def _day(day: date) -> str:
@@ -255,7 +265,8 @@ def render(report: Report) -> str:
     out += ["",
             f"세는 거래일(마지막으로 처음부터 다시 센 뒤) {report.streak} / {PASS_DAYS}",
             f"그 날들의 보호 매도가 걸린 모의 매수 {report.buys} / {PASS_BUYS}",
-            "판정: 통과" if report.passed else "판정: 아직 통과가 아닙니다"]
+            HELD if report.unprocessed
+            else "판정: 통과" if report.passed else "판정: 아직 통과가 아닙니다"]
     if report.passed:
         out.append("통과해도 실전 주문은 켜지지 않습니다. 실전 주문 기능은 아직 없습니다.")
     out += ["",

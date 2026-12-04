@@ -281,6 +281,11 @@ class Engine:
             except Exception as e:                    # never let the thread die
                 with self._lock:
                     self._engine_error("cycle", e)
+                    try:                              # the cycle never reached its save
+                        self._save()
+                    except Exception as save_error:
+                        log.warning("paper engine could not save its record: %s",
+                                    type(save_error).__name__)
             else:
                 with self._lock:
                     self._cleared("cycle")           # a repeat is recorded again

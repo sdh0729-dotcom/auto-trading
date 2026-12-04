@@ -1,0 +1,20 @@
+# Vol-target allocation, Korean ETFs. Same numbers as us.yaml: nothing is chosen anew
+# (docs/superpowers/specs/2026-12-05-more-study-design.md, step 2).
+market: kr
+etfs: ["069500", "229200", "133690", "251350", "192090", "148070", "132030", "182480",
+       "261220", "261240"]
+cash: "153130"
+benchmark: "069500"       # KODEX200 (the "spy" baseline)
+bond: "148070"            # KOSEF 10y treasury (the 40 of 60/40)
+dividends: false          # price returns only, for the assets and the benchmark alike
+n_stocks: 30
+adv_days: 60
+target_vol: 0.10
+asset_cap: 0.20
+corr_span: 126
+no_trade_band: 0.01
+alphas: [0.90, 0.95]
+rolling_w: 250
+halflife: 60
+horizon: 5
+upper_tol: 1.25

@@ -24,6 +24,10 @@ class AllocConfig:
     # spec 6.5a: upper tolerance U of the rule-A check (> 1, or math.inf = no check);
     # None = not chosen yet (yaml null)
     upper_tol: float | None
+    # defaults are the US study's, so a frozen US registration record keeps its meaning
+    benchmark: str = "SPY"           # the buy-and-hold baseline and market-feature symbol
+    bond: str = "IEF"                # the 40 of the 60/40 baseline
+    dividends: bool = True           # False: price returns only (no dividend fetch)
 
 
 def _upper_tol(v) -> float | None:
@@ -50,6 +54,8 @@ def load_alloc_config(market: str) -> AllocConfig:
             corr_span=int(d["corr_span"]), no_trade_band=float(d["no_trade_band"]),
             alphas=(float(alphas[0]), float(alphas[1])),
             rolling_w=int(d["rolling_w"]), halflife=int(d["halflife"]),
-            horizon=int(d["horizon"]), upper_tol=_upper_tol(d["upper_tol"]))
+            horizon=int(d["horizon"]), upper_tol=_upper_tol(d["upper_tol"]),
+            benchmark=str(d.get("benchmark", "SPY")), bond=str(d.get("bond", "IEF")),
+            dividends=bool(d.get("dividends", True)))
     except (KeyError, IndexError, TypeError, ValueError) as e:
         raise ConfigError(f"invalid alloc config for {market}: {e!r}") from e

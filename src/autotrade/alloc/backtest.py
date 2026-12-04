@@ -227,10 +227,10 @@ def baseline_weights(kind: str, anchors, panel: Panel, cfg: AllocConfig,
         return {}
     cash = cfg.cash
     if kind == "spy":
-        return {anchors[0]: pd.Series({"SPY": 1.0, cash: 0.0})}
+        return {anchors[0]: pd.Series({cfg.benchmark: 1.0, cash: 0.0})}
     if kind == "6040":
         firsts = pd.Series(anchors, index=anchors).groupby(anchors.to_period("M")).first()
-        return {pd.Timestamp(a): pd.Series({"SPY": 0.6, "IEF": 0.4, cash: 0.0})
+        return {pd.Timestamp(a): pd.Series({cfg.benchmark: 0.6, cfg.bond: 0.4, cash: 0.0})
                 for a in firsts}
     if kind == "equal":
         close = panel.close

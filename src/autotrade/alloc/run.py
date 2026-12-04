@@ -286,7 +286,9 @@ def _prepare(market: str, cfg: AllocConfig, start, end, label: str,
 
     dv.reset_missing()
     wanted = syms + [cfg.cash]
-    if forward_dividends:
+    if not cfg.dividends:
+        divs = {}
+    elif forward_dividends:
         divs = load_forward_dividends(wanted)
     else:
         divs = load_dividends(wanted, directory=dividend_dir)
@@ -299,7 +301,7 @@ def _prepare(market: str, cfg: AllocConfig, start, end, label: str,
             "returns would silently exclude distributions; check the network and retry")
     r_all = total_log_returns(panel.close[syms + [cfg.cash]], divs)
     r = r_all[syms]
-    feats = features(r, panel, all_anchors, market_symbol=MARKET_SYMBOL)
+    feats = features(r, panel, all_anchors, market_symbol=cfg.benchmark)
     y = forward_rv(r, all_anchors, cfg.horizon)
     le = label_end(idx, all_anchors, cfg.horizon)
     say("walk-forward forecasts ...")

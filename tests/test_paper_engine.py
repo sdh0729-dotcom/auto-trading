@@ -708,3 +708,257 @@ def test_app_run_without_market_setup_serves_without_an_engine(monkeypatch):
     monkeypatch.setattr(store, "load_meta", missing)
     engine, note, stop, thread = cli_mod._start_paper_engine(FakeClient(Clock(t(9, 0))))
     assert engine is None and thread is None and "매매 엔진을 시작하지 못했습니다" in note
+
+
+# --- fix round 1 (review) ---------------------------------------------------------------
+
+def test_a_late_published_last_bar_is_waited_for_not_skipped(env):
+    env.hold_limit()
+    env.step(10, 4, 30)
+    del env.client.bars[STOCK][t(10, 5)]          # the feed is late with the 10:05 bar
+    env.client.price[STOCK] = 9900
+    env.step(10, 5, 25)
+    assert not env.incidents("monitoring_gap")
+    assert env.engine.file.cursor(STOCK) == t(10, 4)
+    env.client.bar(STOCK, t(10, 5), 9800, 9800, 9690, 9700)    # published 15 s later
+    env.step(10, 5, 40)
+    assert STOCK not in env.state.positions       # the stop in that minute filled at 9,650
+    assert not env.incidents("monitoring_gap")
+
+
+def test_live_prices_stay_off_while_the_last_bar_is_late(env):
+    env.hold_limit()
+    env.step(10, 4, 30)
+    del env.client.bars[STOCK][t(10, 5)]
+    env.client.price[STOCK] = 9600               # would trigger the stop live
+    env.step(10, 5, 25)
+    assert active(env.state).status == "WATCHING"
+
+
+def test_a_last_bar_that_never_comes_becomes_a_gap_after_three_minutes(env):
+    env.hold_limit()
+    env.step(10, 4, 30)
+    for m in range(5, 30):                        # the feed stalls from 10:05
+        del env.client.bars[STOCK][t(10, m)]
+    env.step(10, 7, 50)
+    assert not env.incidents("monitoring_gap")    # 10:05 is not 3 minutes old yet
+    env.step(10, 8, 10)
+    gaps = env.incidents("monitoring_gap")
+    assert len(gaps) == 1 and "10:05" in gaps[0].detail
+    assert env.engine.file.cursor(STOCK) == t(10, 5)   # 10:06, 10:07 still awaited
+
+
+def test_a_hole_before_a_later_bar_is_a_gap_at_once(env):
+    env.hold_limit()
+    env.step(10, 4, 30)
+    del env.client.bars[STOCK][t(10, 5)]
+    env.step(10, 7, 30)                           # 10:06 and 10:07 came, 10:05 never will
+    gaps = env.incidents("monitoring_gap")
+    assert len(gaps) == 1 and "10:05" in gaps[0].detail
+
+
+def test_a_halted_symbol_is_one_gap_incident_per_outage(env):
+    env.hold_limit()
+    env.step(10, 0, 30)
+    for k in [k for k in env.client.bars[STOCK] if k > t(10, 0) and k.date() == DAY]:
+        del env.client.bars[STOCK][k]
+    now = t(10, 0, 40)
+    while now < t(10, 20, 40):
+        now += timedelta(seconds=10)
+        env.clock.now = now
+        env.engine.step()
+    assert len(env.incidents("monitoring_gap")) == 1
+    assert env.engine.coverage(DAY)[STOCK]["gap_minutes"] >= 15
+
+
+def test_a_fetch_failing_for_30_minutes_is_one_gap_incident(env):
+    env.hold_limit()
+    env.client.broken.add("candles")
+    now = t(9, 8)
+    while now < t(9, 38):
+        now += timedelta(seconds=10)
+        env.clock.now = now
+        env.engine.step()
+    assert len(env.incidents("monitoring_gap")) == 1
+    env.client.broken.clear()
+    env.step(9, 40)
+    del env.client.bars[STOCK][t(9, 45)]             # a new outage after bars came back
+    env.step(9, 50)
+    assert len(env.incidents("monitoring_gap")) == 2
+
+
+def test_a_gap_on_a_new_day_is_a_new_incident(env):
+    env.hold_limit()
+    env.client.broken.add("candles")
+    env.step(9, 30)
+    env.step(9, 34)
+    env.step(9, 30, day=DAY2)
+    env.step(9, 34, day=DAY2)
+    days = {i.at.date() for i in env.incidents("monitoring_gap")}
+    assert days == {DAY, DAY2}
+
+
+def test_a_crash_in_the_middle_of_a_replay_resumes_without_skipping(env, monkeypatch):
+    env.hold_limit()
+    env.client.bar(STOCK, t(10, 31), 9800, 9800, 9690, 9700)
+    b = env.engine.broker
+    real = b.on_bar
+
+    def boom(sym, bar, kind=None):
+        if bar.end == t(10, 20):
+            raise RuntimeError("crash mid replay")
+        return real(sym, bar, kind)
+    monkeypatch.setattr(b, "on_bar", boom)
+    env.step(11, 0, 30)
+    assert env.engine.file.cursor(STOCK) == t(10, 19)
+    env.engine.release()
+    env.engine = env.new_engine()
+    env.step(11, 0, 40)
+    assert STOCK not in env.state.positions
+    assert not env.incidents("monitoring_gap")
+
+
+def test_the_unprotected_clock_starts_when_protection_was_lost(env):
+    """Ruling: after an unfilled triggered stop expires, the position counts as unprotected
+    from the expiry (nothing protects it then)."""
+    env.hold_limit()
+    env.step(10, 0, 30)
+    env.client.bar(STOCK, t(14, 1), 9500, 9500, 9400, 9450)     # below the stop limit
+    env.client.flat(STOCK, t(14, 1), t(15, 31), 9400)
+    env.client.flat(STOCK, t(9, 0, day=DAY2), t(15, 31, day=DAY2), 9400)
+    env.client.price[STOCK] = 9400
+    env.step(9, 0, 30, day=DAY2)
+    s = env.state
+    assert s.positions[STOCK].lost_at == t(15, 30)
+    assert s.positions[STOCK].status == "out_of_range"
+    assert not env.incidents("unprotected")       # 30 s of trading since the expiry
+    assert len([i for i in s.incidents if i.kind == "unprotected"]) == 0
+
+
+def test_the_unprotected_clock_counts_trading_time_after_the_expiry(env):
+    env.hold_limit()
+    env.step(10, 0, 30)
+    env.client.bar(STOCK, t(14, 1), 9500, 9500, 9400, 9450)
+    env.client.flat(STOCK, t(14, 1), t(15, 31), 9400)
+    env.client.flat(STOCK, t(9, 0, day=DAY2), t(15, 31, day=DAY2), 9400)
+    env.client.price[STOCK] = 9400
+    env.step(10, 0, 30, day=DAY2)
+    u = env.incidents("unprotected")
+    assert len(u) == 1 and "12-02 15:30" in u[0].detail and "3630초" in u[0].detail
+
+
+def test_a_failed_reprotect_after_a_manual_sell_is_an_incident(env, monkeypatch):
+    env.hold_limit()
+    env.step(10, 0, 30)
+
+    def failing(*a, **k):
+        raise BrokerError("invalid-request", "등록 실패")
+    monkeypatch.setattr(env.engine.broker, "place_conditional", failing)
+    assert env.engine.request_sell(STOCK, 1, "MARKET", None, "tokS").ok
+    env.step(10, 1, 20)
+    assert not env.incidents("unprotected")
+    env.step(10, 1, 40)
+    assert len(env.incidents("unprotected")) == 1
+
+
+def test_a_full_limit_sell_is_not_reported_as_waiting_for_protection(env):
+    env.hold_limit()
+    env.step(10, 0, 30)
+    assert env.engine.request_sell(STOCK, 3, "LIMIT", 10500, "tokS").ok
+    alerts = env.engine.status()["alerts"]
+    assert not any("다시 겁니다" in a for a in alerts)
+    assert any("매도 주문" in a and STOCK in a for a in alerts)
+    env.step(10, 5, 30)
+    assert not env.incidents("unprotected")
+
+
+def test_a_market_buy_above_the_take_trigger_says_why(env):
+    env.hold_limit()
+    env.client.price[STOCK] = 10700
+    env.step(10, 0, 30)
+    r = env.buy(1, symbol=STOCK)
+    assert not r.ok and "익절" in r.message and "지정가" in r.message
+
+
+def test_a_cycle_error_is_recorded_again_after_a_good_cycle(env, monkeypatch):
+    env.hold_limit()
+    calls = {"n": 0}
+    real = env.engine.file.save
+
+    def save():
+        calls["n"] += 1
+        if calls["n"] in (1, 3):
+            raise OSError("disk full")
+        real()
+    monkeypatch.setattr(env.engine.file, "save", save)
+    env.stop_after = 4
+    env.engine.run(env.stop_event)
+    assert len(env.incidents("engine_error")) == 2
+    assert not any("엔진 오류" in a for a in env.engine.status()["alerts"])
+
+
+def test_a_failing_sleep_does_not_end_the_loop(env, monkeypatch):
+    n = {"calls": 0}
+
+    def bad_interval():
+        n["calls"] += 1
+        if n["calls"] == 1:
+            raise RuntimeError("clock broke")
+        return 10
+    monkeypatch.setattr(env.engine, "interval", bad_interval)
+    env.engine.run(env.stop_event)
+    assert len(env.sleeps) == 3
+    assert any("clock broke" in i.detail for i in env.incidents("engine_error"))
+
+
+def test_status_does_not_wait_for_a_running_cycle(env):
+    env.hold_limit()
+    env.step(10, 0, 30)
+    held, done = threading.Event(), threading.Event()
+
+    def hold():
+        with env.engine._lock:
+            held.set()
+            done.wait(5)
+    th = threading.Thread(target=hold)
+    th.start()
+    held.wait(5)
+    try:
+        box = []
+        reader = threading.Thread(target=lambda: box.append(env.engine.status()))
+        reader.start()
+        reader.join(2)
+        assert box, "status() blocked behind the engine lock"
+        assert box[0]["coverage_today"][STOCK]["bars"] > 0
+    finally:
+        done.set()
+        th.join()
+
+
+def test_missing_limits_are_asked_once_per_day_not_per_bar(env):
+    env.hold_limit()
+    env.client.broken.add("limits")
+    env.step(9, 1, 30, day=DAY2)
+    env.calls_before = len(env.client.calls)
+    env.client.calls.clear()
+    env.step(10, 0, 30, day=DAY2)                 # 59 bars of today replayed
+    assert len([c for c in env.client.calls if c[0] == "limits"]) <= 2
+
+
+def test_reconcile_runs_again_after_a_pause(env, monkeypatch):
+    from autotrade.app.paper import engine as engine_mod
+    env.at(9, 5)
+    assert env.buy(2).ok
+    env.step(9, 5, 30)
+    monkeypatch.setattr(engine_mod, "mismatches", lambda state: ["깨어난 뒤 불일치"])
+    env.step(9, 5, 40)
+    assert not env.incidents("reconcile_mismatch")
+    env.step(9, 30)                               # resumed after a 24-minute pause
+    assert len(env.incidents("reconcile_mismatch")) == 1
+
+
+def test_a_symbol_missing_from_the_price_answer_is_an_alert(env):
+    env.hold_limit()
+    del env.client.price[STOCK]
+    env.step(10, 0, 30)
+    assert any(STOCK in a and "현재가" in a for a in env.engine.status()["alerts"])

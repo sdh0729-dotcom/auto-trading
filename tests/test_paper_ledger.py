@@ -954,3 +954,29 @@ def test_stop_trigger_may_carry_the_days_order_price(path):
     s = led.append({"type": "protection_triggered", "protection_id": "pr1", "leg": "second",
                     "order_price": 9690})
     assert s.orders[s.protections["pr1"].order_id].price == 9690
+
+
+def test_a_position_records_when_it_lost_its_protection(tmp_path):
+    from datetime import datetime as _dt
+    from autotrade.app.paper.ledger import KST as _KST, Ledger as _Ledger
+    at = lambda m: _dt(2026, 12, 2, 9, m, tzinfo=_KST)       # noqa: E731
+    clock = {"now": at(1)}
+    led = _Ledger(tmp_path / "l.jsonl", clock=lambda: clock["now"])
+    led.append({"type": "order_created", "order_id": "paper-2", "client_order_id": "c1",
+                "symbol": "005930", "side": "BUY", "order_type": "LIMIT", "quantity": 1,
+                "price": 10000, "time_in_force": "DAY"})
+    clock["now"] = at(2)
+    led.append({"type": "order_fill", "fill_id": "f1", "order_id": "paper-2", "quantity": 1,
+                "price": 10000, "commission": 2, "tax": 0, "at": at(2)})
+    assert led.state().positions["005930"].lost_at is None
+    clock["now"] = at(3)
+    led.append({"type": "protection_registered", "protection_id": "oco-1", "symbol": "005930",
+                "quantity": 1, "client_order_id": "c2", "expire_date": "2027-03-02",
+                "first": {"order_side": "SELL", "trigger_price": 10600, "order_price": 10600},
+                "second": {"order_side": "SELL", "trigger_price": 9700, "order_price": 9650}})
+    clock["now"] = at(9)
+    led.append({"type": "protection_canceled", "protection_id": "oco-1"})
+    assert led.state().positions["005930"].lost_at == at(9)
+    clock["now"] = at(10)
+    led.append({"type": "position_status", "symbol": "005930", "status": "out_of_range"})
+    assert led.state().positions["005930"].lost_at == at(9)   # already unprotected at 9

@@ -85,6 +85,10 @@ Event vocabulary (all carry `at`; the ledger fills it from its clock when missin
                                                    `stop_unfilled`, `protection_failed`; the
                                                    flag wins over any protection until the next
                                                    `protection_registered` clears it
+                                                   (`Position.lost_at` = when it last lost its
+                                                   protection: the protection ended, or a flag
+                                                   landed over a live one; the engine starts its
+                                                   unprotected clock there)
 - `incident` kind detail                         — engine_error, unprotected,
                                                    reconcile_mismatch, monitoring_gap
 
@@ -195,6 +199,7 @@ class Position:
     cost: Decimal               # cost basis of the shares held, buy costs included
     protection: str | None = None
     flag: str | None = None     # last `position_status` since the last registration
+    lost_at: datetime | None = None  # when it last lost its protection (see module doc)
     status: str = "unprotected"  # derived, see `_finish`
 
 
@@ -472,7 +477,7 @@ def _on_order_fill(s: State, ev: dict, at: datetime) -> None:
                              status="FILLED" if filled == o.quantity else "PARTIAL_FILLED")
     s.fill_ids[fid] = key
     if own is not None and filled == o.quantity:
-        _end_protection(s, own, "COMPLETED", None)
+        _end_protection(s, own, "COMPLETED", None, at)
     if pos is not None and pos.qty == 0:
         del s.positions[o.symbol]
 
@@ -489,7 +494,7 @@ def _close_order(s: State, ev: dict, at: datetime, status: str) -> None:
     s.orders[o.id] = replace(o, status=status, reason=reason)
     if own is not None:
         _end_protection(s, own, "EXPIRED" if reason == "expired" else "CANCELED",
-                        f"order {o.id}: {reason or status.lower()}")
+                        f"order {o.id}: {reason or status.lower()}", at)
 
 
 def _on_order_canceled(s: State, ev: dict, at: datetime) -> None:
@@ -541,11 +546,13 @@ def _on_protection_registered(s: State, ev: dict, at: datetime) -> None:
     pos.flag = None
 
 
-def _end_protection(s: State, p: ProtectionRecord, status: str, reason: str | None) -> None:
+def _end_protection(s: State, p: ProtectionRecord, status: str, reason: str | None,
+                    at: datetime) -> None:
     s.protections[p.id] = replace(p, status=status, reason=reason)
     pos = s.positions.get(p.symbol)
     if pos is not None and pos.protection == p.id:
         pos.protection = None
+        pos.lost_at = at
 
 
 def _on_protection_triggered(s: State, ev: dict, at: datetime) -> None:
@@ -583,7 +590,7 @@ def _on_protection_canceled(s: State, ev: dict, at: datetime) -> None:
     if p.status != "WATCHING":
         raise _bad(f"protection {p.id} is {p.status}, it cannot be canceled"
                    + (": close its order instead" if p.status == "ORDERED" else ""))
-    _end_protection(s, p, "CANCELED", _str(ev, "reason", optional=True))
+    _end_protection(s, p, "CANCELED", _str(ev, "reason", optional=True), at)
 
 
 def _on_protection_expired(s: State, ev: dict, at: datetime) -> None:
@@ -591,7 +598,7 @@ def _on_protection_expired(s: State, ev: dict, at: datetime) -> None:
     if p.status != "WATCHING":
         raise _bad(f"protection {p.id} is {p.status}, it cannot expire"
                    + (": close its order instead" if p.status == "ORDERED" else ""))
-    _end_protection(s, p, "EXPIRED", _str(ev, "reason", optional=True))
+    _end_protection(s, p, "EXPIRED", _str(ev, "reason", optional=True), at)
 
 
 def _on_position_status(s: State, ev: dict, at: datetime) -> None:
@@ -602,6 +609,8 @@ def _on_position_status(s: State, ev: dict, at: datetime) -> None:
     pos = s.positions.get(symbol)
     if pos is None:
         raise _bad(f"no position in {symbol}")
+    if pos.protection is not None and pos.flag is None:
+        pos.lost_at = at              # a flag over a live protection: protection lost now
     pos.flag = status
 
 

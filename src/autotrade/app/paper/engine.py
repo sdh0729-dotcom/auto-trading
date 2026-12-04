@@ -8,7 +8,8 @@ a second one raises `EngineBusy` (`매매 엔진이 다른 곳에서 실행 중�
 orders. All public methods share one re-entrant lock with `step()`.
 
 Each cycle (`step`, every 10 s in continuous trading and the closing auction, 60 s otherwise):
-1. reconcile once per KST day (and at start): `mismatches(state)` → `reconcile_mismatch`;
+1. reconcile at start, once per KST day and on resuming after a pause longer than
+   `RESUME_AFTER`: `mismatches(state)` → `reconcile_mismatch`;
 2. the day's price limits for every watched symbol (a position, an open order or an active
    protection), retried every cycle until known; still missing from one minute after the
    open → alert + `engine_error` incident (an unfillable stop is never silent);
@@ -16,9 +17,13 @@ Each cycle (`step`, every 10 s in continuous trading and the closing auction, 60
    the last bar checked, persisted in `engine.json`) to the last FINAL minute: a bar counts
    only `BAR_GRACE` after its end, and the auction bars (15:30, 15:31) only from close + 30
    minutes (the non-NXT 15:30 bar may change until 16:00), both in one go, so a revised 15:30
-   bar is never sent after 15:31. Older bars are never sent again. Continuous minutes the
-   candles answer does not contain, a `StaleBar`, or a fetch failing for `GAP_AFTER` →
-   `monitoring_gap` (the cursor then moves past them);
+   bar is never sent after 15:31. Older bars are never sent again. Gaps (`monitoring_gap`,
+   the cursor then moves past them): a continuous minute missing BEFORE the last returned
+   bar (a hole that will not be filled), a missing minute AFTER it once it is older than
+   `GAP_AFTER` (until then it may only be late: the cursor waits before it and live prices
+   stay off for the symbol), a `StaleBar`, or a fetch failing for `GAP_AFTER`. One incident
+   per outage episode per symbol and KST day (`gap_open` in the sidecar; the episode ends
+   when a bar is applied); later minutes of the episode only add to the day's coverage;
 4. `end_of_day(d)` once every watched symbol's bars of `d` are through and close + 30 min;
 5. live prices (one `get_prices` call): recorded as quotes; applied with `on_price` only in
    continuous trading and only for symbols whose bars are up to date (bars before prices).
@@ -32,7 +37,10 @@ Each cycle (`step`, every 10 s in continuous trading and the closing auction, 60
    price is back inside; refused → `protection_failed`, retried every cycle (buys stay
    blocked by `check_buy`);
 7. `unprotected` incident: a position countable as unprotected for more than 60 s of
-   continuous trading (checked before and after step 6, so downtime after a fill counts).
+   continuous trading (checked before and after step 6, so downtime after a fill counts),
+   counted from the latest of `Position.lost_at` (the ledger time it lost its protection),
+   its last buy fill and the ledger start. Ruling: after an unfilled TRIGGERED stop expires,
+   the position is unprotected from that expiry on.
 
 Not incidents (by the definition): `out_of_range`, `stop_unfilled` / expired triggered stops,
 `exiting`, shares under the user's own open sell order. Conservative choices are listed in
@@ -41,6 +49,7 @@ the Task 5 report.
 from __future__ import annotations
 
 import calendar
+import json
 import fcntl
 import hashlib
 import logging
@@ -76,6 +85,7 @@ AUCTION_SETTLE = timedelta(minutes=30)  # the non-NXT 15:30 bar may change until
 GAP_AFTER = timedelta(minutes=3)        # failing candle fetches become a gap after this
 QUOTE_AGE = timedelta(seconds=60)       # a quote older than this is not used
 LIMITS_GRACE = timedelta(minutes=1)     # missing day limits are an incident from open + 1 min
+RESUME_AFTER = timedelta(minutes=2)    # a longer pause between cycles: reconcile again
 UNPROTECTED_LIMIT = 60                  # seconds of continuous trading
 RENEW_DAYS = 7
 LIMITS_KEEP_DAYS = 30                   # stored day limits kept for replays
@@ -176,6 +186,8 @@ class Engine:
         self._errors: dict[str, str] = {}
         self._acknowledged: set[str] = set()
         self._reconciled: date | None = None
+        self._days: dict = {}
+        self._last_step: datetime | None = None
         for sym, day, lo, up in self.file.all_limits():
             try:
                 broker.set_price_limits(sym, day, lower=lo, upper=up)
@@ -183,6 +195,7 @@ class Engine:
                 continue
         if self.file.error:
             self._alerts["file"] = self.file.error
+        self._snapshot()
 
     # --- the engine lock ------------------------------------------------------------------
 
@@ -224,7 +237,21 @@ class Engine:
             except Exception as e:                    # never let the thread die
                 with self._lock:
                     self._engine_error("cycle", e)
-            self.sleep(self.interval())
+            else:
+                with self._lock:
+                    self._cleared("cycle")           # a repeat is recorded again
+            try:
+                delay = self.interval()
+            except Exception as e:
+                with self._lock:
+                    self._engine_error("interval", e)
+                delay = SLOW
+            try:
+                self.sleep(delay)
+            except Exception as e:
+                with self._lock:
+                    self._engine_error("sleep", e)
+                stop_event.wait(SLOW)                 # never spin without waiting
 
     def step(self) -> None:
         with self._lock:
@@ -238,7 +265,7 @@ class Engine:
         if state is None:
             return
         prev = self.file.last_step
-        self._reconcile(state, now)
+        self._reconcile(state, now, prev)
         symbols = self._watched(state)
         for sym in symbols:
             self._guard(f"limits:{sym}", lambda s=sym: self._limits_today(s, now))
@@ -246,15 +273,25 @@ class Engine:
                  for sym in symbols}
         self._guard("close", lambda: self._close_days(now, state, symbols))
         self._guard("prices", lambda: self._live(symbols, fresh))
-        self._watch_unprotected(self.ledger.state(), now, prev)
+        self._watch_unprotected(self.ledger.state(), now)
         for sym in sorted(self.ledger.state().positions):
             self._guard(f"protect:{sym}", lambda s=sym: self._protect(s))
         state = self.ledger.state()
-        self._watch_unprotected(state, now, prev)
+        self._watch_unprotected(state, now)
         self.file.drop_cursors(self._watched(state))
         self.file.prune_limits(kst_day(now) - timedelta(days=LIMITS_KEEP_DAYS))
         self.file.step_done(now)
+        self._save()
+
+    def _save(self) -> None:
         self.file.save()
+        self._snapshot()
+
+    def _snapshot(self) -> None:
+        """What `status()` and `coverage()` read without the engine lock (a cycle may be
+        waiting on the network)."""
+        self._days = json.loads(json.dumps(self.file.data["days"]))
+        self._last_step = self.file.last_step
 
     def _state(self) -> State | None:
         try:
@@ -271,9 +308,12 @@ class Engine:
         except Exception as e:
             self._engine_error(where, e)
             return None
+        self._cleared(where)
+        return out
+
+    def _cleared(self, where: str) -> None:
         if self._errors.pop(where, None) is not None and not self._errors:
             self._alerts.pop("error", None)
-        return out
 
     def _engine_error(self, where: str, e: Exception) -> None:
         sig = f"{type(e).__name__}: {e}"[:300]
@@ -306,9 +346,12 @@ class Engine:
 
     # --- reconcile ------------------------------------------------------------------------
 
-    def _reconcile(self, state: State, now: datetime) -> None:
+    def _reconcile(self, state: State, now: datetime, prev: datetime | None) -> None:
+        """At start, on each new KST day and on resuming after a pause (sleep, a stopped
+        app): what changed meanwhile is checked before anything is applied."""
         today = kst_day(now)
-        if self._reconciled == today:
+        resumed = prev is not None and now - prev > RESUME_AFTER
+        if self._reconciled == today and not resumed:
             return
         self._reconciled = today
         for text in mismatches(state):
@@ -401,27 +444,44 @@ class Engine:
             self._fail_since.pop(symbol, None)
             return True
         self._fail_since.pop(symbol, None)
-        self._alerts.pop(key, None)
         have = {b.end for b in got}
-        missing = [m for m in continuous_minutes(self.session, cursor, target) if m not in have]
+        last_seen = max(have) if have else cursor
+        absent = [m for m in continuous_minutes(self.session, cursor, target) if m not in have]
+        # holes before the last returned bar will not be filled: gaps now. Minutes after it
+        # may just be late (published after the grace): wait for them, prices stay off, and
+        # only a minute older than GAP_AFTER becomes a gap.
+        missing = [m for m in absent if m < last_seen or m <= now - GAP_AFTER]
+        waiting = [m for m in absent if m > last_seen and m > now - GAP_AFTER]
+        upto = waiting[0] - MINUTE if waiting else target
         done = cursor
+        checked: set[date] = set()
         try:
             for bar in got:
+                if bar.end > upto:
+                    break
                 if self.session.usable_bar(bar.end) is not None:
                     day = kst_day(bar.end)
-                    if not self._ensure_limits(symbol, day):
-                        self._limits_missing(symbol, day)
+                    if day not in checked:
+                        checked.add(day)
+                        if not self._ensure_limits(symbol, day):
+                            self._limits_missing(symbol, day)
                     try:
                         self.broker.on_bar(symbol, bar)
                     except StaleBar:
                         missing.append(bar.end)
                     else:
                         self.file.count(day, symbol, "bars")
+                        self.file.data["gap_open"].pop(symbol, None)   # the outage is over
                 done = bar.end
-            done = target
+            done = upto
         finally:
             self._gap(symbol, sorted(m for m in missing if m <= done), "1분봉 없음")
             self.file.set_cursor(symbol, done)
+        if waiting:
+            self._alerts[key] = (f"{symbol} {waiting[0]:%H:%M} 1분봉이 아직 오지 않아 기다리는 "
+                                 "중입니다(그동안 현재가로는 판단하지 않습니다).")
+            return False
+        self._alerts.pop(key, None)
         return True
 
     def _fetch(self, symbol: str, cursor: datetime, target: datetime) -> list:
@@ -451,12 +511,17 @@ class Engine:
         per_day: dict[date, int] = {}
         for m in minutes:
             per_day[kst_day(m)] = per_day.get(kst_day(m), 0) + 1
-        for day, n in per_day.items():
+        opened = self.file.data["gap_open"]
+        for day, n in sorted(per_day.items()):
             self.file.count(day, symbol, "gap_minutes", n)
-        first, last = minutes[0], minutes[-1]
-        self._incident("monitoring_gap",
-                       f"{symbol} {first:%m-%d %H:%M}~{last:%m-%d %H:%M} 정규장 {len(minutes)}분을 "
-                       f"평가하지 못했습니다({reason})")
+            if opened.get(symbol) == day.isoformat():
+                continue                  # the same outage goes on: counted, not re-reported
+            chunk = [m for m in minutes if kst_day(m) == day]
+            first, last = chunk[0], chunk[-1]
+            self._incident("monitoring_gap",
+                           f"{symbol} {first:%m-%d %H:%M}~{last:%H:%M} 정규장 {n}분을 평가하지 "
+                           f"못했습니다({reason}). 이어지는 분은 일별 기록에 더해집니다.")
+            opened[symbol] = day.isoformat()
 
     # --- the close ------------------------------------------------------------------------
 
@@ -494,6 +559,12 @@ class Engine:
             self._alerts["prices"] = f"현재가를 받지 못했습니다(다시 시도 중, {type(e).__name__})."
             return
         self._alerts.pop("prices", None)
+        for sym in symbols:
+            if sym in got:
+                self._alerts.pop(f"price:{sym}", None)
+            else:
+                self._alerts[f"price:{sym}"] = (f"{sym} 현재가가 응답에 없어 이 종목의 현재가 "
+                                                "판단과 보호 등록을 기다립니다.")
         for sym, price in got.items():
             self._quotes[sym] = (price, at)
         if self.session.phase(at) != "continuous":
@@ -547,7 +618,7 @@ class Engine:
             raise ValueError("익절 비율은 2~30% 사이여야 합니다")
         with self._lock:
             self.file.data["settings"] = {"stop": str(stop), "take": str(take)}
-            self.file.save()
+            self._save()
 
     def exit_rates(self) -> tuple[Decimal, Decimal]:
         v = self.file.data["settings"] or {}
@@ -622,7 +693,11 @@ class Engine:
 
     # --- unprotected incident -------------------------------------------------------------
 
-    def _watch_unprotected(self, state: State, now: datetime, prev: datetime | None) -> None:
+    def _watch_unprotected(self, state: State, now: datetime) -> None:
+        """The clock of an unprotected episode starts at the latest of: the time the position
+        lost its protection or got a flag (`Position.lost_at`), its last buy fill, the ledger
+        start. Ruling: after an unfilled TRIGGERED stop expires (at the close), the position
+        counts as unprotected from that expiry: nothing protects it then."""
         recs = self.file.data["unprotected"]
         for sym in list(recs):
             if sym not in state.positions:
@@ -635,7 +710,7 @@ class Engine:
                 continue
             rec = recs.get(sym)
             if rec is None:
-                cands = [x for x in (PaperBroker._last_buy_fill(state, sym), prev,
+                cands = [x for x in (pos.lost_at, PaperBroker._last_buy_fill(state, sym),
                                      state.start_at) if x is not None]
                 since = max(cands) if cands else now
                 rec = recs[sym] = {"since": since.isoformat(), "reported": False}
@@ -688,6 +763,12 @@ class Engine:
             if quote is None:
                 return Result(False, "현재가를 받지 못해 주문을 받을 수 없습니다.",
                               code="invalid-request")
+            held = self.ledger.state().active_protection(symbol)
+            if (order_type == "MARKET" and held is not None and held.status == "WATCHING"
+                    and quote >= held.first.trigger_price):
+                return Result(False, "현재가가 이 종목의 익절 감시가 이상이라 시장가 매수를 받지 "
+                              "않습니다(익절은 1분봉으로 판단합니다). 지정가로 주문해 주십시오.",
+                              code="invalid-request")
             unit = (Decimal(price) if order_type == "LIMIT"
                     else Decimal(quote) + self._rates.slippage(symbol, Decimal(quote)))
             now = self.clock()
@@ -709,7 +790,7 @@ class Engine:
             self.file.data["exits"][symbol] = {"stop": str(stop), "take": str(take)}
             if order.filled_quantity:
                 self._guard(f"protect:{symbol}", lambda: self._protect(symbol))
-            self.file.save()
+            self._save()
             return Result(True, "모의 매수가 체결되었습니다." if order.status == "FILLED"
                           else "모의 매수 주문을 접수했습니다.", order)
 
@@ -753,7 +834,7 @@ class Engine:
             except LedgerError as e:
                 result = Result(False, f"모의 장부 오류로 주문을 받을 수 없습니다: {e}")
             self._guard(f"protect:{symbol}", lambda: self._protect(symbol))
-            self.file.save()
+            self._save()
             return result
 
     def cancel_order(self, order_id: str) -> Result:
@@ -787,8 +868,9 @@ class Engine:
 
     def emergency_stop(self, reason: str = "앱에서 비상 정지를 켰습니다") -> Result:
         """Engage the stop flag (first, without waiting for a cycle), then cancel every open
-        buy. Protective sells stay. (Paper has no buy conditionals to cancel.) Works without
-        the engine lock: the ledger serialises the cancels."""
+        buy. Protective sells stay. (Paper has no buy conditionals to cancel.) The flag is set
+        before taking the engine lock, so it never waits for a running cycle; the cancels then
+        run under the engine lock. It also works when this engine is not the running one."""
         control.engage_stop(reason, now=self.clock())
         with self._lock:
             canceled, failed = [], []
@@ -814,12 +896,12 @@ class Engine:
     def coverage(self, day: date) -> dict:
         """Per symbol {"bars", "live", "gap_minutes"} and "_engine" {"steps", "first",
         "last"} for a KRX day."""
-        with self._lock:
-            return self.file.coverage(day)
+        return dict(self._days.get(day.isoformat(), {}))
 
     def status(self) -> dict:
+        """A snapshot for the pages; never waits for a running cycle."""
         now = self.clock()
-        alerts = list(self._alerts.values())
+        alerts = list(dict(self._alerts).values())
         questions = []
         try:
             state = self.ledger.state()
@@ -831,6 +913,10 @@ class Engine:
                 if pos.status == "stop_unfilled":
                     alerts.append(f"{sym} 손절 주문 미체결 — 자동으로 시장가 매도하지 않습니다. "
                                   "직접 판단해 주십시오.")
+                elif pos.status in ("unprotected", "partially_protected") and (
+                        state.sellable(sym) <= 0 and state.open_sell_quantity(sym) > 0):
+                    alerts.append(f"{sym} 보유분 전부에 매도 주문이 걸려 있어 보호 매도를 걸지 "
+                                  "않았습니다. 매도 주문을 취소하면 엔진이 보호 매도를 겁니다.")
                 elif pos.status == "unprotected":
                     alerts.append(f"{sym} 보호 없음 — 엔진이 보호 매도를 다시 겁니다.")
                 elif pos.status == "out_of_range" and sym not in self._acknowledged:
@@ -840,7 +926,7 @@ class Engine:
         info = control.stop_info()
         if info is not None:
             alerts.append(f"비상 정지 중: {info['reason']}")
-        last = self.file.last_step
+        last = self._last_step
         return {"running": self.running,
                 "message": None if self.running else (BUSY_MESSAGE if self._busy
                                                        else NOT_RUNNING),

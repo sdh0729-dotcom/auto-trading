@@ -11,6 +11,8 @@ has no event for:
   the report), plus the engine's steps that day.
 - `exits`: the stop / take fractions chosen when a symbol was bought (new buys only), and
   `settings` (the current fractions).
+- `gap_open`: per symbol the KST day of the gap episode still open (no bar applied since):
+  further missing minutes extend it (coverage counts grow) without a new incident.
 - `unprotected`: per symbol the start of the current unprotected episode and whether it was
   reported; `eod`: the last day `end_of_day` ran; `last_step`: the last cycle's time.
 
@@ -83,7 +85,8 @@ def continuous_seconds(session: KrSession, a: datetime, b: datetime) -> float:
 
 def _empty() -> dict:
     return {"version": 1, "cursors": {}, "limits": {}, "days": {}, "exits": {},
-            "settings": {}, "unprotected": {}, "eod": None, "last_step": None}
+            "settings": {}, "unprotected": {}, "gap_open": {}, "eod": None,
+            "last_step": None}
 
 
 class EngineFile:

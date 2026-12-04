@@ -143,3 +143,44 @@ def test_commands(lab):
     assert runner.invoke(app, ["flows-select"]).exit_code == 0
     got = runner.invoke(app, ["flows-validate"])
     assert got.exit_code == 0 and "합격" in got.output
+
+
+def test_select_stops_when_a_flow_feature_is_empty(lab):
+    for s in SYMBOLS:                          # e.g. the source renamed a field
+        path = collect.flow_path("program-trades", s)
+        df = pd.read_parquet(path)
+        df.columns = ["nonArbitrage.renamed"]
+        write_parquet_atomic(df, path)
+    with pytest.raises(pipeline.LabError, match="program_net_1"):
+        evaluate.select()
+    assert rows() == []
+
+
+def test_data_end_exits_are_counted(lab):
+    panel, _ = data.load_research()
+    symbol, last = SYMBOLS[0], panel.close.index[-40]
+    for frame in (panel.open, panel.high, panel.low, panel.close):
+        frame.loc[frame.index > last, symbol] = np.nan        # no later price: delisted
+    start = panel.close.index[-43]
+    scores = pd.Series([1.0], index=pd.MultiIndex.from_tuples([(start, symbol)],
+                                                              names=["date", "symbol"]))
+    got = evaluate._account(scores, panel, 20, "time", data.CUTOFF)
+    assert got["n_data_end"] == 1
+    assert got["data_end_pnl"] != 0
+
+
+def test_report_shows_data_end_exits(lab):
+    evaluate.select()
+    evaluate.validate()
+    assert "자료 끝 청산" in evaluate.report_path().read_text(encoding="utf-8")
+
+
+def test_a_row_that_cannot_be_written_leaves_no_report(lab, monkeypatch):
+    evaluate.select()
+
+    def broken(*a, **k):
+        raise TypeError("not JSON serializable")
+    monkeypatch.setattr(evaluate.ExperimentLog, "format_row", staticmethod(broken))
+    with pytest.raises(TypeError):
+        evaluate.validate()
+    assert not evaluate.report_path().exists()

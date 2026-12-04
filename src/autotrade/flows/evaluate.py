@@ -27,6 +27,7 @@ VALID = (date(2022, 7, 8), data.CUTOFF)
 VARIANTS = [(5, "time"), (5, "bracket"), (20, "time"), (20, "bracket")]
 INDEX_SYMBOL = "069500"             # KODEX 200
 SEGMENT_DAYS = 64
+MIN_FEATURE_SHARE = 0.5          # of the train rows a flow feature must be known on
 CHECKS = ("beats_price", "beats_index", "profit_factor", "mdd", "min_trades", "top_removed")
 
 
@@ -44,6 +45,21 @@ def _rows(stage: str) -> list[dict]:
         return []
     lines = path.read_text(encoding="utf-8").splitlines()
     return [r for r in map(json.loads, filter(str.strip, lines)) if r["stage"] == stage]
+
+
+def _flow_coverage(panel: Panel, flows: dict) -> float:
+    """Lowest known share of the flow features (short ones aside: bans) over the eligible
+    train rows. A renamed or missing source column would otherwise pass silently as NaN and
+    spend the one validation on two price models."""
+    mask = data.eligible(panel)
+    mask.loc[mask.index < pd.Timestamp(TRAIN[0])] = False
+    X = features.flow_features(panel, flows, mask)
+    share = X.drop(columns=features.SHORT_FEATURES).notna().mean()
+    empty = share[~(share >= MIN_FEATURE_SHARE)]
+    if len(empty):
+        raise pipeline.LabError("flow features are mostly empty, check the collected columns: "
+                                + ", ".join(f"{k} {v:.0%}" for k, v in empty.items()))
+    return float(share.min())
 
 
 def _costs(panel: Panel, slippage_ticks: int | None = None):
@@ -79,11 +95,14 @@ def _account(scores, panel, horizon, exit, end, account=simulate.SIGNAL, ticks=N
     returns = pd.Series(full[1:] / full[:-1] - 1, index=equity.index)
     total = float(full[-1] / account.capital - 1)
     pnl = result.fills["net_pnl"].to_numpy(dtype=float)
+    ended = result.fills["exit_reason"].eq("data_end").to_numpy()
     removed = load_lab().criteria.top_removed_n
     return {"returns": returns, "total": total, "annual": _annual(total, len(returns)),
             "sharpe": sharpe(returns.to_numpy()), "mdd": max_drawdown(pd.Series(full)),
             "n_trades": int(len(pnl)), "profit_factor": profit_factor(pnl),
-            "top_removed": float(profit_without_top(pnl, removed))}
+            "top_removed": float(profit_without_top(pnl, removed)),
+            # sold at the last bar with hindsight (delisting): shown so its weight is visible
+            "n_data_end": int(ended.sum()), "data_end_pnl": float(pnl[ended].sum())}
 
 
 def _annual(total: float, days: int) -> float:
@@ -142,6 +161,7 @@ def select() -> dict:
     panel, flows = data.load_research()
     panel = panel.slice(date.min.replace(year=1900), TRAIN[1])
     flows = {s: f.loc[f.index <= pd.Timestamp(TRAIN[1])] for s, f in flows.items()}
+    coverage = _flow_coverage(panel, flows)
     scores: dict[int, pd.Series] = {}
     results, lines = [], []
     for horizon, exit in VARIANTS:
@@ -152,7 +172,8 @@ def select() -> dict:
         lines.append(ExperimentLog.format_row(
             "flows", "kr", "flows", f"flows:{horizon}-{exit}",
             {"horizon": horizon, "exit": exit}, "screen",
-            (TRAIN_PREDICT_FROM.isoformat(), TRAIN[1].isoformat()), got))
+            (TRAIN_PREDICT_FROM.isoformat(), TRAIN[1].isoformat()),
+            {**got, "min_flow_feature_share": coverage}))
     ExperimentLog(log_path()).append_lines(lines)
     return {**_best(results), "variants": results}
 
@@ -213,12 +234,13 @@ def validate() -> dict:
                 for i in range(0, len(days), SEGMENT_DAYS)]
     out = {"horizon": horizon, "exit": exit, "passed": all(checks.values()), "checks": checks,
            **m, **plain, "accounts": {k: _plain(v) for k, v in accounts.items()}}
-    report_path().parent.mkdir(parents=True, exist_ok=True)
-    report_path().write_text(_report(out, segments), encoding="utf-8")
-    ExperimentLog(log_path()).record(
+    # serialize first: nothing is written unless the row that blocks a second run can be
+    row = ExperimentLog.format_row(
         "flows", "kr", "flows", f"flows:{horizon}-{exit}",
         {"horizon": horizon, "exit": exit}, "validate",
         (start.isoformat(), end.isoformat()), out)
+    ExperimentLog(log_path()).append_lines([row])
+    report_path().write_text(_report(out, segments), encoding="utf-8")
     return out
 
 
@@ -257,15 +279,16 @@ def _report(out: dict, segments: list) -> str:
         f"| 이익 상위 5건을 빼도 흑자 | {out['top_removed']:,.0f}원 | {mark('top_removed')} |",
         "",
         "## 계좌별 결과",
-        "| 계좌 | 총수익 | 연환산 | 최대 낙폭 | 거래 | 손익비 |",
-        "|---|---|---|---|---|---|",
+        "| 계좌 | 총수익 | 연환산 | 최대 낙폭 | 거래 | 손익비 | 자료 끝 청산(건, 손익) |",
+        "|---|---|---|---|---|---|---|",
     ]
     for name, a in out["accounts"].items():
         lines.append(f"| {name} | {_pct(a['total'])} | {_pct(a['annual'])} | {_pct(a['mdd'])} "
-                     f"| {a['n_trades']} | {_num(a['profit_factor'])} |")
+                     f"| {a['n_trades']} | {_num(a['profit_factor'])} "
+                     f"| {a['n_data_end']}건, {a['data_end_pnl']:,.0f}원 |")
     lines += [
-        f"| KODEX200 보유 | {_pct(out['index_total'])} | {_pct(out['index_annual'])} | | | |",
-        f"| 대상 종목 동일비중(비용 없음) | {_pct(out['equal_total'])} | | | | |",
+        f"| KODEX200 보유 | {_pct(out['index_total'])} | {_pct(out['index_annual'])} | | | | |",
+        f"| 대상 종목 동일비중(비용 없음) | {_pct(out['equal_total'])} | | | | | |",
         "",
         f"## {SEGMENT_DAYS}거래일 구간별 수익",
         "| 구간 | 수급 모델 | 가격 모델 | KODEX200 |",
@@ -278,6 +301,9 @@ def _report(out: dict, segments: list) -> str:
         "## 한계",
         "- 생존 편향: 수급 자료는 상장폐지 종목이 없다. 위 추정치는 가격 모델로만 잰 것이다.",
         "- 검증 구간은 다른 가격 규칙 검증에도 쓴 자료다.",
+        "- 상장폐지로 가격이 끊긴 종목은 마지막 봉에서 팔린 것으로 친다(자료 끝 청산). 정리매매 "
+        "폭락이 자료에 없으면 생존 편향 추정이 실제보다 작다.",
+        "- 설정은 수급 모델의 학습 성적으로 골라 가격 모델에는 그만큼 불리할 수 있다.",
         "- 공매도 금지 기간(2020-04~2021-04, 2023-11 이후)이 학습·검증에 걸쳐 있다.",
         "- 오래된 수급 행은 나중에 갱신된 것이라 당시 값과 같은지 확인할 수 없다.",
         "- 소액 계좌의 가격 제한은 분할 반영 가격 기준이라 과거 시점에는 부정확하다.",

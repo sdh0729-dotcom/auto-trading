@@ -26,7 +26,7 @@
   {% if a.broken %}<p class="error" role="alert">{{ a.broken }}</p>{% endif %}
   {% if s.tripped %}<p class="error" role="alert">{{ s.tripped }}</p>{% endif %}
   {% if s.on and s.from_day %}<p>{{ s.from_day }}부터 삽니다.</p>{% endif %}
-  {% if a.name == "ai2" %}<p class="muted">켜져 있는 동안 매일 작업이 Claude에게 후보 회사 이름·종목코드·공시 제목과 날짜, 가진 종목을 보냅니다. 시세·점수·금액은 보내지 않습니다.</p>{% endif %}
+  {% if a.name == "ai2" %}<p class="muted">켜져 있는 동안 매일 작업이 Claude에게 후보 회사 이름·종목코드·공시 제목과 날짜, 가진 종목을 보냅니다. 시세·점수·금액은 보내지 않습니다. Claude Code가 이 요청에 계정 이메일, 날짜, 임시 폴더 경로, OS 정보를 자동으로 붙이며 끌 수 없습니다. 받는 곳은 Anthropic입니다.</p>{% endif %}
   <div class="actions">
     {% if not s.on or s.tripped %}
     <form method="post" action="/ai/switch">

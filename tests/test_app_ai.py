@@ -173,3 +173,9 @@ def test_the_pick_command_tells_off_and_failure_apart(env, monkeypatch):
     account.save(account.Settings(on=True, from_day=DAY.isoformat()), "ai2")
     result = CliRunner().invoke(cli.app, ["bot", "pick"])       # no score: nothing is asked
     assert result.exit_code == 1 and "점수가 없습니다" in result.output
+
+
+def test_the_ai2_switch_says_what_is_attached_to_the_request(env, web):
+    section_text = web.get("/ai").split('id="ai2"')[1].split("</section>")[0]
+    for words in ("공시 제목", "계정 이메일", "날짜", "OS", "Anthropic"):
+        assert words in section_text

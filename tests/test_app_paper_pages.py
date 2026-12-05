@@ -784,3 +784,19 @@ def test_a_paper_page_without_login_goes_to_login(env):
         assert r.status_code == 303 and r.headers["location"] == "/login"
     assert client.post("/orders/confirm", content="token=x",
                        headers=FORM).status_code == 303
+
+
+# ------------------------------------------------------------------ layout
+def test_accounts_tabs_say_which_is_view_only(web):
+    real, paper = web.get("/"), web.get("/paper")
+    assert '<a href="/paper">내 모의</a>' in real
+    assert '<a href="/" class="on" aria-current="page">실계좌 · 보기 전용</a>' in real
+    assert '<a href="/paper" class="on" aria-current="page">내 모의</a>' in paper
+    assert '<a href="/">실계좌 · 보기 전용</a>' in paper
+
+
+def test_menu_has_groups_and_no_unbuilt_items(web):
+    menu = re.search(r"<nav>(.*?)</nav>", web.get("/paper"), re.S).group(1)
+    for label in ("현황", "종목", "자동"):
+        assert f'<span class="group g-{ {"현황": "now", "종목": "stocks", "자동": "auto"}[label] }">{label}</span>' in menu
+    assert "자동매수" not in menu and "골든크로스" not in menu

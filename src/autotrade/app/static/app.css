@@ -39,6 +39,7 @@ nav a {
 nav a.on { color: var(--text); }
 nav a.on svg { color: var(--text); }
 nav svg { width: 22px; height: 22px; }
+nav .group, nav .long { display: none; }
 main { padding-top: 14px; padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
 
 .card {
@@ -163,13 +164,30 @@ footer { text-align: center; padding-top: 4px; }
 footer p { margin: 0; }
 
 @media (min-width: 900px) {
-  /* Mac: the tabs move up under the header */
+  /* Mac: a menu down the left side */
+  body.app { padding-left: 208px; }
   nav {
-    position: static; max-width: 1008px; margin: 14px auto 0; gap: 4px; padding: 4px;
-    border-radius: 14px;
+    top: 0; right: auto; width: 208px; flex-direction: column; gap: 2px;
+    border-radius: 0; padding: 20px 12px; overflow-y: auto;
   }
-  nav a { flex-direction: row; justify-content: center; gap: 8px; min-height: 40px; font-size: 14px; }
+  nav a {
+    flex: none; flex-direction: row; justify-content: flex-start; gap: 10px;
+    min-height: 40px; padding: 8px 12px; font-size: 14px;
+  }
   nav a.on { background: var(--soft); }
+  nav .short { display: none; }
+  nav .long { display: inline; }
+  nav .group {
+    display: block; padding: 14px 12px 4px; color: var(--muted); font-size: 12px;
+    font-weight: 700;
+  }
+  nav .g-now { order: 1; }
+  nav .m-home { order: 2; }
+  nav .m-orders { order: 3; }
+  nav .g-stocks { order: 4; }
+  nav .m-stocks { order: 5; }
+  nav .g-auto { order: 6; }
+  nav .m-auto { order: 7; }
   main { padding-bottom: 40px; }
   .columns {
     display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);

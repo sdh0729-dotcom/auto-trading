@@ -3,10 +3,7 @@
 {% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
 {% macro change(pair) %}<span class="num {{ pair[0] }}">{{ pair[1] }}</span>{% endmacro %}
 {% block content %}
-<div class="switch">
-  <a href="/" class="on" aria-current="page">실계좌</a>
-  <a href="/paper">모의</a>
-</div>
+{% with account = "real" %}{% include "_accounts.html" %}{% endwith %}
 <div class="home">
   {% if snapshot is none %}
   <div class="notice" role="status">

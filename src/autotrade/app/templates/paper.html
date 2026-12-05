@@ -3,10 +3,7 @@
 {% block head %}{% if refresh %}<meta http-equiv="refresh" content="60">{% endif %}{% endblock %}
 {% block content %}
 {% if not stop %}<a class="button danger" href="/paper/stop">비상 정지</a>{% endif %}
-<div class="switch">
-  <a href="/">실계좌</a>
-  <a href="/paper" class="on" aria-current="page">모의</a>
-</div>
+{% with account = "paper" %}{% include "_accounts.html" %}{% endwith %}
 {% include "_paper_status.html" %}
 
 <section class="card" id="summary">

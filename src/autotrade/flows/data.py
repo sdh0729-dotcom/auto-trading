@@ -1,5 +1,6 @@
-"""What the flow model research reads. Nothing dated after CUTOFF is returned: the days after
-it are the Korean swing pocket's sealed period."""
+"""What the flow model research reads. `load_research` returns nothing dated after CUTOFF: the
+days after it are the Korean swing pocket's sealed period. Only the live score of the AI paper
+account asks `load` for later days."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -27,7 +28,7 @@ def stock_symbols() -> list[str]:
     return sorted(str(s) for s in keep.index if str(s) in have)
 
 
-def _read_flows(symbol: str) -> pd.DataFrame | None:
+def _read_flows(symbol: str, until: date = CUTOFF) -> pd.DataFrame | None:
     """The kinds of one symbol side by side (a day a kind lacks stays NaN); None without
     investor data, which every flow feature but the short ones needs."""
     parts = []
@@ -38,7 +39,7 @@ def _read_flows(symbol: str) -> pd.DataFrame | None:
                 return None
             continue
         df = pd.read_parquet(path)
-        df = df.loc[df.index <= pd.Timestamp(CUTOFF)]
+        df = df.loc[df.index <= pd.Timestamp(until)]
         df = df.drop(columns=[c for c in df.columns if c == "updatedAt" or c.startswith("cfd")])
         if kind == "program-trades":
             df = df.add_prefix(PROGRAM_PREFIX)
@@ -47,18 +48,24 @@ def _read_flows(symbol: str) -> pd.DataFrame | None:
     return out if len(out) else None
 
 
-def load_research(symbols: list[str] | None = None) -> tuple[Panel, dict[str, pd.DataFrame]]:
-    """Prices from the signal warm-up start and flows, both through CUTOFF."""
+def load(symbols: list[str] | None = None,
+         until: date = CUTOFF) -> tuple[Panel, dict[str, pd.DataFrame]]:
+    """Prices from the signal warm-up start and flows, both through `until`."""
     symbols = stock_symbols() if symbols is None else list(symbols)
-    panel = load_panel("kr", symbols, load_lab().history_start, CUTOFF)
+    panel = load_panel("kr", symbols, load_lab().history_start, until)
     if panel.calendar is not None:
-        panel = replace(panel, calendar=panel.calendar[panel.calendar <= pd.Timestamp(CUTOFF)])
+        panel = replace(panel, calendar=panel.calendar[panel.calendar <= pd.Timestamp(until)])
     flows = {}
     for symbol in panel.symbols:
-        frame = _read_flows(symbol)
+        frame = _read_flows(symbol, until)
         if frame is not None:
             flows[symbol] = frame
     return panel, flows
+
+
+def load_research(symbols: list[str] | None = None) -> tuple[Panel, dict[str, pd.DataFrame]]:
+    """Prices and flows through CUTOFF."""
+    return load(symbols, CUTOFF)
 
 
 def eligible(panel: Panel, listed_only: bool = True) -> pd.DataFrame:

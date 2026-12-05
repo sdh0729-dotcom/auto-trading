@@ -68,6 +68,13 @@ def inputs(end: date) -> tuple[Panel, pd.DataFrame, pd.DataFrame]:
     """(panel with events, features, universe mask), nothing dated after `end` or CUTOFF."""
     end = min(end, data.CUTOFF)
     panel, flows = data.load_research()
+    return frames(panel, flows, fundamentals.load(), end)
+
+
+def frames(panel: Panel, flows: dict[str, pd.DataFrame], table: pd.DataFrame,
+           end: date) -> tuple[Panel, pd.DataFrame, pd.DataFrame]:
+    """The same from already loaded data, nothing dated after `end`. The one place the
+    features are built, for the study and for the live score."""
     panel = panel.slice(date(1900, 1, 1), end)
     flows = {s: f.loc[f.index <= pd.Timestamp(end)] for s, f in flows.items()}
     panel = disclosure.attach_events(panel, "kr", end)
@@ -79,7 +86,6 @@ def inputs(end: date) -> tuple[Panel, pd.DataFrame, pd.DataFrame]:
         raise pipeline.LabError("no symbol has both flows and collected filings")
     X = features.price_features(panel, mask)
     X = X.join(features.flow_features(panel, flows, mask))
-    table = fundamentals.load()
     table = table[table["rcept_date"] <= pd.Timestamp(end)]
     statements = fundamentals.factors(table, panel.close.index, list(panel.close.columns))
     row = panel.close.index.get_indexer(X.index.get_level_values("date"))

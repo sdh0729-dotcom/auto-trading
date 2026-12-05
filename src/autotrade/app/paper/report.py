@@ -60,6 +60,7 @@ class DayRow:
     incidents: dict = field(default_factory=dict)
     buys: int = 0
     protected_buys: int = 0
+    auto_buys: int = 0                     # sent by a rule: not part of the verdict
     protections: int = 0
     unfilled_stops: int = 0
     gap_minutes: int = 0
@@ -179,11 +180,17 @@ def _judge(row: DayRow, carried: bool, engine_data: dict, session: KrSession,
 
 
 def build_report(events: list[dict], engine_data: dict, session: KrSession,
-                 now: datetime) -> Report:
+                 now: datetime, auto_orders: frozenset | set = frozenset()) -> Report:
+    """`auto_orders`: client order ids of the buys the automatic rules sent. The verdict
+    counts the user's own buys only."""
     now = now.astimezone(KST)
     if not events:
         return Report(now, [], 0, 0, False, [])
     facts = _facts(events)
+    automatic = {e["order_id"] for e in events
+                 if e["type"] == "order_created" and e["client_order_id"] in auto_orders}
+    auto_days = Counter(d for o, d in facts.buys.items() if o in automatic)
+    facts.buys = {o: d for o, d in facts.buys.items() if o not in automatic}
     first, today = kst_day(_at(events[0])), now.date()
     incidents: dict[date, Counter] = {}
     for at, kind, _ in facts.incidents:
@@ -199,6 +206,7 @@ def build_report(events: list[dict], engine_data: dict, session: KrSession,
                      buys=sum(1 for d in facts.buys.values() if d == day),
                      protected_buys=sum(1 for o, d in facts.buys.items()
                                         if d == day and o in facts.protected),
+                     auto_buys=auto_days[day],
                      protections=facts.protections[day],
                      unfilled_stops=facts.unfilled[day])
         per_symbol = engine_data.get("days", {}).get(day.isoformat(), {})
@@ -248,6 +256,8 @@ def _line(row: DayRow) -> str:
             parts.append("사고: " + ", ".join(f"{KIND_LABELS.get(k, k)} {n}"
                                             for k, n in sorted(row.incidents.items())))
     parts.append(f"매수 {row.buys}건(보호 {row.protected_buys}건)")
+    if row.auto_buys:
+        parts.append(f"자동 매수 {row.auto_buys}건(판정 제외)")
     parts.append(f"보호 등록 {row.protections}회")
     parts.append(f"손절 미체결 {row.unfilled_stops}건")
     if row.no_trade_minutes:

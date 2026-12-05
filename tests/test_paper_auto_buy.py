@@ -106,6 +106,7 @@ def test_a_reservation_buys_once_on_the_next_session(env, world):
     world.buyer().step()                              # a restart
     [order] = buys(env)
     assert order.quantity == 2
+    assert order.client_order_id in auto_buy.auto_orders(env.tmp / "auto-orders.txt")
     assert b.settings()[0].reservations == ()
     assert env.led.state().active_protection(STOCK) is not None
 

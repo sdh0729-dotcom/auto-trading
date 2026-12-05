@@ -898,7 +898,7 @@ def app_resume():
 def app_paper_report():
     """Per KRX day: watched or not, incidents, buys, protections, unfilled stops; and the
     phase 2 verdict. Reads only."""
-    from autotrade.app.paper import report
+    from autotrade.app.paper import auto_buy, report
     from autotrade.app.paper.coverage import EngineFile
     from autotrade.app.paper.ledger import KST, Ledger, LedgerError
     from autotrade.app.paper.market import KrSession
@@ -913,8 +913,12 @@ def app_paper_report():
     if sidecar.error:
         typer.echo(f"주의: 엔진 상태 파일을 읽을 수 없어 감시 기록이 없는 것으로 봅니다 "
                    f"({sidecar.path})")
+    try:                                       # after the ledger: no order is missed
+        automatic = auto_buy.auto_orders()
+    except (OSError, ValueError) as e:
+        _fail(f"자동 매수 기록(auto-orders.txt)을 읽을 수 없어 보고를 만들지 못했습니다: {e}")
     typer.echo(report.render(report.build_report(events, sidecar.data, KrSession(),
-                                                 datetime.now(KST))))
+                                                 datetime.now(KST), auto_orders=automatic)))
 
 
 @web_app.command("paper-reset")

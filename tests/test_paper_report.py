@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 
 from autotrade.app.paper import control, report
 from autotrade.app.paper.coverage import EngineFile, continuous_minutes
-from autotrade.app.paper.ledger import KST, Ledger
+from autotrade.app.paper.ledger import KST, Ledger, client_order_id_for
 from autotrade.app.paper.market import KrSession
 from autotrade.app.paper.types import OrderRequest
 from autotrade.cli import app
@@ -553,3 +553,31 @@ def test_minutes_without_a_trade_are_shown_and_do_not_reset(env):
     assert row(r, day).status == "counted"
     assert row(r, day).no_trade_minutes == 2
     assert "거래 없던 분 2분" in report.render(r)
+
+
+# --- automatic buys are not the user's rehearsal -----------------------------------------
+
+def test_automatic_buys_do_not_count_toward_the_verdict(env):
+    clean_run(env, DAYS[:10], buys=4)
+    env.buy(DAYS[9], hour=11)                       # the fifth, sent by a rule
+    sent = {client_order_id_for(f"tok{env.n - 2}")}       # buy, protection, sell
+    plain = env.run()
+    assert (plain.buys, plain.passed) == (5, True)
+    r = report.build_report(report.read_events(env.ledger), EngineFile().data, SESSION,
+                            t(env.file.eod, 17, 0), auto_orders=sent)
+    assert (r.buys, r.passed) == (4, False)
+    assert (row(r, DAYS[9]).buys, row(r, DAYS[9]).auto_buys) == (0, 1)
+    assert "자동 매수 1건(판정 제외)" in report.render(r)
+
+
+def test_the_report_command_reads_the_automatic_orders(env):
+    clean_run(env, DAYS[:1], buys=1)
+    path = data_root() / "app" / "auto-orders.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(client_order_id_for("tok1") + "\n")
+    out = CliRunner().invoke(app, ["app", "paper-report"])
+    assert out.exit_code == 0 and "자동 매수 1건(판정 제외)" in out.output
+    path.unlink()
+    path.mkdir()                                     # there but unreadable
+    out = CliRunner().invoke(app, ["app", "paper-report"])
+    assert out.exit_code != 0 and "자동 매수" in out.output

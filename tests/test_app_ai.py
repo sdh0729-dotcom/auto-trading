@@ -135,7 +135,8 @@ def test_the_app_starts_without_loading_the_model_library():
 def test_each_account_has_its_own_switch(env, web):
     switched_on(env, web, "ai2")
     assert account.load("ai2")[0].on and not account.load("ai1")[0].on
-    assert switch(web, "on", "ai3").status_code == 400
+    refused = switch(web, "on", "ai3")
+    assert refused.status_code == 400 and refused.text.count("알 수 없는 요청입니다") == 1
     assert web.post("/ai/switch", {"action": "on"}).status_code == 400
 
 

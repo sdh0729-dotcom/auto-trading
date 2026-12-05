@@ -2,6 +2,8 @@
 import subprocess
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "daily_kr.sh"
 
 
@@ -22,7 +24,7 @@ def test_daily_script_syntax():
     subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
 
 
-def run_twice(tmp_path, pick_exit=0, score_exit=0):
+def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2):
     """Run the script twice with a fake uv and clock, the day's bars already done."""
     import os
     import shutil
@@ -40,7 +42,7 @@ def run_twice(tmp_path, pick_exit=0, score_exit=0):
     uv = (f'echo "$@" >>"{calls}"\ncase "$3 $4" in "bot pick") exit {pick_exit};; '
           f'"bot score") exit {score_exit};; esac')
     for name, body in (("uv", uv),
-                       ("date", 'case "$1" in +%F) echo 2026-12-08;; +%u) echo 2;; '
+                       ("date", f'case "$1" in +%F) echo 2026-12-08;; +%u) echo {dow};; '
                                 '*) echo now;; esac')):
         (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n")
         (bin_dir / name).chmod(0o755)
@@ -75,3 +77,10 @@ def test_a_failed_pick_is_counted_apart_from_the_score(tmp_path):
 def test_no_pick_without_a_score(tmp_path):
     calls, _ = run_twice(tmp_path, score_exit=1)
     assert "run lab bot pick" not in calls
+
+
+@pytest.mark.parametrize("dow", [7, 1])             # Sunday, Monday: no bars, no score
+def test_sunday_and_monday_only_ask_for_the_pick(tmp_path, dow):
+    calls, logs = run_twice(tmp_path, dow=dow)
+    assert calls == ["run lab bot pick"]
+    assert (logs / "pick-done-2026-12-08").exists()

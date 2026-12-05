@@ -3,13 +3,16 @@ The CLI and DART are fakes; the score file, filings and AI-2 ledger are real fil
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import date
+from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from autotrade.bot import account, paths, pick
+from autotrade.config import repo_root
 from autotrade.disclosure import store
 
 TODAY = date(2026, 12, 2)
@@ -152,7 +155,7 @@ def test_claude_is_called_without_tools_settings_or_secrets(monkeypatch):
     seen = {}
 
     def runner(args, **kwargs):
-        seen.update(args=args, **kwargs)
+        seen.update(args=args, listed=os.listdir(kwargs["cwd"]), **kwargs)
         return result({"buys": [], "skips": []})
 
     got = pick.call_claude("질문", runner=runner)
@@ -167,7 +170,11 @@ def test_claude_is_called_without_tools_settings_or_secrets(monkeypatch):
     assert "--fallback-model" not in args
     assert args[0].endswith("claude") and args[0].startswith("/")
     assert set(seen["env"]) == {"HOME", "USER", "PATH"} and seen["input"] == "질문"
-    assert seen["timeout"] == pick.TIMEOUT and seen["cwd"] != "."
+    assert seen["timeout"] == pick.TIMEOUT and seen["encoding"] == "utf-8"
+    cwd = Path(seen["cwd"]).resolve()
+    for ours in (repo_root().resolve(), paths.bot_root().resolve()):
+        assert not cwd.is_relative_to(ours)         # no git state or CLAUDE.md of ours
+    assert seen["listed"] == []
 
 
 @pytest.mark.parametrize("answer", [

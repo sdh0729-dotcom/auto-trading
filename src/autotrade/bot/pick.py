@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -52,8 +53,6 @@ def _binary() -> str:
 
 def call_claude(prompt: str, runner=subprocess.run) -> dict:
     """One tool-less, setting-less call of the `claude` CLI: {reply, models, cost_usd}."""
-    cwd = paths.bot_root() / "claude-cwd"       # empty: nothing to pick up
-    cwd.mkdir(parents=True, exist_ok=True)
     args = [_binary(), "-p", "--safe-mode", "--tools", "", "--strict-mcp-config",
             "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands",
             "--model", MODEL, "--system-prompt", SYSTEM, "--output-format", "json",
@@ -61,8 +60,10 @@ def call_claude(prompt: str, runner=subprocess.run) -> dict:
     env = {"HOME": str(Path.home()), "USER": os.environ.get("USER", ""),
            "PATH": "/usr/bin:/bin"}             # no keys of ours reach it
     try:
-        done = runner(args, input=prompt, capture_output=True, text=True, env=env,
-                      cwd=str(cwd), timeout=TIMEOUT)
+        # an empty folder outside this repository: no git state or CLAUDE.md to attach
+        with tempfile.TemporaryDirectory(prefix="ai-pick-") as cwd:
+            done = runner(args, input=prompt, capture_output=True, text=True,
+                          encoding="utf-8", env=env, cwd=cwd, timeout=TIMEOUT)
         if done.returncode != 0:
             raise PickFailed(f"claude 종료 코드 {done.returncode}")
         body = json.loads(done.stdout)

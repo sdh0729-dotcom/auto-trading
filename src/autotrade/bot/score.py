@@ -2,7 +2,8 @@
 
 The inputs, label and model are the validated ones (`study.combined`, `flows.model`). The
 62 sessions after a block starts reuse its training cut, as in the validation. A day whose
-inputs are missing or old gets no ranking."""
+inputs are missing or old gets no ranking, and a stock whose flows or filings of the day are
+missing is not ranked."""
 from __future__ import annotations
 
 import json
@@ -22,7 +23,7 @@ from autotrade.types import Panel
 VERSION = "combined-1"
 TOP = 20
 MIN_CANDIDATES = 100
-MIN_SHARE = 0.9                 # of yesterday's symbols with a bar, of candidates with flows
+MIN_SHARE = 0.9                 # of yesterday's symbols with a bar, of candidates with inputs
 
 
 class NotReady(Exception):
@@ -56,8 +57,17 @@ def _statements() -> pd.DataFrame:
     return table.drop_duplicates(["symbol", "year"], keep="last")
 
 
-def _check(panel: Panel, X: pd.DataFrame, mask: pd.DataFrame, asof: pd.Timestamp) -> dict:
-    """The figures of the inputs on `asof`, or NotReady."""
+def _filings_current(symbols: pd.Index, asof: pd.Timestamp) -> pd.Series:
+    """Whether each symbol's filing collection ran after `asof`: a run on the day itself can
+    miss what was filed later that day."""
+    state = events_store.read_json(events_store.state_path("kr"), {})
+    return pd.Series([state.get(s, {}).get("done_through", "") > asof.date().isoformat()
+                      for s in symbols], index=symbols, dtype=bool)
+
+
+def _check(panel: Panel, X: pd.DataFrame, mask: pd.DataFrame,
+           asof: pd.Timestamp) -> tuple[dict, pd.Index]:
+    """(the figures of the inputs on `asof`, the symbols that may be ranked), or NotReady."""
     before = panel.close.iloc[-2].notna()
     bars = float((panel.close.iloc[-1].notna() & before).sum() / max(before.sum(), 1))
     if bars < MIN_SHARE:
@@ -73,14 +83,23 @@ def _check(panel: Panel, X: pd.DataFrame, mask: pd.DataFrame, asof: pd.Timestamp
            "financial_share": float(rows[fundamentals.FINANCIALS].notna().mean().min())}
     if out["investor_share"] < MIN_SHARE:
         raise NotReady(f"{asof.date()} 수급이 덜 들어왔어요 ({out['investor_share']:.0%})")
+    if out["program_share"] < MIN_SHARE:
+        raise NotReady(f"{asof.date()} 프로그램 매매가 덜 들어왔어요 ({out['program_share']:.0%})")
     if out["financial_share"] < combined.MIN_FINANCIAL_SHARE:
         raise NotReady(f"재무 값이 비어 있어요 ({out['financial_share']:.0%})")
     filed = pd.to_datetime(events_store.load_filings("kr")["filed_date"])
     through = filed[filed <= asof].max()
     if not through >= asof or not (rows[list(combined.DISCLOSURE_FEATURES)] > 0).to_numpy().any():
         raise NotReady(f"공시가 {asof.date()}까지 없어요: `lab collect-events --market kr`")
+    current = _filings_current(rows.index, asof)
+    out["filings_share"] = float(current.mean())
+    if out["filings_share"] < MIN_SHARE:
+        raise NotReady(f"공시를 다 받지 못했어요 ({out['filings_share']:.0%}): "
+                       "`lab collect-events --market kr`")
     out["filings_through"] = through.date().isoformat()
-    return out
+    usable = rows.index[current.to_numpy() & rows["foreigner_net_1"].notna().to_numpy()]
+    out["left_out"] = len(rows) - len(usable)
+    return out, usable
 
 
 def _compute(today: date) -> dict:
@@ -94,12 +113,14 @@ def _compute(today: date) -> dict:
     panel, X, mask = combined.frames(panel, flows, _statements(), asof.date())
     if asof not in X.index.get_level_values("date"):
         raise NotReady("후보가 없어요")
-    got = _check(panel, X, mask, asof)
+    got, usable = _check(panel, X, mask, asof)
     dates = panel.close.index
     start = block_start(dates, asof)
     y = features.label(panel, mask, combined.HORIZON)
     scores = model.walk_forward(X, y, dates, start.date(), asof.date(), combined.HORIZON)
-    ranked = scores.loc[asof].sort_index().sort_values(ascending=False, kind="stable")
+    day = scores.loc[asof]
+    ranked = day[day.index.isin(usable)].sort_index().sort_values(ascending=False,
+                                                                 kind="stable")
     names = load_meta("kr")["name"]
     out = {"asof": asof.date().isoformat(), "version": VERSION,
            "block_start": start.date().isoformat(),

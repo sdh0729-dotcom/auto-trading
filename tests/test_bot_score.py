@@ -61,9 +61,25 @@ def add_filing(day: pd.Timestamp, tag: str) -> None:
          for s in SYMBOLS]))
 
 
+def collected(through: date, symbols=SYMBOLS) -> None:
+    """The filing collection of `symbols` ran on `through`."""
+    path = events_store.state_path("kr")
+    state = events_store.read_json(path, {})
+    for s in symbols:
+        state[s] = {**state[s], "done_through": through.isoformat()}
+    events_store.write_json(path, state)
+
+
+def drop_last_day(kind: str, symbols) -> None:
+    for symbol in symbols:
+        path = collect.flow_path(kind, symbol)
+        pd.read_parquet(path).iloc[:-1].to_parquet(path)
+
+
 @pytest.fixture
 def ready(lab, monkeypatch):
     monkeypatch.setattr(score, "MIN_CANDIDATES", 5)
+    collected(TOMORROW)
     add_filing(DAYS[-3], "recent")
     add_filing(LAST, "last")
 
@@ -84,6 +100,7 @@ def test_score_is_the_walk_forward_of_that_day(lab, monkeypatch):
     monkeypatch.setattr(score, "MIN_CANDIDATES", 5)
     day = pd.Timestamp("2023-06-14")
     add_filing(day, "now")
+    collected(date(2023, 6, 15))
     out = score.run(date(2023, 6, 15))
     panel, X, mask = C.inputs(day.date())
     expected = model.walk_forward(X, features.label(panel, mask, C.HORIZON), panel.close.index,
@@ -111,10 +128,27 @@ def test_a_day_is_scored_once(ready):
 
 
 def test_missing_flows_for_the_day_fail(ready):
-    for symbol in SYMBOLS[:4]:
-        path = collect.flow_path("investor-trading", symbol)
-        pd.read_parquet(path).iloc[:-1].to_parquet(path)
+    drop_last_day("investor-trading", SYMBOLS[:4])
     refused("수급")
+
+
+def test_missing_program_trades_for_the_day_fail(ready):
+    drop_last_day("program-trades", SYMBOLS[:4])
+    refused("프로그램")
+
+
+def test_filings_collected_for_only_some_stocks_fail(ready):
+    collected(LAST.date(), SYMBOLS[:4])         # ran on the day itself: not through it
+    refused("공시")
+
+
+def test_a_stock_with_missing_inputs_is_not_ranked(ready):
+    drop_last_day("investor-trading", SYMBOLS[:1])
+    collected(LAST.date(), SYMBOLS[1:2])
+    out = score.run(TOMORROW)
+    ranked = {r["symbol"] for r in out["top"]}
+    assert ranked == set(SYMBOLS[2:-1])
+    assert out["data"]["left_out"] == 2
 
 
 def test_missing_bars_for_the_day_fail(ready):
@@ -131,6 +165,7 @@ def test_stale_financials_fail(ready):
 
 def test_old_filings_fail(lab, monkeypatch):
     monkeypatch.setattr(score, "MIN_CANDIDATES", 5)
+    collected(TOMORROW)
     refused("공시")
 
 

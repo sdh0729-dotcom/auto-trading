@@ -354,7 +354,7 @@ def test_selling_protected_shares_through_the_form(env, web):
 
 POSTS = {"/orders/review", "/orders/confirm", "/orders/cancel", "/paper/stop",
          "/paper/answer", "/auto", "/auto/sell", "/auto/buy",
-         "/basket"}
+         "/basket", "/ai/switch"}
 
 
 def test_the_state_changing_routes_are_these_and_none_releases_the_stop(web):
@@ -364,7 +364,7 @@ def test_the_state_changing_routes_are_these_and_none_releases_the_stop(web):
     paths = {r.path for r in web.app.routes}
     assert not any(word in p for p in paths for word in ("resume", "release"))
     app_dir = Path(__file__).parents[1] / "src" / "autotrade" / "app"
-    for name in ("web.py", "paper_web.py"):
+    for name in ("web.py", "paper_web.py", "ai_web.py"):
         assert "release_stop" not in (app_dir / name).read_text(encoding="utf-8")
 
 

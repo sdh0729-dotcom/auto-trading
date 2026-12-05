@@ -60,6 +60,88 @@
   {% endif %}
 </section>
 
+<section class="card" id="autobuy">
+  <h1>자동 매수</h1>
+  <p class="muted">처음에는 모두 꺼져 있습니다. 전체와 규칙을 모두 켜야 동작합니다. Mac과 앱이 켜져 있을 때만, 정규장에서 시장가로 삽니다.</p>
+  <p class="muted">산 것에는 손절·익절이 걸리고, 매수 한도·유의 종목 확인·비상 정지는 직접 살 때와 같습니다. 그날 하루만 시도하고 다음 날로 넘기지 않습니다. 실전 전환 판정의 매수 건수에는 넣지 않습니다.</p>
+  {% if buy_error %}<p class="error" role="alert">{{ buy_error }}</p>{% endif %}
+  {% if buy_saved %}<p role="status">자동 매수 설정을 저장했습니다.</p>{% endif %}
+  {% if autobuy.error %}<p class="error">{{ autobuy.error }}</p>{% endif %}
+  {% set off = not (live and autobuy.ready) %}
+  {% if off %}<p class="error">매매 엔진이 없어 지금은 바꿀 수 없습니다.</p>{% endif %}
+  {% set b = autobuy.settings %}
+  <form method="post" action="/auto/buy">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="action" value="save">
+    <fieldset class="switches"{% if off %} disabled{% endif %}>
+      <label class="check"><input type="checkbox" name="master"{% if b.master %} checked{% endif %}> <strong>자동 매수 전체 켜기</strong></label>
+      <p class="muted">비상 정지를 켜면 꺼집니다. 정지를 해제해도 직접 다시 켜야 합니다.</p>
+      <label class="check"><input type="checkbox" name="reserve"{% if b.reserve %} checked{% endif %}> 예약 매수</label>
+      <p class="muted">아래에 예약한 종목을 예약일 장중에 한 번 삽니다.</p>
+      <label class="check"><input type="checkbox" name="golden"{% if b.golden %} checked{% endif %}> 골든크로스</label>
+      <p class="muted">바구니 종목의 5일선이 20일선 위로 지나면 다음 거래일에 삽니다. 켠 뒤 처음 열리는 장부터, 이미 가진 종목은 빼고 삽니다. <strong>검증 안 됨.</strong></p>
+      <p class="error">과거 시험이 나빴습니다. 2020-07~2022-07 국내 거래대금 상위 200종목, 500만 원 10종목: 손절 −6%·익절 +12%로 팔면 -40.4%, 데드크로스로 팔면 -31.7%, 같은 기간 KODEX200 보유는 +14.4%. 켜지 않기를 권합니다.</p>
+      <label for="amount">골든크로스 1회 매수 금액(원)</label>
+      <input id="amount" name="amount" inputmode="numeric" value="{{ b.amount }}" required>
+      <button type="submit">자동 매수 저장</button>
+    </fieldset>
+  </form>
+
+  <h2>예약 매수</h2>
+  {% if not autobuy.reservations %}
+  <p>예약이 없습니다</p>
+  {% else %}
+  {% if not (b.master and b.reserve) %}<p class="error">전체 켜기나 예약 매수가 꺼져 있어 지금 설정으로는 사지 않습니다.</p>{% endif %}
+  <ul class="rows">
+    {% for r in autobuy.reservations %}
+    <li>
+      <div class="line"><strong>{{ r.name }}</strong> <span>{{ r.qty|shares }}</span></div>
+      <div class="line muted"><span>예약일 {{ r.day }}</span></div>
+      <form method="post" action="/auto/buy">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="cancel">
+        <input type="hidden" name="id" value="{{ r.id }}">
+        <button type="submit" class="soft"{% if off %} disabled{% endif %}>예약 취소</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if not autobuy.basket %}
+  <p class="muted">바구니가 비어 있습니다. <a href="/basket">바구니</a>에 담은 종목만 예약할 수 있습니다.</p>
+  {% else %}
+  <form method="post" action="/auto/buy">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="action" value="reserve">
+    <fieldset class="switches"{% if off %} disabled{% endif %}>
+      <label for="symbol">종목(바구니)</label>
+      <select id="symbol" name="symbol">
+        {% for s in autobuy.basket %}<option value="{{ s.symbol }}">{{ s.name }} ({{ s.symbol }})</option>{% endfor %}
+      </select>
+      <label for="quantity">수량(주)</label>
+      <input id="quantity" name="quantity" inputmode="numeric" required>
+      <button type="submit">다음 장에 예약</button>
+    </fieldset>
+  </form>
+  {% endif %}
+</section>
+
+<section class="card" id="buylog">
+  <h2>자동 매수 기록</h2>
+  {% if not autobuy.records %}
+  <p>자동 매수 기록이 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for r in autobuy.records %}
+    <li>
+      <div class="line"><strong>{{ r.name }}</strong> <span class="muted">{{ r.at|kst("%m-%d %H:%M:%S") }}</span></div>
+      <div class="muted">{{ r.label }} · {{ r.text }}</div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
 <section class="card" id="ratios">
   <h2>손절·익절 비율</h2>
   {% if unusable %}<p class="error">{{ unusable }}</p>{% endif %}

@@ -334,7 +334,8 @@ class AutoSeller:
         self._log.add(self.engine.clock(), symbol, rule, text)
 
     def records(self, n: int) -> list[dict]:
-        return self._log.latest(n)
+        # the buy rules write to the same file
+        return [r for r in self._log.latest(500) if r["rule"] in RULE_LABELS][:n]
 
     # ------------------------------------------------------------ the loop
     def step(self) -> None:

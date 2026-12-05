@@ -476,7 +476,7 @@ def test_the_only_routes_that_change_anything(web):
     # the paper ledger, flag and settings only; nothing releases the emergency stop
     assert posts == {"/login", "/logout", "/orders/review", "/orders/confirm",
                      "/orders/cancel", "/paper/stop", "/paper/answer", "/auto", "/auto/sell",
-                     "/basket"}
+                     "/auto/buy", "/basket"}
 
 
 def test_unexpected_error_page_shows_nothing_about_it(web, caplog):

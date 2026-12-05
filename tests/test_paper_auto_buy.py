@@ -266,3 +266,22 @@ def test_an_error_is_one_incident_and_a_price_hiccup_none(env, world):
     b.step()
     b.step()
     assert [i.kind for i in env.led.state().incidents] == ["engine_error"]
+
+
+def test_the_amount_includes_the_commission(env, world):
+    b = world.buyer()
+    switch_on(env, b, golden=True, amount=30_030)      # exactly 3 x 10,010 before commission
+    b.step()
+    [order] = buys(env)
+    assert order.quantity == 2
+
+
+def test_each_log_keeps_its_own_records(env, world):
+    from autotrade.app.paper import auto
+    b = world.buyer()
+    seller = auto.AutoSeller(env.engine, path=env.tmp / "auto.json",
+                             log_path=env.tmp / "auto-log.jsonl", closes=lambda s: None)
+    b._record(STOCK, "golden", "산 기록")
+    seller._record(STOCK, "trailing", "판 기록")
+    assert [r["text"] for r in b.records(9)] == ["산 기록"]
+    assert [r["text"] for r in seller.records(9)] == ["판 기록"]

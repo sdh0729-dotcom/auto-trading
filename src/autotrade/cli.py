@@ -761,9 +761,11 @@ def app_run(port: int = typer.Option(8765, min=1, max=65535)):
     if note:
         typer.echo(note)
     seller = _start_auto_sell(engine, stop_event)
+    buyer = _start_auto_buy(engine, stop_event)
     typer.echo(f"http://{APP_HOST}:{port} 에서 실행합니다 (종료: Ctrl+C)")
     try:
-        uvicorn.run(create_app(cache, client, engine=engine, engine_note=note, auto=seller),
+        uvicorn.run(create_app(cache, client, engine=engine, engine_note=note, auto=seller,
+                               buyer=buyer),
                     host=APP_HOST, port=port, access_log=False, server_header=False, ws="none")
     finally:
         stop_event.set()
@@ -790,6 +792,25 @@ def _start_auto_sell(engine, stop_event):
     threading.Thread(target=seller.run, args=(stop_event,), name="paper-auto",
                      daemon=True).start()
     return seller
+
+
+def _start_auto_buy(engine, stop_event):
+    """The opt-in buy rules' thread (everything off until the user switches it on), or None
+    without a running engine or when it cannot start: the app still runs."""
+    import threading
+
+    if engine is None:
+        return None
+    from autotrade.app.paper.auto_buy import AutoBuyer
+
+    try:
+        buyer = AutoBuyer(engine)
+    except Exception as e:                       # names the problem, never a secret
+        typer.echo(f"자동 매수를 시작하지 못했습니다({type(e).__name__})")
+        return None
+    threading.Thread(target=buyer.run, args=(stop_event,), name="paper-auto-buy",
+                     daemon=True).start()
+    return buyer
 
 
 def _start_paper_engine(client):
@@ -887,7 +908,10 @@ def app_resume():
                           show_default=False)
     if answer.strip() != RESUME_WORD:
         _fail("해제하지 않았습니다. 정지는 그대로입니다")
+    from autotrade.app.paper import auto_buy
+
     try:
+        auto_buy.switch_off()          # releasing the stop never restarts the buying
         control.release_stop()
     except OSError as e:
         _fail(f"정지를 해제하지 못했습니다({type(e).__name__})")

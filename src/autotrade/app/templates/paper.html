@@ -5,6 +5,7 @@
 {% if not stop %}<a class="button danger" href="/paper/stop">비상 정지</a>{% endif %}
 {% with account = "paper" %}{% include "_accounts.html" %}{% endwith %}
 {% include "_paper_status.html" %}
+{% if buying %}<p class="muted">자동 매수 켜짐 · <a href="/auto">설정</a></p>{% endif %}
 
 <section class="card" id="summary">
   <h1>모의 계좌</h1>

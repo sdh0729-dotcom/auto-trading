@@ -16,6 +16,7 @@ import threading
 import uuid
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Callable
 
@@ -26,7 +27,6 @@ from autotrade.app.paper import control, feed
 from autotrade.app.paper.auto import RETRY_AFTER, RecordLog, previous_session, stored_closes
 from autotrade.app.paper.broker import PaperBroker
 from autotrade.app.paper.ledger import client_order_id_for, kst_day
-from autotrade.app.paper.market import tick_size
 from autotrade.data.store import data_root
 
 RULES = ("reserve", "golden")
@@ -205,6 +205,10 @@ class AutoBuyer:
             save(self.path, replace(old, master=new.master, reserve=new.reserve,
                                     golden=new.golden, amount=new.amount, golden_from=since))
 
+    def switch_off(self) -> bool:
+        with self._lock:
+            return switch_off(self.path)
+
     def reserve(self, symbol: str, qty: int) -> str | None:
         """None when reserved, else why not."""
         with self._lock:
@@ -315,12 +319,21 @@ class AutoBuyer:
                 log.warning("auto-buy could not read a price: %s", type(e).__name__)
                 self._record(symbol, "golden", "현재가를 받지 못해 아직 사지 못했습니다")
                 continue
-            unit = price + tick_size(price, "stock")
-            quantity = settings.amount // unit
+            quantity = self._quantity(symbol, price, settings.amount)
             if quantity < 1:
                 self._record(symbol, "golden", "1회 금액으로 1주를 살 수 없어 사지 않았습니다")
                 continue
-            self._buy("golden", symbol, int(quantity), key, now)
+            self._buy("golden", symbol, quantity, key, now)
+
+    def _quantity(self, symbol: str, price: int, amount: int) -> int:
+        """The most shares whose cost, as the engine's limits reckon it (slippage and
+        commission), stays within `amount`."""
+        costs = self.engine._rates
+        unit = Decimal(price) + costs.slippage(symbol, Decimal(price))
+        quantity = int(amount // unit)
+        while quantity and costs.buy_amount(symbol, quantity, unit) > amount:
+            quantity -= 1
+        return quantity
 
     def _write_down(self, client_order_id: str) -> None:
         if client_order_id in auto_orders(self.orders_path):

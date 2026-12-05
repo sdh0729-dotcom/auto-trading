@@ -581,3 +581,13 @@ def test_the_report_command_reads_the_automatic_orders(env):
     path.mkdir()                                     # there but unreadable
     out = CliRunner().invoke(app, ["app", "paper-report"])
     assert out.exit_code != 0 and "자동 매수" in out.output
+
+
+def test_releasing_the_stop_leaves_auto_buying_off(env):
+    from autotrade.app.paper import auto_buy
+    auto_buy.save(auto_buy.default_path(), auto_buy.Settings(master=True, golden=True))
+    control.engage_stop("test")
+    out = CliRunner().invoke(app, ["app", "resume"], input="해제\n")
+    assert out.exit_code == 0 and not control.stop_active()
+    settings, error = auto_buy.load(auto_buy.default_path())
+    assert error is None and not settings.master and settings.golden

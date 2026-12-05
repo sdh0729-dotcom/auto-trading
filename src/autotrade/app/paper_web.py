@@ -26,9 +26,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
+from autotrade.app import basket as basket_store
 from autotrade.app import stocks
 from autotrade.app.paper import auto as autosell
-from autotrade.app.paper import control, feed
+from autotrade.app.paper import auto_buy, control, feed
 from autotrade.app.paper.engine import (NOT_RUNNING, STOP_ALERT_PREFIX, STOP_NOTE,
                                         WATCH_NOTE, Result, load_exit_rates)
 from autotrade.app.paper.ledger import KST, Ledger, LedgerError, client_order_id_for, kst_day
@@ -166,6 +167,42 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
             _keep(results, handle, result, KEPT_RESULTS)
         return result_redirect(handle)
 
+    # ------------------------------------------------------------ the buy rules
+    def buy_settings():
+        buyer = app.state.buyer
+        if buyer is not None:
+            return buyer.settings()
+        return auto_buy.load(auto_buy.default_path())
+
+    def buy_on() -> bool:
+        """A rule can buy right now: never without a running runner."""
+        if app.state.buyer is None or live()[0] is None or control.stop_active():
+            return False
+        s, _ = buy_settings()
+        return s.master and (s.golden or (s.reserve and bool(s.reservations)))
+
+    def autobuy_view() -> dict:
+        settings, broken = buy_settings()
+        buyer = app.state.buyer
+        wanted = buyer.basket() if buyer is not None else (basket_store.load() or [])
+        records = [{**r, "name": _name(r["symbol"]) if r["symbol"] else "전체",
+                    "label": auto_buy.RULE_LABELS.get(r["rule"], r["rule"])}
+                   for r in (buyer.records(RECORDS_SHOWN) if buyer is not None else [])]
+        return {"settings": settings, "error": broken, "records": records,
+                "basket": [{"symbol": s, "name": _name(s)} for s in wanted],
+                "reservations": [{**r, "name": _name(r["symbol"])}
+                                 for r in settings.reservations],
+                "ready": buyer is not None}
+
+    def switch_buying_off() -> None:
+        try:
+            if app.state.buyer is not None:
+                app.state.buyer.switch_off()
+            else:
+                auto_buy.switch_off()
+        except Exception as e:          # the stop is on; the runner switches off on its own
+            log.error("could not switch auto-buy off: %s", type(e).__name__)
+
     # ------------------------------------------------------------ the sell rules
     def auto_settings():
         """(settings, why the file cannot be used); the same file with or without a runner."""
@@ -302,7 +339,8 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         acting = engine is not None and bool(
             context["pending"] or any(h["can_sell"] for h in context["holdings"] or [])
             or (report() or {}).get("questions"))
-        return render(request, "paper.html", tab="home", refresh=not acting, **context)
+        return render(request, "paper.html", tab="home", refresh=not acting,
+                      buying=buy_on(), **context)
 
     # ------------------------------------------------------------ emergency stop
     @app.get("/paper/stop")
@@ -310,6 +348,12 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return render(request, "order_confirm.html", tab="home", kind="stop")
 
     def engage() -> Result:
+        result = _engage()
+        if control.stop_active():
+            switch_buying_off()
+        return result
+
+    def _engage() -> Result:
         engine = app.state.engine
         try:
             if engine is not None:
@@ -590,7 +634,8 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
 
     def auto_page(request: Request, status: int = 200, error: str | None = None,
                   saved: bool = False, sell_error: str | None = None,
-                  sell_saved: bool = False):
+                  sell_saved: bool = False, buy_error: str | None = None,
+                  buy_saved: bool = False):
         engine = app.state.engine
         stop_rate, take_rate, unusable = load_exit_rates(
             engine.settings_path if engine is not None else None)
@@ -615,11 +660,13 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                       take_percent=_percent(take_rate), limits=load_limits(),
                       ledger_error=broken, protections=protections, events=events,
                       incidents=incidents, autosell=autosell_view(state),
-                      sell_error=sell_error, sell_saved=sell_saved)
+                      sell_error=sell_error, sell_saved=sell_saved,
+                      autobuy=autobuy_view(), buy_error=buy_error, buy_saved=buy_saved)
 
     @app.get("/auto")
     def auto(request: Request, saved: str = ""):
-        return auto_page(request, saved=saved == "1", sell_saved=saved == "sell")
+        return auto_page(request, saved=saved == "1", sell_saved=saved == "sell",
+                         buy_saved=saved == "buy")
 
     @app.post("/auto")
     async def save_ratios(request: Request):
@@ -676,5 +723,48 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
             hidden = {k: v for k, v in fields.items() if k not in ("csrf", "agreed")}
             return render(request, "auto_confirm.html", tab="auto", rows=rows, hidden=hidden,
                           agreed=seller.signature(pairs))
+
+        return await run_in_threadpool(run)
+
+    @app.post("/auto/buy")
+    async def save_buy_rules(request: Request):
+        fields = await _fields(request)
+
+        def refused(status: int, why: str):
+            return auto_page(request, status, buy_error=why)
+
+        def done():
+            return RedirectResponse("/auto?saved=buy", status_code=303)
+
+        def run():
+            engine, _ = live()
+            buyer = app.state.buyer
+            if engine is None or buyer is None:
+                return refused(409, "매매 엔진이 없어 자동 매수 설정을 바꾸지 않았습니다")
+            action = fields.get("action", "")
+            if action == "cancel":
+                buyer.cancel(fields.get("id", ""))
+                return done()
+            if action == "reserve":
+                qty = fields.get("quantity", "")
+                if not (qty.isascii() and qty.isdigit() and len(qty) <= 4):
+                    return refused(400, "수량은 정수로 넣어 주십시오")
+                why = buyer.reserve(fields.get("symbol", ""), int(qty))
+                return done() if why is None else refused(400, why)
+            if action != "save":
+                return refused(400, "알 수 없는 요청입니다")
+            amount = fields.get("amount", "").replace(",", "")
+            if not (amount.isascii() and amount.isdigit() and len(amount) <= 9):
+                return refused(400, "1회 매수 금액은 원 단위 정수로 넣어 주십시오")
+            if "master" in fields and control.stop_active():
+                return refused(409, "비상 정지 중에는 자동 매수를 켤 수 없습니다. Mac에서 "
+                               "해제한 뒤 켜 주십시오")
+            try:
+                buyer.apply(auto_buy.Settings(
+                    master="master" in fields, amount=int(amount),
+                    **{rule: rule in fields for rule in auto_buy.RULES}))
+            except ValueError as e:
+                return refused(400, str(e))
+            return done()
 
         return await run_in_threadpool(run)

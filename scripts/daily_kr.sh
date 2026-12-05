@@ -9,6 +9,8 @@
 #   lab bot refresh              (flows of the ranked stocks, newer annual statements)
 #   lab bot score                (the day's ranking; its own marker and 3 tries a day, so a
 #                                 failure never marks the day above failed)
+#   lab bot pick                 (after a score: Claude's choice for AI-2. Exit 3 = AI-2 is
+#                                 off, asked again next hour; own marker and 3 tries a day)
 # A sleeping or switched-off Mac simply skips; the next run catches up on missed days.
 # Failures notify (an IP change makes Toss answer 403) and retry at most 3 times a day.
 set -u
@@ -29,9 +31,12 @@ DONE=0
 BOT_FAILS=$(cat "$LOGDIR/bot-fail-$TODAY" 2>/dev/null || echo 0)
 BOT_DUE=0
 [ ! -e "$LOGDIR/bot-done-$TODAY" ] && [ "$BOT_FAILS" -lt 3 ] && BOT_DUE=1
+PICK_FAILS=$(cat "$LOGDIR/pick-fail-$TODAY" 2>/dev/null || echo 0)
+PICK_DUE=0
+[ ! -e "$LOGDIR/pick-done-$TODAY" ] && [ "$PICK_FAILS" -lt 3 ] && PICK_DUE=1
 FAILS=$(cat "$LOGDIR/kr-fail-$TODAY" 2>/dev/null || echo 0)
 if [ "$DONE" = 1 ]; then
-  [ "$BOT_DUE" = 1 ] || exit 0
+  [ "$BOT_DUE" = 1 ] || { [ "$PICK_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } || exit 0
 else
   [ "$FAILS" -lt 3 ] || exit 0
 fi
@@ -80,4 +85,15 @@ if [ "$DONE" = 1 ] && [ "$BOT_DUE" = 1 ]; then
     echo $((BOT_FAILS + 1)) >"$LOGDIR/bot-fail-$TODAY"
     notify "AI 계좌 점수 실패 — $LOG 확인"
   fi
+fi
+
+if [ "$PICK_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
+  echo "== $(date) bot pick" >>"$LOG"
+  "$UV" run lab bot pick >>"$LOG" 2>&1
+  case $? in
+    0) touch "$LOGDIR/pick-done-$TODAY" ;;
+    3) ;;                                      # AI-2 is off
+    *) echo $((PICK_FAILS + 1)) >"$LOGDIR/pick-fail-$TODAY"
+       notify "AI-2 Claude 선택 실패 — $LOG 확인" ;;
+  esac
 fi

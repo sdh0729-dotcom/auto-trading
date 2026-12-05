@@ -58,19 +58,41 @@ def _ranking() -> dict | None:
         return None
 
 
-def view(runner, client, session, now) -> dict:
-    settings, error = account.load()
+def _pick() -> dict | None:
+    """Claude's newest stored choice, with the names."""
+    try:
+        body = json.loads(sorted(paths.picks_dir().glob("*.json"))[-1]
+                          .read_text(encoding="utf-8"))
+        return {"asof": body["asof"], "model": body["model"],
+                "picked_at": body["picked_at"][:16].replace("T", " "),
+                "dropped": list(body["dropped"]),
+                **{key: [{"symbol": r["symbol"], "name": _name(r["symbol"]),
+                          "reason": r["reason"]} for r in body[key]]
+                   for key in ("buys", "skips")}}
+    except (IndexError, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def view(runners: dict, client, session, now) -> dict:
+    return {"accounts": [{"name": name, "title": title,
+                          **_account(name, runners.get(name), client, session, now)}
+                         for name, title in account.ACCOUNTS.items()],
+            "ranking": _ranking(), "pick": _pick(), "start": account.START,
+            "judge_after": JUDGE_AFTER}
+
+
+def _account(name: str, runner, client, session, now) -> dict:
+    settings, error = account.load(name)
     today = kst_day(now)
     records = [{**r, "name": _name(r["symbol"]) if r["symbol"] else "전체"}
-               for r in RecordLog(account.root() / "log.jsonl").latest(RECORDS_SHOWN)]
+               for r in RecordLog(account.root(name) / "log.jsonl").latest(RECORDS_SHOWN)]
     out = {"settings": settings, "error": error, "ready": runner is not None,
-           "records": records, "ranking": _ranking(), "summary": None, "holdings": None,
-           "fills": None, "broken": None, "start": account.START,
-           "judge_after": JUDGE_AFTER,
+           "records": records, "summary": None, "holdings": None,
+           "fills": None, "broken": None,
            "missed": sorted(((d, t) for d, t in settings.days.items()
                              if t.startswith("놓침")), reverse=True)}
     try:
-        state = account.ledger().state()
+        state = account.ledger(name).state()
     except LedgerError as e:
         out["broken"] = f"AI 장부를 읽을 수 없습니다: {e}"
         return out
@@ -129,10 +151,10 @@ def register(app: FastAPI, page: Callable) -> None:
         engine = app.state.engine
         session = engine.session if engine is not None else KrSession()
         now = engine.clock() if engine is not None else _now()
-        runner = app.state.ai if engine is not None and engine.running else None
+        runners = (app.state.ai or {}) if engine is not None and engine.running else {}
         return page(request, "ai.html", status, tab="home", logged_in=True,
                     stop=control.stop_info(), error=error,
-                    ai=view(runner, app.state.client, session, now))
+                    ai=view(runners, app.state.client, session, now))
 
     def _now():
         from datetime import datetime
@@ -149,13 +171,17 @@ def register(app: FastAPI, page: Callable) -> None:
 
         fields = parse_qs((await request.body()).decode("utf-8", "replace"))
         action = fields.get("action", [""])[0]
+        name = fields.get("account", [""])[0]
 
         def run():
-            runner, engine = app.state.ai, app.state.engine
-            if runner is None or engine is None or not engine.running:
+            runners, engine = app.state.ai, app.state.engine
+            if not runners or engine is None or not engine.running:
                 return render(request, 409, NOT_RUNNING)
-            if action not in ("on", "off"):
+            if action not in ("on", "off") or name not in account.ACCOUNTS:
                 return render(request, 400, "알 수 없는 요청입니다")
+            runner = runners.get(name)
+            if runner is None:
+                return render(request, 409, NOT_RUNNING)
             why = runner.switch(action == "on")
             if why is not None:
                 return render(request, 409, why)

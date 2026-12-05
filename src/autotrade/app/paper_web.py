@@ -196,13 +196,15 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                 "ready": buyer is not None}
 
     def switch_buying_off() -> None:
-        try:
-            if getattr(app.state, "ai", None) is not None:
-                app.state.ai.switch_off()
-            else:
-                ai_account.switch_off()
-        except Exception as e:          # the stop is on; the runner switches off on its own
-            log.error("could not switch the AI account off: %s", type(e).__name__)
+        for name in ai_account.ACCOUNTS:
+            try:
+                runner = (getattr(app.state, "ai", None) or {}).get(name)
+                if runner is not None:
+                    runner.switch_off()
+                else:
+                    ai_account.switch_off(name)
+            except Exception as e:      # the stop is on; the runner switches off on its own
+                log.error("could not switch an AI account off: %s", type(e).__name__)
         try:
             if app.state.buyer is not None:
                 app.state.buyer.switch_off()

@@ -83,8 +83,17 @@ def switch_off(name: str = "ai1") -> bool:
 
 
 def switch_off_all() -> bool:
-    """Every account's new buys off: what every stop does."""
-    return any([switch_off(name) for name in ACCOUNTS])
+    """Every account's new buys off: what every stop does. One that cannot be written does
+    not keep the others on; the error is raised after all were tried."""
+    was_on, failed = False, None
+    for name in ACCOUNTS:
+        try:
+            was_on = switch_off(name) or was_on
+        except OSError as e:
+            failed = e
+    if failed is not None:
+        raise failed
+    return was_on
 
 
 def values(state: State, days: list[date],

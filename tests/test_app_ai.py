@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 from autotrade import cli
 from autotrade.app.paper import archive, control
 from autotrade.app.paper import ledger as ledger_module
-from autotrade.bot import account, score, trader
+from autotrade.bot import account, paths, score, trader
 
 from tests.test_app_paper_pages import (Web, env, fresh_cache, meta, section)  # noqa: F401
 from tests.test_paper_engine import DAY, STOCK, t
@@ -23,7 +23,9 @@ BEFORE = DAY - timedelta(days=1)
 @pytest.fixture
 def web(env):
     w = Web(env.engine, env.client)
-    w.app.state.ai = trader.AiTrader.for_engine(env.engine, closes=lambda s: None)
+    w.app.state.ai = {name: trader.AiTrader.for_engine(env.engine, name=name,
+                                                       closes=lambda s: None)
+                      for name in account.ACCOUNTS}
     return w
 
 
@@ -34,22 +36,32 @@ def score_file():
         {"rank": 1, "symbol": STOCK, "name": "삼성전자", "score": 0.9}]}), encoding="utf-8")
 
 
-def switched_on(env, web):
+def switch(web, action, name="ai1"):
+    return web.post("/ai/switch", {"action": action, "account": name})
+
+
+def switched_on(env, web, *names):
     env.at(18, 0, day=BEFORE)
-    assert web.post("/ai/switch", {"action": "on"}).status_code == 303
+    for name in names or ("ai1",):
+        assert switch(web, "on", name).status_code == 303
     env.at(9, 5)
+
+
+def all_off():
+    return not any(account.load(name)[0].on for name in account.ACCOUNTS)
 
 
 def test_off_by_default_with_the_warnings_shown(env, web):
     text = web.get("/ai")
-    for words in ("AI 모의", "꺼짐", "60거래일", "준비 중", "5,000,000원", "불합격"):
+    for words in ("AI 모의", "꺼짐", "60거래일", "AI-2", "Claude", "5,000,000원", "불합격"):
         assert words in text
     assert 'href="/ai"' in web.get("/paper")
     assert not account.root().joinpath("ledger.jsonl").exists()
 
 
 def test_login_is_needed_and_the_form_is_protected(env, web):
-    assert web.post("/ai/switch", {"action": "on"}, csrf=False).status_code == 403
+    assert web.post("/ai/switch", {"action": "on", "account": "ai1"},
+                    csrf=False).status_code == 403
     web.http.cookies.clear()
     assert web.http.get("/ai").status_code == 303
 
@@ -57,46 +69,52 @@ def test_login_is_needed_and_the_form_is_protected(env, web):
 def test_switched_on_it_buys_and_shows_it_without_touching_mine(env, web):
     score_file()
     switched_on(env, web)
-    web.app.state.ai.step()
+    web.app.state.ai["ai1"].step()
     text = web.get("/ai")
     assert "켜짐" in text and "삼성전자" in text and "49주" in text and "1거래일" in text
     assert not env.led.state().positions
     assert "49주" not in web.get("/paper")
-    assert web.post("/ai/switch", {"action": "off"}).status_code == 303
+    assert switch(web, "off").status_code == 303
     assert not account.load()[0].on
 
 
 def test_the_emergency_button_switches_it_off_and_it_stays_off(env, web):
-    switched_on(env, web)
+    switched_on(env, web, "ai1", "ai2")
     web.post("/paper/stop")
-    assert control.stop_active() and not account.load()[0].on
-    refused = web.post("/ai/switch", {"action": "on"})
-    assert refused.status_code == 409 and not account.load()[0].on
+    assert control.stop_active() and all_off()
+    for name in account.ACCOUNTS:
+        assert switch(web, "on", name).status_code == 409
+    control.release_stop()
+    assert all_off()
 
 
 @pytest.mark.parametrize("engage", [True, False])
 def test_the_mac_commands_switch_it_off(env, engage):
-    account.save(account.Settings(on=True, from_day=DAY.isoformat()))
+    def on():
+        for name in account.ACCOUNTS:
+            account.save(account.Settings(on=True, from_day=DAY.isoformat()), name)
+
+    on()
     if engage:
         result = CliRunner().invoke(cli.app, ["app", "stop"])
     else:
         control.engage_stop("test", now=t(9, 4))
-        account.save(account.Settings(on=True, from_day=DAY.isoformat()))
+        on()
         result = CliRunner().invoke(cli.app, ["app", "resume"], input="해제\n")
         assert not control.stop_active()
-    assert result.exit_code == 0 and not account.load()[0].on
+    assert result.exit_code == 0 and all_off()
 
 
 def test_without_a_running_account_nothing_changes(env):
     w = Web(env.engine, env.client)
-    assert w.post("/ai/switch", {"action": "on"}).status_code == 409
+    assert switch(w, "on").status_code == 409
     assert "꺼짐" in w.get("/ai")
 
 
 def test_resetting_my_account_leaves_the_ai_ledger(env, web):
     score_file()
     switched_on(env, web)
-    web.app.state.ai.step()
+    web.app.state.ai["ai1"].step()
     mine = ledger_module.default_path()
     env.engine.release()
     env.led.append({"type": "incident", "kind": "engine_error", "detail": "x"})
@@ -112,3 +130,45 @@ def test_the_app_starts_without_loading_the_model_library():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          check=True)
     assert out.stdout.strip() == "False"
+
+
+def test_each_account_has_its_own_switch(env, web):
+    switched_on(env, web, "ai2")
+    assert account.load("ai2")[0].on and not account.load("ai1")[0].on
+    assert switch(web, "on", "ai3").status_code == 400
+    assert web.post("/ai/switch", {"action": "on"}).status_code == 400
+
+
+def test_claudes_choice_and_reasons_are_shown(env, web):
+    score_file()
+    path = paths.picks_dir() / f"{BEFORE.isoformat()}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "asof": BEFORE.isoformat(), "score_version": paths.VERSION,
+        "prompt_version": paths.PROMPT_VERSION, "model": "claude-opus-5-5",
+        "picked_at": "2026-12-02T00:30:00+09:00",
+        "buys": [{"symbol": STOCK, "reason": "자사주를 <b>삽니다</b>"}],
+        "skips": [{"symbol": "000660", "reason": "유상증자 결정"}], "dropped": []}),
+        encoding="utf-8")
+    switched_on(env, web, "ai2")
+    web.app.state.ai["ai2"].step()
+    text = web.get("/ai")
+    for words in ("claude-opus-5-5", "자사주를 &lt;b&gt;삽니다", "유상증자 결정", "Claude 선택 1번째"):
+        assert words in text
+    assert not account.ledger("ai1").state().positions
+
+
+def test_the_app_never_calls_claude():
+    code = ("import sys, autotrade.cli, autotrade.app.web, autotrade.bot.trader\n"
+            "print('autotrade.bot.pick' in sys.modules)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         check=True)
+    assert out.stdout.strip() == "False"
+
+
+def test_the_pick_command_tells_off_and_failure_apart(env, monkeypatch):
+    result = CliRunner().invoke(cli.app, ["bot", "pick"])
+    assert result.exit_code == 3
+    account.save(account.Settings(on=True, from_day=DAY.isoformat()), "ai2")
+    result = CliRunner().invoke(cli.app, ["bot", "pick"])       # no score: nothing is asked
+    assert result.exit_code == 1 and "점수가 없습니다" in result.output

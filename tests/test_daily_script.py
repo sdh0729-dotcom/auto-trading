@@ -22,9 +22,8 @@ def test_daily_script_syntax():
     subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
 
 
-def test_bot_steps_follow_a_finished_day_once(tmp_path):
-    """Run the script with a fake uv and clock: the day is already done, so only the AI
-    account's two steps run, once."""
+def run_twice(tmp_path, pick_exit=0, score_exit=0):
+    """Run the script twice with a fake uv and clock, the day's bars already done."""
     import os
     import shutil
     import subprocess
@@ -38,7 +37,9 @@ def test_bot_steps_follow_a_finished_day_once(tmp_path):
     calls = tmp_path / "calls"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("uv", f'echo "$@" >>"{calls}"'),
+    uv = (f'echo "$@" >>"{calls}"\ncase "$3 $4" in "bot pick") exit {pick_exit};; '
+          f'"bot score") exit {score_exit};; esac')
+    for name, body in (("uv", uv),
                        ("date", 'case "$1" in +%F) echo 2026-12-08;; +%u) echo 2;; '
                                 '*) echo now;; esac')):
         (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n")
@@ -46,5 +47,31 @@ def test_bot_steps_follow_a_finished_day_once(tmp_path):
     env = {**os.environ, "UV": str(bin_dir / "uv"), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
     for _ in range(2):
         subprocess.run(["bash", str(root / "scripts" / SCRIPT.name)], env=env, check=True)
-    assert calls.read_text().splitlines() == ["run lab bot refresh", "run lab bot score"]
+    return calls.read_text().splitlines(), logs
+
+
+STEPS = ["run lab bot refresh", "run lab bot score", "run lab bot pick"]
+
+
+def test_bot_steps_follow_a_finished_day_once(tmp_path):
+    calls, logs = run_twice(tmp_path)
+    assert calls == STEPS
+    assert (logs / "bot-done-2026-12-08").exists() and (logs / "pick-done-2026-12-08").exists()
+
+
+def test_pick_while_ai2_is_off_is_neither_done_nor_failed(tmp_path):
+    calls, logs = run_twice(tmp_path, pick_exit=3)
+    assert calls == [*STEPS, "run lab bot pick"]
+    assert not list(logs.glob("pick-*"))
+
+
+def test_a_failed_pick_is_counted_apart_from_the_score(tmp_path):
+    calls, logs = run_twice(tmp_path, pick_exit=1)
+    assert calls == [*STEPS, "run lab bot pick"]
+    assert (logs / "pick-fail-2026-12-08").read_text().strip() == "2"
     assert (logs / "bot-done-2026-12-08").exists()
+
+
+def test_no_pick_without_a_score(tmp_path):
+    calls, _ = run_twice(tmp_path, score_exit=1)
+    assert "run lab bot pick" not in calls

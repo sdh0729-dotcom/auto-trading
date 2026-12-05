@@ -815,21 +815,27 @@ def _start_auto_buy(engine, stop_event):
 
 
 def _start_ai(engine, stop_event):
-    """The AI paper account's thread (off until the user switches it on), or None without a
-    running engine or when it cannot start: the app still runs."""
+    """{name: trader} of the AI paper accounts, one thread each (all off until the user
+    switches them on), or None without a running engine. One that cannot start is left out:
+    the app still runs."""
     import threading
 
     if engine is None:
         return None
+    from autotrade.bot.account import ACCOUNTS
     from autotrade.bot.trader import AiTrader
 
-    try:
-        ai = AiTrader.for_engine(engine)
-    except Exception as e:                       # names the problem, never a secret
-        typer.echo(f"AI 모의 계좌를 시작하지 못했습니다({type(e).__name__})")
-        return None
-    threading.Thread(target=ai.run, args=(stop_event,), name="paper-ai", daemon=True).start()
-    return ai
+    traders = {}
+    for name in ACCOUNTS:
+        try:
+            ai = AiTrader.for_engine(engine, name=name)
+        except Exception as e:                   # names the problem, never a secret
+            typer.echo(f"AI 모의 계좌({name})를 시작하지 못했습니다({type(e).__name__})")
+            continue
+        threading.Thread(target=ai.run, args=(stop_event,), name=f"paper-{name}",
+                         daemon=True).start()
+        traders[name] = ai
+    return traders
 
 
 def _start_paper_engine(client):
@@ -899,7 +905,7 @@ def app_stop():
     from autotrade.bot import account as ai_account
 
     try:
-        ai_account.switch_off()        # a running app also does this on its next step
+        ai_account.switch_off_all()    # a running app also does this on its next step
     except OSError as e:
         typer.echo(f"AI 계좌 스위치를 끄지 못했습니다({type(e).__name__})", err=True)
     canceled: list[str] = []
@@ -937,7 +943,7 @@ def app_resume():
     from autotrade.bot import account as ai_account
 
     try:
-        ai_account.switch_off()
+        ai_account.switch_off_all()
         auto_buy.switch_off()          # releasing the stop never restarts the buying
         control.release_stop()
     except OSError as e:
@@ -998,7 +1004,7 @@ def app_paper_reset(yes: bool = typer.Option(False, "--yes",
 
 
 bot_app = typer.Typer(no_args_is_help=True, add_completion=False,
-                      help="AI paper accounts: data refresh and the day's score (no orders).")
+                      help="AI paper accounts: data refresh, the day's score and pick (no orders).")
 app.add_typer(bot_app, name="bot")
 
 
@@ -1047,3 +1053,21 @@ def bot_score():
     typer.echo(f"{out['asof']} 기준, 후보 {out['candidates']}곳")
     for r in out["top"]:
         typer.echo(f"{r['rank']:3d}  {r['symbol']}  {r['name']}")
+
+
+@bot_app.command("pick")
+@_expected_errors
+def bot_pick(force: bool = typer.Option(False, "--force", help="AI-2가 꺼져 있어도 묻습니다")):
+    """Ask Claude to choose AI-2's buys from the latest score's candidates (no orders).
+    Exit 3: AI-2 is off, nothing was sent."""
+    from autotrade.bot import pick
+    from autotrade.data.collect import market_today
+
+    try:
+        out = pick.run(market_today("kr").date(), force=force)
+    except pick.PickFailed as e:
+        _fail(str(e))
+    if out is None:
+        typer.echo("AI-2가 꺼져 있어 묻지 않았습니다")
+        raise typer.Exit(3)
+    typer.echo(f"{out['asof']} 기준, 살 곳 {len(out['buys'])}, 거른 곳 {len(out['skips'])}")

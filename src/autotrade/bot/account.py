@@ -1,0 +1,124 @@
+"""One AI paper account's files under `data/bot/accounts/<name>/`: settings, its own ledger,
+its log, and its value history. No orders here (see `bot.trader`). The user's paper ledger and
+files are never read or written."""
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field, replace
+from datetime import date, datetime
+from pathlib import Path
+from typing import Callable
+
+import pandas as pd
+
+from autotrade.app.paper.ledger import Ledger, State, kst_day
+from autotrade.bot import score
+from autotrade.disclosure.store import write_json
+
+START = 5_000_000
+ACCOUNTS = {"ai1": "AI-1 (모델)"}
+UNREADABLE = "AI 계좌 설정 파일을 읽을 수 없어 꺼 두었습니다"
+
+
+def root(name: str = "ai1") -> Path:
+    return score.bot_root() / "accounts" / name
+
+
+def settings_path(name: str = "ai1") -> Path:
+    return root(name) / "settings.json"
+
+
+def ledger(name: str = "ai1", clock: Callable[[], datetime] | None = None) -> Ledger:
+    return Ledger(root(name) / "ledger.jsonl", clock=clock, starting_cash=START)
+
+
+@dataclass(frozen=True)
+class Settings:
+    on: bool = False
+    from_day: str | None = None             # the first session it may buy on
+    peak_from: str | None = None            # the drawdown peak is counted from here
+    tripped: str | None = None              # why the drawdown stop holds the buying
+    days: dict = field(default_factory=dict)    # session -> what the day's buying did
+
+
+def _parse(body) -> Settings:
+    if not isinstance(body["on"], bool):
+        raise ValueError("on")
+    for key in ("from_day", "peak_from"):
+        if body[key] is not None:
+            date.fromisoformat(body[key])
+    if body["tripped"] is not None and not isinstance(body["tripped"], str):
+        raise ValueError("tripped")
+    days = body["days"]
+    if not all(isinstance(v, str) for v in days.values()):
+        raise ValueError("days")
+    return Settings(body["on"], body["from_day"], body["peak_from"], body["tripped"], dict(days))
+
+
+def load(name: str = "ai1") -> tuple[Settings, str | None]:
+    """(settings, why the file cannot be used). Anything unusable is off."""
+    try:
+        text = settings_path(name).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return Settings(), None
+    except OSError:
+        return Settings(), UNREADABLE
+    try:
+        return _parse(json.loads(text)), None
+    except Exception:
+        return Settings(), UNREADABLE
+
+
+def save(settings: Settings, name: str = "ai1") -> None:
+    write_json(settings_path(name), asdict(settings))
+
+
+def switch_off(name: str = "ai1") -> bool:
+    """New buys off (emergency stop, resume, the screen). True when it was on."""
+    settings, error = load(name)
+    if error or not settings.on:
+        return False
+    save(replace(settings, on=False, from_day=None), name)
+    return True
+
+
+def values(state: State, days: list[date],
+           closes: Callable[[str], pd.Series | None]) -> pd.Series:
+    """The account's value at the end of each day: cash after the fills up to it, plus the
+    holdings at their last stored close (the fill price where none is stored yet)."""
+    fills = sorted(state.fill_ids.values(), key=lambda f: f[5])
+    stored: dict[str, pd.Series | None] = {}
+    out = []
+    for day in days:
+        cash = float(state.start_cash)
+        held: dict[str, int] = {}
+        last_fill: dict[str, tuple[date, float]] = {}
+        for order_id, quantity, price, commission, tax, at in fills:
+            if kst_day(at) > day:
+                continue
+            order = state.orders[order_id]
+            sign = 1 if order.side == "BUY" else -1
+            cash -= sign * quantity * float(price) + float(commission) + float(tax)
+            held[order.symbol] = held.get(order.symbol, 0) + sign * quantity
+            last_fill[order.symbol] = (kst_day(at), float(price))
+        value = cash
+        for symbol, quantity in held.items():
+            if not quantity:
+                continue
+            if symbol not in stored:
+                stored[symbol] = closes(symbol)
+            series = stored[symbol]
+            known = None if series is None else series[series.index <= pd.Timestamp(day)].dropna()
+            filled_on, price = last_fill[symbol]
+            if known is not None and len(known) and known.index[-1].date() >= filled_on:
+                price = float(known.iloc[-1])
+            value += quantity * price
+        out.append(value)
+    return pd.Series(out, index=pd.DatetimeIndex([pd.Timestamp(d) for d in days]), dtype=float)
+
+
+def drawdown(series: pd.Series) -> float:
+    """The largest fall from an earlier peak, 0..1."""
+    if not len(series):
+        return 0.0
+    return float((1 - series / series.cummax()).max())

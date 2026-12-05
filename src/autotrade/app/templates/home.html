@@ -27,41 +27,37 @@
   {% endif %}
 
   <section class="card" id="summary">
-    <h1>총 평가금액</h1>
-    <p class="total">{{ snapshot.total_krw|won if snapshot else unknown }}</p>
+    <h1>내 계좌</h1>
+    {% include "_cards.html" %}
     <p class="line"><span>오늘 손익</span>
       {% if snapshot %}{{ change(snapshot.day_pnl_krw|signed_won) }}{% else %}<span>{{ unknown }}</span>{% endif %}</p>
     {% if snapshot %}<p class="muted">{{ snapshot.taken_at|kst }} 기준</p>{% endif %}
   </section>
 
-  <div class="columns">
-    <section class="card" id="holdings">
-      <h2>보유 종목</h2>
+  <section class="card" id="holdings">
+      <h2>보유 종목{% if snapshot and snapshot.holdings %} <span class="count">{{ snapshot.holdings|length }}</span>{% endif %}</h2>
       {% if snapshot is none %}
       <p>{{ unknown }}</p>
       {% elif not snapshot.holdings %}
       <p>보유 종목이 없습니다</p>
       {% else %}
-      <ul class="rows">
+      <table class="holdings">
+        <thead>
+          <tr><th scope="col">종목</th><th scope="col">보유</th><th scope="col">평균 단가</th><th scope="col">현재가</th><th scope="col">평가금액</th><th scope="col">평가손익</th></tr>
+        </thead>
+        <tbody>
         {% for h in snapshot.holdings %}
-        <li class="holding">
-          <span class="avatar" aria-hidden="true">{{ h.name[:1] }}</span>
-          <div class="who">
-            <strong>{{ h.name }}</strong>
-            <span class="muted">{{ h.quantity|shares }} · {{ {"KR": "국내", "US": "미국"}.get(h.market, h.market) }}</span>
-          </div>
-          <div class="money">
-            <span class="value">{{ h.value_krw|won }}</span>
-            <span class="pnl">{{ change(h.pnl_krw|signed_won) }} ({{ change(h.pnl_rate|signed_percent) }})</span>
-          </div>
-          <div class="facts muted">
-            <span>{{ h.symbol }}</span>
-            <span>평균 {{ h.avg_price|price(h.currency) }}</span>
-            <span>현재가 {{ h.last_price|price(h.currency) }}</span>
-          </div>
-        </li>
+          <tr>
+            <td class="name"><span class="avatar" aria-hidden="true">{{ h.name[:1] }}</span><span><strong>{{ h.name }}</strong><small class="muted">{{ h.symbol }} · {{ {"KR": "국내", "US": "미국"}.get(h.market, h.market) }}</small></span></td>
+            <td data-label="보유">{{ h.quantity|shares }}</td>
+            <td data-label="평균 단가">{{ h.avg_price|price(h.currency) }}</td>
+            <td data-label="현재가">{{ h.last_price|price(h.currency) }}</td>
+            <td data-label="평가금액">{{ h.value_krw|won }}</td>
+            <td data-label="평가손익">{{ change(h.pnl_krw|signed_won) }} ({{ change(h.pnl_rate|signed_percent) }})</td>
+          </tr>
         {% endfor %}
-      </ul>
+        </tbody>
+      </table>
       {% endif %}
       <div class="cash">
         <p class="line"><span>현금(매수 가능 금액)</span>
@@ -70,9 +66,9 @@
         <p class="muted">달러 금액은 1달러당 {{ snapshot.usd_krw|rate }}으로 환산했습니다.</p>
         {% endif %}
       </div>
-    </section>
+  </section>
 
-    <div class="side">
+  <div class="columns">
       <section class="card" id="fills">
         <h2>오늘 체결</h2>
         {% if snapshot is none or snapshot.fills is none %}
@@ -100,6 +96,7 @@
         {% endif %}
       </section>
 
+    <div class="side">
       <section class="card" id="auto">
         <h2>자동 매도</h2>
         <p class="muted">{{ later }}</p>

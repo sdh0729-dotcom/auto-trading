@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from autotrade.app import history, security
 from autotrade.app.account import AccountCache, Fill, Holding, Snapshot
 from autotrade.app.charts import line_svg
-from autotrade.app.web import create_app
+from autotrade.app.web import create_app, real_cards
 from autotrade.toss.auth import TossApiError
 
 KST = ZoneInfo("Asia/Seoul")
@@ -349,3 +349,30 @@ def test_line_svg_has_a_readout_for_every_point_without_script():
     assert svg.count('class="pt"') == 2
     assert ">2026-12-01 · 70,000원</text>" in svg and ">2026-12-02 · 71,500원</text>" in svg
     assert "<script" not in svg and " on" not in svg.replace(" on-", "")
+
+
+# ------------------------------------------------------------------ cards
+def test_real_cards_sum_holdings():
+    cards = real_cards(snap())
+    assert cards["pnl"] == D("70000") + D("-20462.4")
+    assert cards["bought"] == D("720000") + D("294537.6") - cards["pnl"]
+    assert cards["pnl_rate"] == cards["pnl"] / cards["bought"]
+    assert cards["value"] == D("1214537.6") and cards["cash"] == D("200000")
+
+
+def test_real_cards_unknown_when_any_holding_is_unknown():
+    unknown = Holding("AAPL", "애플", "US", "USD", D("1"), None, None, D("100"), None, None)
+    cards = real_cards(snap(holdings=(SAMSUNG, unknown)))
+    assert cards["pnl"] is None and cards["bought"] is None and cards["pnl_rate"] is None
+    assert cards["value"] == D("1214537.6") and cards["cash"] == D("200000")
+    empty = real_cards(snap(holdings=()))
+    assert empty["pnl"] == 0 and empty["bought"] == 0 and empty["pnl_rate"] is None
+    assert real_cards(None) is None
+
+
+def test_real_home_has_a_table_and_no_trade_buttons():
+    text = home(snap())
+    assert "<table" in section(text, "holdings")
+    for title in ("총 평가금액", "총 매입금액", "평가손익", "예수금"):
+        assert f'<span class="label">{title}</span>' in section(text, "summary")
+    assert "side=SELL" not in text and "/orders/review" not in text

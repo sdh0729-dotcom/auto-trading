@@ -288,3 +288,10 @@ table.holdings { width: 100%; border-collapse: collapse; }
   .holdings tr.detail td { text-align: left; padding-top: 0; white-space: normal; }
   .holdings tr.detail form button { width: auto; padding: 8px 16px; }
 }
+
+/* a one-row-per-stock table (the real account): rows are the blocks on a phone */
+.holdings tbody tr + tr { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
+@media (min-width: 1100px) {
+  .holdings tbody tr + tr { margin: 0; padding: 0; }
+  .holdings tbody tr:not(.detail) td { border-top: 1px solid var(--line); }
+}

@@ -197,6 +197,19 @@ class _HttpOnly:
             raise RuntimeError(f"refused ASGI scope type {scope['type']!r}")
 
 
+def real_cards(snapshot) -> dict | None:
+    """The four figures of the real account, in won. Profit and purchase cost are unknown
+    when any holding's is: a partial sum would look like the whole."""
+    if snapshot is None:
+        return None
+    holdings = snapshot.holdings
+    known = all(h.value_krw is not None and h.pnl_krw is not None for h in holdings)
+    pnl = sum((h.pnl_krw for h in holdings), Decimal(0)) if known else None
+    bought = sum((h.value_krw - h.pnl_krw for h in holdings), Decimal(0)) if known else None
+    return {"value": snapshot.total_krw, "cash": snapshot.cash_krw, "pnl": pnl,
+            "bought": bought, "pnl_rate": pnl / bought if bought else None}
+
+
 def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = time.time,
                *, engine=None, engine_note: str | None = None) -> FastAPI:
     """`engine`: the running paper engine, or None (then paper orders are refused and
@@ -353,6 +366,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                and clock() - snapshot.taken_at.timestamp() > OLD_AFTER_S)
         return page(request, "home.html", tab="home", logged_in=True,
                     snapshot=snapshot, reason=reason, old=old,
+                    cards=real_cards(snapshot),
                     loading=reason in (None, LOADING), loading_text=LOADING,
                     chart=line_svg(history.load(), width=CHART_WIDTH),
                     unknown=UNKNOWN, later=LATER)

@@ -393,7 +393,8 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                 order, estimate, quote = prepare(engine, fields)
                 state = engine.ledger.state()
             except Invalid as e:
-                return order_page(request, fields.get("symbol", ""), 400, str(e))
+                return order_page(request, fields.get("symbol", ""), 400, str(e),
+                                  side=fields.get("side", ""))
             except LedgerError:
                 return order_page(request, "", 409, "모의 장부를 읽을 수 없어 주문을 받을 수 없습니다")
             token = secrets.token_urlsafe(24)

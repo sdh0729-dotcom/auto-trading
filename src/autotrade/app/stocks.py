@@ -9,6 +9,7 @@ import math
 import re
 import threading
 import time
+from collections import Counter
 from concurrent.futures import Future
 from datetime import datetime
 from decimal import Decimal
@@ -322,8 +323,9 @@ _ranking_lock = threading.Lock()
 
 def read_rankings() -> dict | None:
     """From the stored daily bars of the listed common shares: {"date", "up", "down",
-    "value"}, each at most RANK_SHOWN. Only stocks whose last bar is on the latest stored
-    date count: an older one is not today's move. None without anything to rank."""
+    "value"}, each at most RANK_SHOWN. The date is the latest one that at least half of
+    the stocks end on (one newer file, or a collection half done, does not decide it); only
+    stocks whose last bar is on it count. None without anything to rank."""
     try:
         universe = _read_boards()
     except Exception as e:
@@ -345,7 +347,9 @@ def read_rankings() -> dict | None:
                      "close": close, "change": close / before - 1, "value": close * volume})
     if not rows:
         return None
-    day = max(r["day"] for r in rows)
+    ends = Counter(r["day"] for r in rows)
+    day = max((d for d, n in ends.items() if n * 2 >= len(rows)),
+              default=ends.most_common(1)[0][0])
     rows = [r for r in rows if r["day"] == day]
 
     def best(key: Callable) -> list[dict]:

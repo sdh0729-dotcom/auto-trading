@@ -846,3 +846,10 @@ def test_sell_side_is_preselected(web):
     assert 'name="side" value="SELL" checked' in chosen
     assert 'name="side" value="BUY" checked' not in chosen
     assert 'name="side" value="BUY" checked' in web.get(f"/orders?symbol={STOCK}&side=x")
+
+
+def test_a_refused_sell_review_keeps_the_sell_side(web):
+    r = web.review(side="SELL", quantity="x")
+    assert r.status_code == 400
+    assert 'name="side" value="SELL" checked' in r.text
+    assert 'name="side" value="BUY" checked' not in r.text

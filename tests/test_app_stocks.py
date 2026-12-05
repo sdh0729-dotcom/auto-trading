@@ -634,3 +634,13 @@ def test_rank_page_shows_the_date(movers):
     assert rank.index("내림") < rank.index("오름") and "멈춤" not in rank
     assert 'id="top"' not in text
     assert 'id="top"' in client.get("/stocks?rank=zzz").text
+
+
+def test_one_newer_file_does_not_decide_the_ranking_date():
+    board_meta({f"00000{i}": (f"종목{i}", "KOSPI", "STOCK", True, False) for i in range(1, 5)})
+    for i in range(1, 4):
+        ohlcv(f"00000{i}", [100.0, 100.0 + i], [10, 10], "2026-03-01")      # end 03-02
+    ohlcv("000004", [100.0, 200.0], [10, 10], "2026-03-02")                 # ends 03-03
+    got = stocks.read_rankings()
+    assert got["date"] == date(2026, 3, 2)
+    assert symbols(got["up"]) == ["000003", "000002", "000001"]

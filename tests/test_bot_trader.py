@@ -293,3 +293,14 @@ def test_errors_stay_in_the_ai_log(world, monkeypatch):
     bot.step()
     assert len(texts(bot, "error")) == 1
     assert not ledger_module.default_path().exists()
+
+
+def test_days_the_app_was_off_are_written_down(world):
+    bot = world.trader()
+    world.on(bot)
+    world.at(9, 2, day=DAY2)
+    world.score(asof=DAY)
+    bot.step()
+    days = account.load()[0].days
+    assert days[DAY.isoformat()] == "놓침: 앱이 꺼져 있었습니다"
+    assert days[DAY2.isoformat()] == "3종목 매수"

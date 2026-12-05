@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% block title %}AI 모의{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
+{% block content %}
+{% with account = "ai" %}{% include "_accounts.html" %}{% endwith %}
+{% if stop %}
+<div class="notice error stopped" role="alert">
+  <p><strong>비상 정지 중: {{ stop.reason }}</strong></p>
+  <p>AI 계좌의 새 매수를 껐습니다. 만기 매도는 계속합니다. 해제해도 다시 켜지지 않습니다.</p>
+</div>
+{% endif %}
+{% if error %}<div class="notice error" role="alert"><p>{{ error }}</p></div>{% endif %}
+{% if ai.error %}<div class="notice error" role="alert"><p>{{ ai.error }}</p></div>{% endif %}
+{% if ai.broken %}<div class="notice error" role="alert"><p>{{ ai.broken }}</p></div>{% endif %}
+{% set s = ai.settings %}
+
+<section class="card" id="ai1">
+  <h1>AI-1 (모델) <span class="badge">{{ "켜짐" if s.on else "꺼짐" }}</span></h1>
+  <p class="muted">가상 {{ ai.start|won }}으로 모델 점수 순서대로 삽니다. 10종목, 1종목 50만 원 이하, 하루 3종목, 20거래일째에 팝니다. 손절·익절은 없고, 최고점에서 25% 내려가면 새 매수를 멈춥니다. 09:01~10:00에 삽니다. Mac과 앱이 켜져 있어야 합니다.</p>
+  <p class="muted">이 모델은 과거 시험에서 낙폭 기준을 넘지 못해 <strong>불합격</strong>이었습니다. 앞으로의 기록으로 확인하는 실험이고, 실제 돈은 쓰지 않습니다.</p>
+  {% if s.tripped %}<p class="error" role="alert">{{ s.tripped }}</p>{% endif %}
+  {% if s.on and s.from_day %}<p>{{ s.from_day }}부터 삽니다.</p>{% endif %}
+  <div class="actions">
+    {% if not s.on or s.tripped %}
+    <form method="post" action="/ai/switch">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="action" value="on">
+      <button type="submit"{% if not ai.ready or stop %} disabled{% endif %}>{{ "다시 켜기" if s.tripped else "켜기" }}</button>
+    </form>
+    {% endif %}
+    {% if s.on %}
+    <form method="post" action="/ai/switch">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="action" value="off">
+      <button type="submit" class="soft"{% if not ai.ready %} disabled{% endif %}>끄기</button>
+    </form>
+    {% endif %}
+  </div>
+  {% if not ai.ready %}<p class="error">매매 엔진이 없어 지금은 바꿀 수 없습니다.</p>{% endif %}
+</section>
+
+{% if ai.summary %}
+{% set m = ai.summary %}
+<section class="card" id="aisummary">
+  <h2>성과</h2>
+  <p class="line"><span>평가금액</span><strong>{{ m.value|won }}</strong></p>
+  {% set rate = m.rate|signed_percent %}
+  <p class="line"><span>수익률</span><span class="num {{ rate[0] }}">{{ rate[1] }}</span></p>
+  {% set index = m.index_rate|signed_percent %}
+  <p class="line"><span>같은 기간 KODEX200</span><span class="num {{ index[0] }}">{{ index[1] }}</span></p>
+  <p class="line"><span>최대 낙폭</span><span>{% if m.drawdown is none %}확인 불가{% else %}{{ "%.1f"|format(m.drawdown * 100) }}%{% endif %}</span></p>
+  <p class="line"><span>예수금</span><span>{{ m.cash|won }}</span></p>
+  <p class="line"><span>첫 매수 뒤</span><span>{{ m.sessions }}거래일</span></p>
+  {% if m.sessions < ai.judge_after %}<p class="muted">{{ ai.judge_after }}거래일 전에는 성과를 판단하지 않습니다.</p>{% endif %}
+</section>
+{% endif %}
+
+<section class="card" id="aiholdings">
+  <h2>보유 종목</h2>
+  {% if ai.holdings is none %}<p>확인 불가</p>
+  {% elif not ai.holdings %}<p>보유 종목이 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for h in ai.holdings %}
+    {% set pnl = h.pnl|signed_won %}
+    <li>
+      <div class="line"><strong>{{ h.name }}</strong> <span class="num {{ pnl[0] }}">{{ pnl[1] }}</span></div>
+      <div class="muted">{{ h.quantity }}주 · {{ h.bought }} 매수 · {% if h.left is none %}남은 날 확인 불가{% elif h.left == 0 %}만기, 팔 차례{% else %}{{ h.left }}거래일 남음{% endif %}</div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="card" id="airank">
+  <h2>모델 상위 20</h2>
+  {% if not ai.ranking %}<p>저장된 점수가 없습니다</p>
+  {% else %}
+  <p class="muted">{{ ai.ranking.asof }} 자료 기준. 매수 추천이 아닙니다.</p>
+  <ol>{% for r in ai.ranking.top %}<li>{{ r.name }} <small class="muted">{{ r.symbol }}</small></li>{% endfor %}</ol>
+  {% endif %}
+</section>
+
+<section class="card" id="airecords">
+  <h2>판단 기록</h2>
+  {% if not ai.records %}<p>기록이 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for r in ai.records %}
+    <li>
+      <div class="line"><strong>{{ r.name }}</strong> <span class="muted">{{ r.at|kst("%m-%d %H:%M") }}</span></div>
+      <div class="muted">{{ r.text }}</div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+{% if ai.missed %}
+<section class="card" id="aimissed">
+  <h2>못 돈 날 <span class="count">{{ ai.missed|length }}</span></h2>
+  <ul>{% for day, text in ai.missed %}<li>{{ day }} <span class="muted">{{ text }}</span></li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+{% if ai.fills %}
+<section class="card" id="aifills">
+  <h2>최근 거래</h2>
+  <ul class="rows">
+    {% for f in ai.fills %}
+    <li><div class="line"><strong>{{ f.name }}</strong> <span>{{ "매수" if f.side == "BUY" else "매도" }} {{ f.quantity }}주 · {{ f.price|won }}</span></div>
+      <div class="muted">{{ f.at|kst("%m-%d %H:%M") }}</div></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="card" id="ai2">
+  <h2>AI-2 (모델+Claude)</h2>
+  <p>준비 중입니다. 다음 단계에서 Claude가 상위 20곳의 공시를 읽고 고르는 계좌를 만듭니다.</p>
+</section>
+{% endblock %}

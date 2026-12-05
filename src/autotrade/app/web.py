@@ -25,7 +25,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from autotrade.app import basket, history, paper_web, security, stocks
+from autotrade.app import ai_web, basket, history, paper_web, security, stocks
 from autotrade.app.account import KST, LOADING, AccountCache
 from autotrade.app.charts import line_svg
 
@@ -214,7 +214,8 @@ def real_cards(snapshot) -> dict | None:
 
 
 def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = time.time,
-               *, engine=None, engine_note: str | None = None, auto=None, buyer=None) -> FastAPI:
+               *, engine=None, engine_note: str | None = None, auto=None, buyer=None,
+               ai=None) -> FastAPI:
     """`engine`: the running paper engine, or None (then paper orders are refused and
     `engine_note` — e.g. `매매 엔진이 다른 곳에서 실행 중입니다` — says why)."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -222,6 +223,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     app.state.engine, app.state.engine_note = engine, engine_note
     app.state.auto = auto                       # the opt-in sell rules
     app.state.buyer = buyer                     # the opt-in buy rules
+    app.state.ai = ai                           # the AI paper account
     toss_calls = stocks.TossCalls()
     limiter = security.LoginLimiter(clock)
     templates = Jinja2Templates(directory=HERE / "templates")
@@ -433,6 +435,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         return await run_in_threadpool(run)
 
     paper_web.register(app, page, clock)
+    ai_web.register(app, page)
 
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     app.add_middleware(_HttpOnly)          # added last: the outermost layer

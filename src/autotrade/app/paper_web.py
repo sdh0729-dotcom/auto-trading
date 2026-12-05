@@ -37,7 +37,7 @@ from autotrade.app.paper.limits import STATUS_LABELS, load_limits
 from autotrade.app.paper.market import tick_size
 
 NOTES = (STOP_NOTE, WATCH_NOTE)
-PAPER_ROOTS = ("/paper", "/orders", "/auto")
+PAPER_ROOTS = ("/paper", "/orders", "/auto", "/ai")
 REVIEW_S = 300                  # an older confirm page sends nothing
 KEPT_REVIEWS, KEPT_RESULTS = 50, 200
 EVENTS_SHOWN = 100
@@ -56,6 +56,7 @@ PRICE_RE = re.compile(r"[0-9]{1,9}|[0-9]{1,3}(,[0-9]{3}){1,2}")
 PERCENT_RE = re.compile(r"[0-9]{1,2}(\.[0-9]{1,2})?")
 RECORDS_SHOWN = 100
 ORDER_ID_RE = re.compile(r"paper-[0-9]{1,9}")
+from autotrade.bot import account as ai_account
 log = logging.getLogger(__name__)
 
 
@@ -195,6 +196,13 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                 "ready": buyer is not None}
 
     def switch_buying_off() -> None:
+        try:
+            if getattr(app.state, "ai", None) is not None:
+                app.state.ai.switch_off()
+            else:
+                ai_account.switch_off()
+        except Exception as e:          # the stop is on; the runner switches off on its own
+            log.error("could not switch the AI account off: %s", type(e).__name__)
         try:
             if app.state.buyer is not None:
                 app.state.buyer.switch_off()

@@ -67,6 +67,15 @@ class AiTrader:
         self._why: dict[date, str] = {}
         self._failed: set[str] = set()
 
+    @classmethod
+    def for_engine(cls, engine, **kwargs) -> "AiTrader":
+        """On its own ledger, with the app's costs, session, clock and read-only client."""
+        name = kwargs.get("name", "ai1")
+        mine = account.ledger(name, clock=engine.clock)
+        broker = PaperBroker(mine, engine.broker.costs, engine.session, clock=engine.clock,
+                             restricted=engine.broker.restricted)
+        return cls(broker, mine, engine.client, engine.session, engine.clock, **kwargs)
+
     def records(self, n: int) -> list[dict]:
         return self._log.latest(n)
 
@@ -148,6 +157,8 @@ class AiTrader:
         state = self.ledger.state()
         if not settings.on and not state.positions:
             return
+        if settings.on and not error and settings.from_day is not None:
+            settings = self._note_absent_days(settings, today)
         due = (settings.on and not error and settings.from_day is not None
                and today >= date.fromisoformat(settings.from_day)
                and today.isoformat() not in settings.days)
@@ -164,6 +175,21 @@ class AiTrader:
             return
         if due and now >= day.open + BUY_AFTER:
             self._buy_pass(settings, today, now, day.open)
+
+    def _note_absent_days(self, settings: account.Settings, today: date) -> account.Settings:
+        """Sessions since it was switched on that nothing was written for: never made up."""
+        absent, day = {}, date.fromisoformat(settings.from_day)
+        while day < today:
+            if day.isoformat() not in settings.days and self.session.for_day(day) is not None:
+                absent[day.isoformat()] = "놓침: 앱이 꺼져 있었습니다"
+            day += timedelta(days=1)
+        if not absent:
+            return settings
+        settings = replace(settings, days={**settings.days, **absent})
+        self._save(settings)
+        for gone in absent:
+            self._record("", "missed", f"{gone} 놓침: 앱이 꺼져 있었습니다")
+        return settings
 
     def _missed(self, settings: account.Settings, today: date) -> None:
         why = self._why.get(today, "매수 시간에 앱이 꺼져 있었습니다")

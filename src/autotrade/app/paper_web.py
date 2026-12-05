@@ -27,6 +27,7 @@ from fastapi.responses import RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from autotrade.app import stocks
+from autotrade.app.paper import auto as autosell
 from autotrade.app.paper import control, feed
 from autotrade.app.paper.engine import (NOT_RUNNING, STOP_ALERT_PREFIX, STOP_NOTE,
                                         WATCH_NOTE, Result, load_exit_rates)
@@ -52,6 +53,7 @@ STALE_REVIEW = "확인 화면이 오래되어 보내지 않았습니다. 주문�
 QUANTITY_RE = re.compile(r"[0-9]{1,6}")
 PRICE_RE = re.compile(r"[0-9]{1,9}|[0-9]{1,3}(,[0-9]{3}){1,2}")
 PERCENT_RE = re.compile(r"[0-9]{1,2}(\.[0-9]{1,2})?")
+RECORDS_SHOWN = 100
 ORDER_ID_RE = re.compile(r"paper-[0-9]{1,9}")
 log = logging.getLogger(__name__)
 
@@ -164,6 +166,37 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
             _keep(results, handle, result, KEPT_RESULTS)
         return result_redirect(handle)
 
+    # ------------------------------------------------------------ the sell rules
+    def auto_settings():
+        """(settings, why the file cannot be used); the same file with or without a runner."""
+        seller = app.state.auto
+        if seller is not None:
+            return seller.settings()
+        return autosell.load(autosell.default_path())
+
+    def auto_on(state) -> set[str]:
+        """The holdings a rule can sell right now."""
+        settings, _ = auto_settings()
+        if not settings.master or not any(getattr(settings, r) for r in autosell.RULES):
+            return set()
+        held = autosell.lots(state)
+        return {s for s, lot in settings.symbols.items() if s in held and held[s][0] == lot}
+
+    def autosell_view(state) -> dict:
+        settings, broken = auto_settings()
+        held = {} if state is None else autosell.lots(state)
+        holdings = None if state is None else [
+            {"symbol": s, "name": _name(s),
+             "on": s in held and settings.symbols.get(s) == held[s][0]}
+            for s in sorted(state.positions)]
+        seller = app.state.auto
+        records = [{**r, "name": _name(r["symbol"]),
+                    "label": autosell.RULE_LABELS.get(r["rule"], r["rule"])}
+                   for r in (seller.records(RECORDS_SHOWN) if seller is not None else [])]
+        return {"settings": settings, "error": broken, "holdings": holdings,
+                "records": records,
+                "ready": seller is not None}
+
     # ------------------------------------------------------------ views of the ledger
     def pending_view(state) -> list[dict]:
         return [{"id": o.id, "name": _name(o.symbol), "symbol": o.symbol, "side": o.side,
@@ -181,6 +214,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                    else rates.sell_net(symbol, pos.qty, Decimal(quote)) - pos.cost)
             out.append({
                 "symbol": symbol, "name": _name(symbol), "quantity": pos.qty,
+                "auto": symbol in auto_on(state),
                 "avg_price": pos.avg_price, "price": quote, "pnl": pnl,
                 "pnl_rate": None if pnl is None or not pos.cost else pnl / pos.cost,
                 # a manual sell cancels the protection first, so only open sells hold shares
@@ -553,7 +587,8 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return re.sub(r"^\[[^\]]*\] ", "", detail)      # the once-only key is internal
 
     def auto_page(request: Request, status: int = 200, error: str | None = None,
-                  saved: bool = False):
+                  saved: bool = False, sell_error: str | None = None,
+                  sell_saved: bool = False):
         engine = app.state.engine
         stop_rate, take_rate, unusable = load_exit_rates(
             engine.settings_path if engine is not None else None)
@@ -577,11 +612,12 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                       unusable=unusable, stop_percent=_percent(stop_rate),
                       take_percent=_percent(take_rate), limits=load_limits(),
                       ledger_error=broken, protections=protections, events=events,
-                      incidents=incidents)
+                      incidents=incidents, autosell=autosell_view(state),
+                      sell_error=sell_error, sell_saved=sell_saved)
 
     @app.get("/auto")
     def auto(request: Request, saved: str = ""):
-        return auto_page(request, saved=saved == "1")
+        return auto_page(request, saved=saved == "1", sell_saved=saved == "sell")
 
     @app.post("/auto")
     async def save_ratios(request: Request):
@@ -600,5 +636,43 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
             except ValueError as e:
                 return auto_page(request, 400, str(e))
             return RedirectResponse("/auto?saved=1", status_code=303)
+
+        return await run_in_threadpool(run)
+
+    @app.post("/auto/sell")
+    async def save_sell_rules(request: Request):
+        fields = await _fields(request)
+
+        def refused(status: int, why: str):
+            return auto_page(request, status, sell_error=why)
+
+        def run():
+            engine, _ = live()
+            seller = app.state.auto
+            if engine is None or seller is None:
+                return refused(409, "매매 엔진이 없어 자동 매도 설정을 바꾸지 않았습니다")
+            percent, days = fields.get("trail_percent", ""), fields.get("hold_days", "")
+            if not (PERCENT_RE.fullmatch(percent) and days.isascii() and days.isdigit()
+                    and len(days) <= 3):
+                return refused(400, "비율은 숫자로, 보유 기간은 정수로 넣어 주십시오")
+            state, broken = state_or_error()
+            if state is None:
+                return refused(409, broken)
+            held = autosell.lots(state)
+            new = autosell.Settings(
+                master="master" in fields,
+                **{rule: rule in fields for rule in autosell.RULES},
+                trail_percent=Decimal(percent), hold_days=int(days),
+                symbols={s: lot for s, (lot, _) in held.items() if f"symbol_{s}" in fields})
+            try:
+                ok, pairs = seller.apply(new, agreed=fields.get("agreed", ""))
+            except ValueError as e:
+                return refused(400, str(e))
+            if ok:
+                return RedirectResponse("/auto?saved=sell", status_code=303)
+            rows = [{"name": _name(s), "label": autosell.RULE_LABELS[r]} for s, r in pairs]
+            hidden = {k: v for k, v in fields.items() if k not in ("csrf", "agreed")}
+            return render(request, "auto_confirm.html", tab="auto", rows=rows, hidden=hidden,
+                          agreed=seller.signature(pairs))
 
         return await run_in_threadpool(run)

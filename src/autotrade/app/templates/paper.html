@@ -53,6 +53,7 @@
           <p class="state error">보호 없음</p>
           {% if h.status != "unprotected" %}<p class="muted">{{ h.label }}</p>{% endif %}
           {% endif %}
+          {% if h.auto %}<p class="muted">자동 매도 켜짐 · <a href="/auto">설정</a></p>{% endif %}
           {% if live and h.can_sell %}
           <form method="post" action="/orders/review">
             <input type="hidden" name="csrf" value="{{ csrf }}">

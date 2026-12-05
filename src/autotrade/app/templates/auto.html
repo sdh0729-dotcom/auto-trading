@@ -5,8 +5,63 @@
 {% if error %}<div class="notice error" role="alert"><p>{{ error }}</p></div>{% endif %}
 {% if saved %}<div class="notice" role="status"><p>저장했습니다. 새로 사는 것부터 적용합니다.</p></div>{% endif %}
 
+<section class="card" id="autosell">
+  <h1>자동 매도</h1>
+  <p class="muted">처음에는 모두 꺼져 있습니다. 전체, 규칙, 종목을 모두 켜야 동작합니다. 손절·익절은 지금처럼 항상 따로 걸립니다.</p>
+  <p class="muted">Mac과 앱이 켜져 있을 때만 동작합니다. 정규장에서 시장가로 팝니다.</p>
+  {% if sell_error %}<p class="error" role="alert">{{ sell_error }}</p>{% endif %}
+  {% if sell_saved %}<p role="status">자동 매도 설정을 저장했습니다.</p>{% endif %}
+  {% if autosell.error %}<p class="error">{{ autosell.error }}</p>{% endif %}
+  {% set off = not (live and autosell.ready) %}
+  {% if off %}<p class="error">매매 엔진이 없어 지금은 바꿀 수 없습니다.</p>{% endif %}
+  {% set s = autosell.settings %}
+  <form method="post" action="/auto/sell">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <fieldset class="switches"{% if off %} disabled{% endif %}>
+      <label class="check"><input type="checkbox" name="master"{% if s.master %} checked{% endif %}> <strong>자동 매도 전체 켜기</strong></label>
+      <label class="check"><input type="checkbox" name="trailing"{% if s.trailing %} checked{% endif %}> 트레일링 스탑</label>
+      <label for="trail_percent">켠 뒤 본 최고가에서 몇 % 내리면 팔까요 (2~15)</label>
+      <input id="trail_percent" name="trail_percent" inputmode="decimal" value="{{ s.trail_percent }}" required>
+      <p class="muted">익절 비율은 계속 적용되므로 트레일링 스탑은 익절가에 닿기 전까지만 의미가 있습니다.</p>
+      <label class="check"><input type="checkbox" name="dead_cross"{% if s.dead_cross %} checked{% endif %}> 데드크로스</label>
+      <p class="muted">저장된 일봉의 5일선이 20일선 아래로 지나면 다음 거래일에 팝니다. 검증 안 됨.</p>
+      <label class="check"><input type="checkbox" name="holding"{% if s.holding %} checked{% endif %}> 보유 기간</label>
+      <label for="hold_days">산 날부터 몇 거래일 뒤에 팔까요 (1~60)</label>
+      <input id="hold_days" name="hold_days" inputmode="numeric" value="{{ s.hold_days }}" required>
+      <h2>적용할 종목</h2>
+      {% if autosell.holdings is none %}
+      <p>확인 불가</p>
+      {% elif not autosell.holdings %}
+      <p>보유 종목이 없습니다</p>
+      {% else %}
+      {% for h in autosell.holdings %}
+      <label class="check"><input type="checkbox" name="symbol_{{ h.symbol }}"{% if h.on %} checked{% endif %}> {{ h.name }} <small class="muted">{{ h.symbol }}</small></label>
+      {% endfor %}
+      <p class="muted">모두 팔았다가 다시 산 종목은 꺼진 상태가 됩니다.</p>
+      {% endif %}
+      <button type="submit">자동 매도 저장</button>
+    </fieldset>
+  </form>
+</section>
+
+<section class="card" id="autolog">
+  <h2>자동 매도 기록</h2>
+  {% if not autosell.records %}
+  <p>자동 매도 기록이 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for r in autosell.records %}
+    <li>
+      <div class="line"><strong>{{ r.name }}</strong> <span class="muted">{{ r.at|kst("%m-%d %H:%M:%S") }}</span></div>
+      <div class="muted">{{ r.label }} · {{ r.text }}</div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
 <section class="card" id="ratios">
-  <h1>손절·익절 비율</h1>
+  <h2>손절·익절 비율</h2>
   {% if unusable %}<p class="error">{{ unusable }}</p>{% endif %}
   <p class="muted">새로 사는 것에만 적용합니다. 손절 1~10%, 익절 2~30%.</p>
   {% if live %}

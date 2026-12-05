@@ -306,3 +306,10 @@ table.holdings { width: 100%; border-collapse: collapse; }
 .actions > a.button { flex: 1 1 0; min-width: 0; margin: 10px 0 0; }
 .actions > form { flex: 1 1 0; }
 .actions > a.button, .actions > form button { min-height: 48px; height: 48px; padding: 12px; }
+
+/* the auto-sell switches */
+.switches { border: 0; margin: 0; padding: 0; min-width: 0; }
+.switches:disabled { opacity: .5; }
+label.check { display: flex; align-items: center; gap: 10px; min-height: 40px; margin: 6px 0 0; color: var(--text); font-size: 15px; }
+label.check input { width: 20px; height: 20px; min-height: 0; margin: 0; padding: 0; flex: none; }
+.switches button { margin-top: 12px; }

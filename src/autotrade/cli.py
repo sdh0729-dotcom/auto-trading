@@ -749,16 +749,36 @@ def app_run(port: int = typer.Option(8765, min=1, max=65535)):
     engine, note, stop_event, thread = _start_paper_engine(client)
     if note:
         typer.echo(note)
+    seller = _start_auto_sell(engine, stop_event)
     typer.echo(f"http://{APP_HOST}:{port} 에서 실행합니다 (종료: Ctrl+C)")
     try:
-        uvicorn.run(create_app(cache, client, engine=engine, engine_note=note), host=APP_HOST,
-                    port=port, access_log=False, server_header=False, ws="none")
+        uvicorn.run(create_app(cache, client, engine=engine, engine_note=note, auto=seller),
+                    host=APP_HOST, port=port, access_log=False, server_header=False, ws="none")
     finally:
         stop_event.set()
         if thread is not None:
             thread.join(timeout=30)
         if engine is not None:
             engine.release()
+
+
+def _start_auto_sell(engine, stop_event):
+    """The opt-in sell rules' thread (everything off until the user switches it on), or None
+    without a running engine or when it cannot start: the app still runs."""
+    import threading
+
+    if engine is None:
+        return None
+    from autotrade.app.paper.auto import AutoSeller
+
+    try:
+        seller = AutoSeller(engine)
+    except Exception as e:                       # names the problem, never a secret
+        typer.echo(f"자동 매도를 시작하지 못했습니다({type(e).__name__})")
+        return None
+    threading.Thread(target=seller.run, args=(stop_event,), name="paper-auto",
+                     daemon=True).start()
+    return seller
 
 
 def _start_paper_engine(client):

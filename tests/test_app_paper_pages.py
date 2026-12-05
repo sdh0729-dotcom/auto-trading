@@ -353,7 +353,7 @@ def test_selling_protected_shares_through_the_form(env, web):
 # --- request safety ---------------------------------------------------------------------
 
 POSTS = {"/orders/review", "/orders/confirm", "/orders/cancel", "/paper/stop",
-         "/paper/answer", "/auto", "/basket"}
+         "/paper/answer", "/auto", "/auto/sell", "/basket"}
 
 
 def test_the_state_changing_routes_are_these_and_none_releases_the_stop(web):

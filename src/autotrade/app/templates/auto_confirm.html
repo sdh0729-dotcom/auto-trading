@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}자동 매도 확인{% endblock %}
+{% block content %}
+{% include "_paper_status.html" %}
+<section class="card">
+  <h1>켜면 바로 팔립니다</h1>
+  <p>아래는 지금 이미 조건에 걸려 있어, 저장하면 정규장에서 곧바로 시장가로 팝니다(장이 닫혀 있으면 다음 정규장).</p>
+  <ul class="rows">
+    {% for r in rows %}
+    <li><div class="line"><strong>{{ r.name }}</strong> <span>{{ r.label }}</span></div></li>
+    {% endfor %}
+  </ul>
+  <form method="post" action="/auto/sell">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% for key, value in hidden.items() %}
+    <input type="hidden" name="{{ key }}" value="{{ value }}">
+    {% endfor %}
+    <input type="hidden" name="agreed" value="{{ agreed }}">
+    <button type="submit" class="danger">알겠습니다. 켜고 팝니다</button>
+  </form>
+  <a class="button soft" href="/auto">취소</a>
+</section>
+{% endblock %}

@@ -88,6 +88,16 @@ class AiTrader:
     def _save(self, settings: account.Settings) -> None:
         account.save(settings, self.name)
 
+    def _note(self, days: dict | None = None, **changes) -> account.Settings:
+        """Write what a step found onto the file as it is now. The step's own copy is not
+        saved back: `lab app stop` / `resume` may have switched it off in the meantime."""
+        latest, error = account.load(self.name)
+        if error:
+            return latest
+        latest = replace(latest, days={**latest.days, **(days or {})}, **changes)
+        self._save(latest)
+        return latest
+
     # ------------------------------------------------------------ switching
     def switch(self, on: bool) -> str | None:
         """None when done, else why not. Switching on starts with the next session that has
@@ -170,7 +180,7 @@ class AiTrader:
         if not settings.on or settings.tripped:
             return
         settings = self._drawdown_stop(settings, self.ledger.state(), today)
-        if settings is None or settings.tripped:
+        if settings is None or settings.tripped or not settings.on:
             return
         if due and now >= day.open + BUY_AFTER:
             self._buy_pass(settings, today, now, day.open)
@@ -185,8 +195,7 @@ class AiTrader:
             day += timedelta(days=1)
         if not absent:
             return settings
-        settings = replace(settings, days={**settings.days, **absent})
-        self._save(settings)
+        settings = self._note(days=absent)
         if not settings.tripped:
             for gone in absent:
                 self._record("", "missed", f"{gone} {why}")
@@ -200,7 +209,7 @@ class AiTrader:
             count = len(_fills(self.ledger.state(), "BUY", today))
             text = f"놓침({count}종목 매수 뒤): {why}" if count else f"놓침: {why}"
             self._record("", "missed", text)
-        self._save(replace(settings, days={**settings.days, today.isoformat(): text}))
+        self._note(days={today.isoformat(): text})
 
     def _wait(self, today: date, symbol: str, why: str) -> None:
         self._why[today] = why
@@ -283,8 +292,7 @@ class AiTrader:
         if fall < DRAWDOWN:
             return settings
         text = f"최고점보다 {fall:.0%} 내려가 새 매수를 멈췄습니다. 계속하려면 직접 다시 켜 주십시오"
-        settings = replace(settings, tripped=text)
-        self._save(settings)
+        settings = self._note(tripped=text)
         self._record("", "trip", text)
         return settings
 
@@ -324,8 +332,7 @@ class AiTrader:
                 return                          # the same name first, next time
         count = len(_fills(self.ledger.state(), "BUY", today))
         text = f"{count}종목 매수" if count else "살 수 있는 종목이 없었습니다"
-        latest, _ = account.load(self.name)
-        self._save(replace(latest, days={**latest.days, today.isoformat(): text}))
+        self._note(days={today.isoformat(): text})
 
     def _buy(self, symbol: str, rank: int, today: date, now: datetime,
              opened: datetime) -> None:

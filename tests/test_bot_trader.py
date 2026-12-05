@@ -374,3 +374,41 @@ def test_an_error_is_written_again_the_next_day_and_names_the_missed_day(world, 
     world.at(9, 2, day=DAY2)
     bot.step()
     assert len(texts(bot, "error")) == 2
+
+
+def test_a_stop_from_another_process_during_a_step_is_not_undone(world, monkeypatch):
+    monkeypatch.setattr(trader, "DRAWDOWN", 0.05)
+    bot = bought(world)
+    for s in SYMBOLS[:3]:
+        world.client.price[s] = 7_500
+    world.open_day(DAY2)
+    world.at(9, 2, day=DAY2)
+
+    def closes(symbol):
+        account.switch_off()                # `lab app resume`, while the step is running
+
+    bot._closes = closes
+    bot.step()
+    got = account.load()[0]
+    assert got.tripped and not got.on and got.from_day is None
+
+
+@pytest.mark.parametrize("hour", [(9, 2), (10, 1)])      # days away / today's window passed
+def test_writing_a_missed_day_does_not_switch_it_back_on(world, monkeypatch, hour):
+    bot = world.trader()
+    world.on(bot)
+    world.at(*hour, day=DAY2)
+    real = bot.session.for_day
+
+    def for_day(day):
+        account.switch_off()
+        return real(day)
+
+    monkeypatch.setattr(bot.session, "for_day", for_day)
+    if hour == (9, 2):
+        bot._note_absent_days(replace(account.load()[0], on=True), DAY2)
+    else:
+        stale = account.load()[0]
+        account.switch_off()
+        bot._missed(stale, DAY2)
+    assert not account.load()[0].on and account.load()[0].days

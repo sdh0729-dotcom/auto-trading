@@ -61,12 +61,12 @@ def test_value_by_day_from_the_fills_and_stored_closes(tmp_path):
     state = env.led.state()
     sold = 2 * 10_990 - sum(float(f[3]) + float(f[4]) for f in state.fill_ids.values()
                             if state.orders[f[0]].side == "SELL")
-    closes = pd.Series([10_500.0], index=[pd.Timestamp(DAY)])        # none stored for DAY2
+    closes = pd.Series([10_500.0], index=[pd.Timestamp(DAY)])        # none stored for DAY2: the newer fill price
     got = account.values(state, [date(2026, 12, 1), DAY, DAY2], lambda s: closes)
     start = float(state.start_cash)
     paid = 50_050 + 8
     assert got.tolist() == pytest.approx([start, start - paid + 52_500,
-                                          start - paid + sold + 3 * 10_500])
+                                          start - paid + sold + 3 * 10_990])
     assert list(got.index) == [pd.Timestamp(d) for d in (date(2026, 12, 1), DAY, DAY2)]
 
 

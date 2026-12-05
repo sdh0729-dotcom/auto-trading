@@ -1,0 +1,295 @@
+"""AI-1: buys the day's ranking in order, sells on the 20th session, off until switched on.
+The ledger and the paper broker are the real ones; the Toss client and the clock are fakes."""
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import date, timedelta
+
+import pytest
+
+from autotrade.app.paper import control
+from autotrade.app.paper import ledger as ledger_module
+from autotrade.app.paper.broker import PaperBroker
+from autotrade.app.paper.market import KrSession
+from autotrade.bot import account, score, trader
+from autotrade.config import load_market_raw
+from autotrade.costs.model import CostModel
+
+from tests.test_paper_engine import DAY, DAY2, Clock, FakeClient, t
+
+BEFORE = date(2026, 12, 1)                      # the session before DAY
+SYMBOLS = [f"{i:06d}" for i in range(1, 15)]    # in rank order
+
+
+class World:
+    def __init__(self):
+        self.clock = Clock(t(9, 2))
+        self.mc = replace(load_market_raw("kr"), commission_rate=0.00015)
+        self.costs = CostModel(self.mc, lambda s: "stock")
+        self.session = KrSession(self.mc)
+        self.client = FakeClient(self.clock)
+        self.restricted: set[str] = set()
+        for s in SYMBOLS:
+            self.client.price[s] = 10_000
+            self.client.bars[s] = {}
+            self.client.limits[s] = (7_000, 13_000)
+        self.open_day(DAY)
+        self.open_day(DAY2)
+
+    def open_day(self, day):
+        for s in SYMBOLS:
+            self.client.flat(s, t(9, 0, day=day), t(15, 31, day=day), self.client.price[s])
+
+    def trader(self):
+        led = account.ledger(clock=self.clock)
+        broker = PaperBroker(led, self.costs, self.session, clock=self.clock,
+                             restricted=lambda s: "상장폐지된 종목입니다."
+                             if s in self.restricted else None)
+        return trader.AiTrader(broker, led, self.client, self.session, self.clock,
+                               closes=lambda s: None)
+
+    def score(self, asof=BEFORE, symbols=SYMBOLS, version=score.VERSION):
+        path = score.scores_dir() / f"{asof.isoformat()}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"asof": asof.isoformat(), "version": version, "top": [
+            {"rank": i + 1, "symbol": s, "name": f"종목{s}", "score": 1 - i / 100}
+            for i, s in enumerate(symbols)]}), encoding="utf-8")
+
+    def at(self, h, m, s=0, day=DAY):
+        self.clock.now = t(h, m, s, day)
+
+    def on(self, bot):
+        """Switched on the evening before DAY, so DAY is the first session it buys on."""
+        now = self.clock.now
+        self.at(18, 0, day=BEFORE)
+        assert bot.switch(True) is None
+        self.clock.now = now
+
+
+@pytest.fixture
+def world():
+    w = World()
+    w.score()
+    return w
+
+
+def held(bot):
+    return sorted(bot.ledger.state().positions)
+
+
+def texts(bot, rule=None):
+    return [r["text"] for r in bot.records(200) if rule is None or r["rule"] == rule]
+
+
+def test_only_the_paper_broker(world):
+    led = account.ledger(clock=world.clock)
+    with pytest.raises(TypeError):
+        trader.AiTrader(object(), led, world.client, world.session, world.clock)
+
+
+def test_off_by_default_nothing_is_asked_or_bought(world):
+    bot = world.trader()
+    bot.step()
+    assert held(bot) == [] and world.client.calls == [] and bot.records(9) == []
+
+
+def test_switched_on_during_a_session_it_starts_the_next_one(world):
+    bot = world.trader()
+    world.at(9, 2)
+    assert bot.switch(True) is None
+    bot.step()
+    assert held(bot) == [] and account.load()[0].from_day == DAY2.isoformat()
+
+
+def test_buys_the_top_three_in_order_without_protection(world):
+    bot = world.trader()
+    world.on(bot)
+    bot.step()
+    bot.step()
+    assert held(bot) == SYMBOLS[:3]
+    state = bot.ledger.state()
+    assert not state.protections
+    for position in state.positions.values():
+        assert 489_000 < float(position.cost) <= 500_000
+    assert account.load()[0].days[DAY.isoformat()] == "3종목 매수"
+    assert len(texts(bot, "buy")) == 3
+
+
+def test_a_restart_does_not_buy_a_fourth(world):
+    bot = world.trader()
+    world.on(bot)
+    bot.step()
+    account.save(replace(account.load()[0], days={}))       # even without the day's mark
+    world.trader().step()
+    assert len(held(bot)) == 3
+
+
+@pytest.mark.parametrize("kwargs", [{"asof": date(2026, 11, 30)}, {"version": "other"}])
+def test_a_stale_or_unknown_score_buys_nothing(world, kwargs):
+    (score.scores_dir() / f"{BEFORE}.json").unlink()
+    world.score(**kwargs)
+    bot = world.trader()
+    world.on(bot)
+    bot.step()
+    assert held(bot) == [] and "점수" in texts(bot, "wait")[0]
+    world.at(10, 1)
+    bot.step()
+    assert account.load()[0].days[DAY.isoformat()].startswith("놓침")
+    assert "점수" in account.load()[0].days[DAY.isoformat()]
+
+
+def test_permanent_reasons_move_down_the_ranking(world):
+    a, b, c, d, e, f, g = SYMBOLS[:7]
+    world.client.warnings[a] = ["INVESTMENT_WARNING"]
+    world.restricted.add(b)
+    world.client.price[c] = 600_000
+    world.client.limits[c] = (400_000, 700_000)
+    world.client.price[d] = 13_000                          # at the upper limit
+    bot = world.trader()
+    world.on(bot)
+    bot.step()
+    assert held(bot) == [e, f, g]
+    skipped = " ".join(texts(bot, "skip"))
+    for words in ("유의", "상장폐지", "1주", "상한가"):
+        assert words in skipped
+
+
+def test_a_failed_lookup_waits_for_the_same_name(world):
+    bot = world.trader()
+    world.on(bot)
+    world.client.broken.add("warnings")
+    bot.step()
+    assert held(bot) == []
+    assert DAY.isoformat() not in account.load()[0].days
+    world.client.broken.clear()
+    world.at(9, 3)
+    bot.step()
+    assert held(bot) == SYMBOLS[:3]
+
+
+def test_no_trade_yet_waits_then_moves_on(world):
+    world.client.bars[SYMBOLS[0]] = {}                      # nothing traded today
+    bot = world.trader()
+    world.on(bot)
+    world.at(9, 5)
+    bot.step()
+    assert held(bot) == []
+    world.at(9, 11)
+    bot.step()
+    assert held(bot) == SYMBOLS[1:4]
+
+
+def test_after_the_window_the_day_is_missed_and_not_made_up(world):
+    bot = world.trader()
+    world.on(bot)
+    world.at(10, 1)
+    bot.step()
+    assert held(bot) == [] and account.load()[0].days[DAY.isoformat()].startswith("놓침")
+    world.at(10, 2)
+    bot.step()
+    assert held(bot) == [] and len(texts(bot, "missed")) == 1
+
+
+def test_never_more_than_ten_names(world, monkeypatch):
+    monkeypatch.setattr(trader, "DAILY_BUYS", 12)
+    bot = world.trader()
+    world.on(bot)
+    bot.step()
+    assert len(held(bot)) == 10
+
+
+def sessions_after(world, day, n):
+    out = []
+    while len(out) < n:
+        day += timedelta(days=1)
+        if world.session.for_day(day) is not None:
+            out.append(day)
+    return out
+
+
+def bought(world):
+    bot = world.trader()
+    world.on(bot)
+    bot.step()
+    assert len(held(bot)) == 3
+    return bot
+
+
+def test_sold_on_the_twentieth_session_not_before(world):
+    bot = bought(world)
+    bot.switch(False)                                       # off: expiry sells go on
+    days = sessions_after(world, DAY, 20)
+    for day in days[-2:]:
+        world.open_day(day)
+    world.at(10, 30, day=days[18])
+    bot.step()
+    assert len(held(bot)) == 3
+    world.at(10, 30, day=days[19])      # 01-04 opens at 10:00
+    bot.step()
+    bot.step()
+    assert held(bot) == [] and len(texts(bot, "sell")) == 3
+
+
+def test_an_overdue_sale_happens_at_the_first_chance_even_when_stopped(world):
+    bot = bought(world)
+    control.engage_stop("시험")
+    day = sessions_after(world, DAY, 23)[-1]
+    world.open_day(day)
+    world.at(13, 0, day=day)
+    bot.step()
+    assert held(bot) == []
+    assert any("지나" in x for x in texts(bot, "sell"))
+
+
+def test_a_stock_that_did_not_trade_is_not_sold_at_yesterdays_price(world):
+    bot = bought(world)
+    day = sessions_after(world, DAY, 20)[-1]
+    world.open_day(day)
+    world.client.bars[SYMBOLS[0]] = {}
+    world.at(10, 30, day=day)
+    bot.step()
+    assert held(bot) == SYMBOLS[:1]
+
+
+def test_the_emergency_stop_switches_it_off_for_good(world):
+    bot = world.trader()
+    world.on(bot)
+    control.engage_stop("시험")
+    bot.step()
+    assert not account.load()[0].on and held(bot) == []
+    assert bot.switch(True) is not None
+    control.release_stop()
+    bot.step()
+    assert held(bot) == [] and not account.load()[0].on
+
+
+def test_the_drawdown_stop(world, monkeypatch):
+    monkeypatch.setattr(trader, "DRAWDOWN", 0.05)
+    bot = bought(world)
+    for s in SYMBOLS[:3]:
+        world.client.price[s] = 7_500
+    world.score(asof=DAY)
+    world.open_day(DAY2)
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    assert account.load()[0].tripped and len(held(bot)) == 3
+    assert texts(bot, "trip")
+    world.at(18, 0, day=DAY2)
+    assert bot.switch(True) is None
+    got = account.load()[0]
+    assert got.tripped is None and got.on and got.peak_from == DAY2.isoformat()
+
+
+def test_errors_stay_in_the_ai_log(world, monkeypatch):
+    bot = world.trader()
+    world.on(bot)
+
+    def broken(*a):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(bot, "_buy_pass", broken)
+    bot.step()
+    bot.step()
+    assert len(texts(bot, "error")) == 1
+    assert not ledger_module.default_path().exists()

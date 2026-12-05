@@ -1,0 +1,351 @@
+"""AI-1 on its own paper account (spec 2026-12-05-ai-paper-account-design.md).
+
+It buys the day's ranking from the top, up to three new names a morning, and sells on the 20th
+session. No stop or take: the emergency stop and the drawdown stop only end the buying. It
+only ever places market orders on the paper broker of its own ledger; the user's paper
+account is never touched. The paper engine is not used: it would add protective sells.
+
+A name is passed over for a reason that will not change today; a lookup that failed is tried
+again before anything lower in the ranking is bought."""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from typing import Callable
+
+import pandas as pd
+
+from autotrade.app.paper import control, feed
+from autotrade.app.paper.auto import (RecordLog, holding_due, lots, previous_session,
+                                      stored_closes)
+from autotrade.app.paper.auto_buy import next_open_day
+from autotrade.app.paper.broker import BrokerError, PaperBroker
+from autotrade.app.paper.ledger import Ledger, State, client_order_id_for, kst_day
+from autotrade.app.paper.types import OrderRequest
+from autotrade.bot import account, score
+
+MAX_POSITIONS = 10
+PER_NAME = 500_000                  # won spent on one position, commission included
+DAILY_BUYS = 3
+HOLD_DAYS = 20
+DRAWDOWN = 0.25
+BUY_AFTER = timedelta(minutes=1)    # after the open: the validation bought at the open
+BUY_FOR = timedelta(minutes=60)
+NO_TRADE_AFTER = timedelta(minutes=10)      # still no trade by then: the next name
+PERMANENT = ("stock-restricted", "insufficient-buying-power")
+STOPPED = "비상 정지 중에는 AI 계좌를 켤 수 없습니다. Mac에서 해제한 뒤 켜 주십시오"
+log = logging.getLogger(__name__)
+
+
+class _Wait(Exception):
+    """Something could not be looked up now: try again before going on."""
+
+
+def _fills(state: State, side: str, day: date) -> set[str]:
+    """Symbols with a fill of `side` on `day`."""
+    return {state.orders[f[0]].symbol for f in state.fill_ids.values()
+            if state.orders[f[0]].side == side and kst_day(f[5]) == day}
+
+
+class AiTrader:
+    def __init__(self, broker: PaperBroker, ledger: Ledger, client, session,
+                 clock: Callable[[], datetime], *, name: str = "ai1",
+                 closes: Callable[[str], pd.Series | None] = stored_closes):
+        if not isinstance(broker, PaperBroker) or broker.ledger is not ledger:
+            raise TypeError("the AI account trades on the paper broker of its own ledger only")
+        if ledger.path.resolve() != account.ledger(name).path.resolve():
+            raise ValueError("not the AI account's ledger")
+        self.broker, self.ledger, self.client = broker, ledger, client
+        self.session, self.clock, self.name = session, clock, name
+        self._closes = closes
+        self._log = RecordLog(account.root(name) / "log.jsonl")
+        self._lock = threading.RLock()          # a switch-off waits for a running step
+        self._why: dict[date, str] = {}
+        self._failed: set[str] = set()
+
+    def records(self, n: int) -> list[dict]:
+        return self._log.latest(n)
+
+    def settings(self) -> tuple[account.Settings, str | None]:
+        return account.load(self.name)
+
+    def _record(self, symbol: str, rule: str, text: str) -> None:
+        self._log.add(self.clock(), symbol, rule, text)
+
+    def _save(self, settings: account.Settings) -> None:
+        account.save(settings, self.name)
+
+    # ------------------------------------------------------------ switching
+    def switch(self, on: bool) -> str | None:
+        """None when done, else why not. Switching on starts with the next session that has
+        not opened yet, and counts the drawdown from today again."""
+        with self._lock:
+            if not on:
+                if account.switch_off(self.name):
+                    self._record("", "switch", "AI 계좌를 껐습니다. 가진 종목은 만기에 팝니다")
+                return None
+            if control.stop_active():
+                return STOPPED
+            settings, error = account.load(self.name)
+            if error:
+                return error
+            if settings.on and not settings.tripped:
+                return None
+            now = self.clock()
+            first = next_open_day(self.session, now)
+            self._save(replace(settings, on=True, tripped=None, from_day=first.isoformat(),
+                               peak_from=kst_day(now).isoformat()))
+            self._record("", "switch", f"AI 계좌를 켰습니다. {first:%m-%d}부터 삽니다")
+            return None
+
+    def switch_off(self) -> bool:
+        with self._lock:
+            return account.switch_off(self.name)
+
+    # ------------------------------------------------------------ the loop
+    def step(self) -> None:
+        with self._lock:
+            try:
+                self._step()
+            except Exception as e:
+                self._error(e)
+
+    def _error(self, e: Exception) -> None:
+        text = f"{type(e).__name__}: {e}"[:200]
+        log.warning("AI account failed: %s", type(e).__name__)
+        if text not in self._failed:
+            self._failed.add(text)
+            try:
+                self._record("", "error", f"AI 계좌 오류: {text}")
+            except OSError as again:
+                log.warning("AI account could not record: %s", type(again).__name__)
+
+    def run(self, stop_event: threading.Event) -> None:
+        while not stop_event.is_set():
+            self.step()
+            try:
+                delay = 20 if self.session.phase(self.clock()) == "continuous" else 60
+            except Exception as e:
+                self._error(e)
+                delay = 60
+            stop_event.wait(delay)
+
+    def _step(self) -> None:
+        now = self.clock()
+        settings, error = account.load(self.name)
+        if settings.on and control.stop_active():
+            account.switch_off(self.name)
+            self._record("", "stop", "비상 정지로 AI 계좌를 껐습니다. 다시 하려면 직접 켜 주십시오")
+            settings, error = account.load(self.name)
+        today = kst_day(now)
+        day = self.session.for_day(today)
+        if day is None:
+            return
+        state = self.ledger.state()
+        if not settings.on and not state.positions:
+            return
+        due = (settings.on and not error and settings.from_day is not None
+               and today >= date.fromisoformat(settings.from_day)
+               and today.isoformat() not in settings.days)
+        if due and now >= day.open + BUY_FOR:
+            self._missed(settings, today)
+            due = False
+        if self.session.phase(now) != "continuous":
+            return
+        self._sell_pass(state, today)
+        if not settings.on or settings.tripped:
+            return
+        settings = self._drawdown_stop(settings, self.ledger.state(), today)
+        if settings is None or settings.tripped:
+            return
+        if due and now >= day.open + BUY_AFTER:
+            self._buy_pass(settings, today, now, day.open)
+
+    def _missed(self, settings: account.Settings, today: date) -> None:
+        why = self._why.get(today, "매수 시간에 앱이 꺼져 있었습니다")
+        count = len(_fills(self.ledger.state(), "BUY", today))
+        text = f"놓침({count}종목 매수 뒤): {why}" if count else f"놓침: {why}"
+        self._record("", "missed", text)
+        self._save(replace(settings, days={**settings.days, today.isoformat(): text}))
+
+    def _wait(self, today: date, symbol: str, why: str) -> None:
+        self._why[today] = why
+        self._record(symbol, "wait", why)
+
+    # ------------------------------------------------------------ lookups and orders
+    def _quote(self, symbol: str, today: date, opened: datetime):
+        """(price, (lower, upper), traded today), or _Wait."""
+        try:
+            price = feed.prices(self.client.get_prices([symbol]), [symbol])[symbol]
+            limits = feed.price_limits(self.client.get_price_limits(symbol), today)
+            bars = feed.bars(self.client.get_candles(symbol, "1m", count=2))
+        except Exception as e:
+            raise _Wait(f"시세를 받지 못했습니다({type(e).__name__})") from None
+        if limits is None:
+            raise _Wait("오늘의 가격 제한폭을 받지 못했습니다")
+        return price, limits, any(b.end > opened for b in bars)
+
+    def _place(self, symbol: str, side: str, quantity: int, price: int, limits, token: str,
+               check=None):
+        today = kst_day(self.clock())
+        self.broker.set_price_limits(symbol, today, lower=limits[0], upper=limits[1])
+        self.broker.on_price(symbol, price, self.clock())
+        request = OrderRequest(symbol=symbol, side=side, order_type="MARKET",
+                               quantity=quantity)
+        return self.broker.place(request, token=token, check=check)
+
+    # ------------------------------------------------------------ selling
+    def _sell_pass(self, state: State, today: date) -> None:
+        for symbol, (_, bought) in sorted(lots(state).items()):
+            if not holding_due(self.session, bought, today, HOLD_DAYS):
+                continue
+            token = f"{self.name}-sell-{symbol}-{today:%Y%m%d}"
+            if client_order_id_for(token) in state.used_tokens:
+                continue
+            quantity = state.positions[symbol].qty
+            try:
+                price, limits, traded = self._quote(symbol, today,
+                                                    self.session.for_day(today).open)
+                if not traded:
+                    raise _Wait("오늘 거래가 없어 아직 팔지 못했습니다")
+                order = self._place(symbol, "SELL", quantity, price, limits, token)
+            except _Wait as e:
+                self._record(symbol, "wait", f"만기 매도 대기: {e}")
+                continue
+            except BrokerError as e:
+                self._record(symbol, "wait", f"만기 매도 실패: {e.message}")
+                continue
+            late = holding_due(self.session, bought, previous_session(self.session, today),
+                               HOLD_DAYS)
+            self._record(symbol, "sell", f"{order.quantity}주 만기 매도"
+                         + (" (만기일이 지나 처음 기회에 팔았습니다)" if late else ""))
+
+    # ------------------------------------------------------------ the drawdown stop
+    def _drawdown_stop(self, settings: account.Settings, state: State,
+                       today: date) -> account.Settings | None:
+        """The settings, tripped when the account fell DRAWDOWN from its peak since it was
+        switched on; None when a holding has no price (no buying then)."""
+        held = sorted(state.positions)
+        quotes: dict[str, int] = {}
+        if held:
+            try:
+                quotes = feed.prices(self.client.get_prices(held), held)
+            except Exception as e:
+                log.info("AI account prices unavailable: %s", type(e).__name__)
+            if set(held) - set(quotes):
+                self._wait(today, "", "보유 종목의 현재가를 받지 못해 아직 사지 않았습니다")
+                return None
+        current = float(state.cash) + sum(state.positions[s].qty * quotes[s] for s in held)
+        days, day = [], date.fromisoformat(settings.peak_from or today.isoformat())
+        while day < today:
+            if self.session.for_day(day) is not None:
+                days.append(day)
+            day += timedelta(days=1)
+        history = account.values(state, days, self._closes)
+        series = pd.concat([history, pd.Series([current], index=[pd.Timestamp(today)])])
+        fall = account.drawdown(series)
+        if fall < DRAWDOWN:
+            return settings
+        text = f"최고점보다 {fall:.0%} 내려가 새 매수를 멈췄습니다. 계속하려면 직접 다시 켜 주십시오"
+        settings = replace(settings, tripped=text)
+        self._save(settings)
+        self._record("", "trip", text)
+        return settings
+
+    # ------------------------------------------------------------ buying
+    def _ranking(self, today: date) -> list[dict] | None:
+        previous = previous_session(self.session, today)
+        try:
+            body = json.loads((score.scores_dir() / f"{previous.isoformat()}.json")
+                              .read_text(encoding="utf-8"))
+            if body["asof"] != previous.isoformat() or body["version"] != score.VERSION:
+                raise ValueError("another day or version")
+            return list(body["top"])
+        except Exception:
+            self._wait(today, "", f"{previous:%m-%d} 점수가 없어 아직 사지 않았습니다")
+            return None
+
+    def _buy_pass(self, settings: account.Settings, today: date, now: datetime,
+                  opened: datetime) -> None:
+        ranking = self._ranking(today)
+        if ranking is None:
+            return
+        for row in ranking:
+            state = self.ledger.state()
+            bought = _fills(state, "BUY", today)
+            if len(bought) >= DAILY_BUYS or len(state.positions) >= MAX_POSITIONS:
+                break
+            symbol = str(row["symbol"])
+            if symbol in bought:
+                continue
+            if state.held(symbol) or symbol in _fills(state, "SELL", today):
+                self._record(symbol, "skip", "이미 가졌거나 오늘 판 종목이라 건너뜁니다")
+                continue
+            try:
+                self._buy(symbol, int(row["rank"]), today, now, opened)
+            except _Wait as e:
+                self._wait(today, symbol, str(e))
+                return                          # the same name first, next time
+        count = len(_fills(self.ledger.state(), "BUY", today))
+        text = f"{count}종목 매수" if count else "살 수 있는 종목이 없었습니다"
+        latest, _ = account.load(self.name)
+        self._save(replace(latest, days={**latest.days, today.isoformat(): text}))
+
+    def _buy(self, symbol: str, rank: int, today: date, now: datetime,
+             opened: datetime) -> None:
+        """Buy it, record why it is passed over, or _Wait."""
+        token = f"{self.name}-buy-{symbol}-{today:%Y%m%d}"
+        if client_order_id_for(token) in self.ledger.state().used_tokens:
+            return
+
+        def skip(why: str) -> None:
+            self._record(symbol, "skip", f"{rank}위: {why}")
+
+        try:
+            warnings = feed.warning_codes(self.client.get_warnings(symbol))
+        except Exception as e:
+            raise _Wait(f"유의 종목 여부를 확인하지 못했습니다({type(e).__name__})") from None
+        if warnings:
+            return skip(f"유의 종목이라 사지 않습니다({', '.join(warnings)})")
+        price, limits, traded = self._quote(symbol, today, opened)
+        if not traded:
+            if now < opened + NO_TRADE_AFTER:
+                raise _Wait("아직 오늘 거래가 없습니다")
+            return skip("오늘 거래가 없어 사지 않습니다")
+        if price >= limits[1]:
+            return skip("상한가라 사지 않습니다")
+        unit = min(self.broker._ticks_up(price, symbol), limits[1])      # the fill price
+        quantity = int(min(Decimal(PER_NAME), self.ledger.state().cash) // unit)
+        while quantity and self._cost(quantity, unit) > min(Decimal(PER_NAME),
+                                                            self.ledger.state().cash):
+            quantity -= 1
+        if quantity < 1:
+            return skip("50만 원(또는 남은 현금)으로 1주를 살 수 없습니다")
+        cost = self._cost(quantity, unit)
+
+        def check(state: State) -> list[str]:          # again, under the ledger lock
+            reasons = []
+            if state.held(symbol):
+                reasons.append("이미 가진 종목입니다")
+            if len(state.positions) >= MAX_POSITIONS:
+                reasons.append("보유 종목 수 한도입니다")
+            if len(_fills(state, "BUY", today)) >= DAILY_BUYS:
+                reasons.append("하루 매수 종목 수 한도입니다")
+            if cost > PER_NAME:
+                reasons.append("1종목 금액 한도입니다")
+            return reasons
+
+        try:
+            self._place(symbol, "BUY", quantity, price, limits, token, check)
+        except BrokerError as e:
+            if e.code in PERMANENT:
+                return skip(e.message)
+            raise _Wait(e.message) from None
+        self._record(symbol, "buy", f"{rank}위: {quantity}주 시장가 매수")
+
+    def _cost(self, quantity: int, price: int) -> Decimal:
+        return Decimal(quantity * price + self.broker.commission(quantity, price))

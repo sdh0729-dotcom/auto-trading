@@ -37,9 +37,11 @@ SMALL = Account(100_000, 2, 50_000, 50_000)
 
 def run(scores: pd.Series, panel: Panel, costs: CostModel, account: Account, horizon: int,
         exit: Literal["time", "bracket"], end: date | None = None,
-        stop: float = STOP_PCT, target: float = TARGET_PCT) -> PortfolioResult:
+        stop: float = STOP_PCT, target: float = TARGET_PCT,
+        sell_signal: pd.DataFrame | None = None) -> PortfolioResult:
     """`scores`: (date, symbol) -> score. Trading starts the day after the first score and
-    stops on `end` (default: the panel's last day)."""
+    stops on `end` (default: the panel's last day). `sell_signal`: date x symbol; a True on a
+    held symbol's day sells it at the next open that exists."""
     if exit not in ("time", "bracket"):
         raise ValueError(f"exit must be 'time' or 'bracket', got {exit!r}")
     dates = panel.close.index
@@ -49,6 +51,9 @@ def run(scores: pd.Series, panel: Panel, costs: CostModel, account: Account, hor
     n = len(dates)
     opens, highs, lows, closes = (f.to_numpy(dtype=float)[:n] for f in
                                   (panel.open, panel.high, panel.low, panel.close))
+    leave = (None if sell_signal is None else
+             sell_signal.reindex(index=dates, columns=panel.close.columns,
+                                 fill_value=False).to_numpy(dtype=bool))
     last_close = pd.DataFrame(closes).ffill().to_numpy()
     present = ~np.isnan(closes)
     last_bar = np.where(present.any(axis=0), n - 1 - np.argmax(present[::-1], axis=0), -1)
@@ -86,6 +91,8 @@ def run(scores: pd.Series, panel: Panel, costs: CostModel, account: Account, hor
     for i in range(first, n):
         sold: set[str] = set()
         for symbol, pos in list(held.items()):
+            if leave is not None and i - 1 >= pos["i"] and leave[i - 1, column[symbol]]:
+                pos["leaving"] = True                # kept over days without a price
             price = opens[i, column[symbol]]
             if math.isnan(price):
                 continue
@@ -93,6 +100,8 @@ def run(scores: pd.Series, panel: Panel, costs: CostModel, account: Account, hor
                 reason = "gap_stop"
             elif exit == "bracket" and price >= pos["price"] * (1 + target):
                 reason = "target"
+            elif pos.get("leaving"):
+                reason = "signal"
             elif i >= pos["i"] + horizon:
                 reason = "max_hold"
             else:

@@ -153,6 +153,17 @@ def study_brackets():
     typer.echo(f"report: {path}")
 
 
+@app.command("study-cross")
+@_expected_errors
+def study_cross():
+    """What buying golden crosses did on the train period (descriptive)."""
+    from autotrade.study import cross
+
+    path = pipeline.research_root() / "study-cross-kr.md"
+    cross.run(path)
+    typer.echo(f"report: {path}")
+
+
 @app.command("collect-financials")
 @_expected_errors
 def collect_financials():

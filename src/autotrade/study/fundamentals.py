@@ -43,8 +43,8 @@ def financials_path() -> Path:
     return data_root() / "kr" / "financials.parquet"
 
 
-def save(table: pd.DataFrame) -> None:
-    write_parquet_atomic(table.reset_index(drop=True), financials_path())
+def save(table: pd.DataFrame, path: Path | None = None) -> None:
+    write_parquet_atomic(table.reset_index(drop=True), path or financials_path())
 
 
 def load() -> pd.DataFrame:
@@ -90,7 +90,8 @@ def _parse(rows: list[dict], symbol_of: dict[str, str], year: int) -> list[dict]
     return out
 
 
-def collect(client, symbols: list[str], years=YEARS, progress=None) -> dict:
+def collect(client, symbols: list[str], years=YEARS, progress=None,
+            path: Path | None = None) -> dict:
     """Annual main accounts of `symbols` (delisted ones included) from DART, stored."""
     codes = client.corp_codes()
     codes = codes[codes["stock_code"].isin(set(symbols))]
@@ -104,7 +105,7 @@ def collect(client, symbols: list[str], years=YEARS, progress=None) -> dict:
             progress(year, len(records))
     if not records:
         raise pipeline.LabError("DART returned no financial statements")
-    save(pd.DataFrame(records).sort_values(["symbol", "year"]))
+    save(pd.DataFrame(records).sort_values(["symbol", "year"]), path)
     return {"symbols": len({r["symbol"] for r in records}), "rows": len(records)}
 
 

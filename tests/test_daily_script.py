@@ -20,3 +20,31 @@ def test_daily_script_collects_events_after_bars():
 
 def test_daily_script_syntax():
     subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
+
+
+def test_bot_steps_follow_a_finished_day_once(tmp_path):
+    """Run the script with a fake uv and clock: the day is already done, so only the AI
+    account's two steps run, once."""
+    import os
+    import shutil
+    import subprocess
+
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True)
+    shutil.copy(SCRIPT, root / "scripts" / SCRIPT.name)
+    logs = root / "data" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "kr-done-2026-12-08").touch()
+    calls = tmp_path / "calls"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (("uv", f'echo "$@" >>"{calls}"'),
+                       ("date", 'case "$1" in +%F) echo 2026-12-08;; +%u) echo 2;; '
+                                '*) echo now;; esac')):
+        (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    env = {**os.environ, "UV": str(bin_dir / "uv"), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    for _ in range(2):
+        subprocess.run(["bash", str(root / "scripts" / SCRIPT.name)], env=env, check=True)
+    assert calls.read_text().splitlines() == ["run lab bot refresh", "run lab bot score"]
+    assert (logs / "bot-done-2026-12-08").exists()

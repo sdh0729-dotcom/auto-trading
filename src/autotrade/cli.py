@@ -968,3 +968,55 @@ def app_paper_reset(yes: bool = typer.Option(False, "--yes",
         return
     typer.echo(f"이전 기록을 옮겼습니다: {moved_to}")
     typer.echo("모의 계좌는 100,000원에서 다시 시작합니다. 비상 정지와 설정은 그대로입니다")
+
+
+bot_app = typer.Typer(no_args_is_help=True, add_completion=False,
+                      help="AI paper accounts: data refresh and the day's score (no orders).")
+app.add_typer(bot_app, name="bot")
+
+
+@bot_app.command("refresh")
+@_expected_errors
+def bot_refresh():
+    """Newer annual statements (weekly), then the flow series of the stocks the score ranks."""
+    from autotrade.bot import refresh
+    from autotrade.data.collect import market_today
+    from autotrade.disclosure.dart import make_dart_client_from_env
+    from autotrade.flows import collect as flows
+
+    today = market_today("kr").date()
+    symbols = refresh.flow_symbols()
+    broken = False
+    try:                                    # the flows must not depend on DART
+        got = refresh.financials(make_dart_client_from_env(), symbols, today)
+        typer.echo("financials: fresh" if got is None else
+                   f"financials: {got['symbols']} symbols, {got['rows']} rows")
+    except Exception as e:                  # noqa: BLE001 - messages carry no secrets
+        typer.echo(f"error: financials failed ({type(e).__name__})", err=True)
+        broken = True
+    client = pipeline.make_client_from_env(pipeline.token_path())
+    try:
+        with flows.collect_lock():
+            s = flows.collect(client, symbols, today)
+    except flows.Busy as e:
+        raise pipeline.LabError(str(e)) from None
+    typer.echo(f"flows: symbols {s['symbols']}, complete {s['complete']}, not found "
+               f"{s['not_found']}, failed {s['failed']}"
+               + (" | stopped after repeated failures" if s["stopped"] else ""))
+    if broken or s["stopped"]:
+        raise typer.Exit(1)
+
+
+@bot_app.command("score")
+def bot_score():
+    """Rank the stocks on the latest session with the combined model and store the top ones."""
+    from autotrade.bot import score
+    from autotrade.data.collect import market_today
+
+    try:
+        out = score.run(market_today("kr").date())
+    except score.NotReady as e:
+        _fail(str(e))
+    typer.echo(f"{out['asof']} 기준, 후보 {out['candidates']}곳")
+    for r in out["top"]:
+        typer.echo(f"{r['rank']:3d}  {r['symbol']}  {r['name']}")

@@ -5,6 +5,10 @@
 #   lab collect-events --market kr   (DART filings; failure is logged + notified but never
 #                                     blocks forward nor marks the day failed)
 #   lab forward --market kr          (forward-test report -> data/logs/forward-kr-latest.txt)
+# After a successful day the AI paper account's inputs follow:
+#   lab bot refresh              (flows of the ranked stocks, newer annual statements)
+#   lab bot score                (the day's ranking; its own marker and 3 tries a day, so a
+#                                 failure never marks the day above failed)
 # A sleeping or switched-off Mac simply skips; the next run catches up on missed days.
 # Failures notify (an IP change makes Toss answer 403) and retry at most 3 times a day.
 set -u
@@ -20,37 +24,60 @@ notify() {
 }
 
 [ "$DOW" -ge 2 ] && [ "$DOW" -le 6 ] || exit 0
-[ -e "$LOGDIR/kr-done-$TODAY" ] && exit 0
+DONE=0
+[ -e "$LOGDIR/kr-done-$TODAY" ] && DONE=1
+BOT_FAILS=$(cat "$LOGDIR/bot-fail-$TODAY" 2>/dev/null || echo 0)
+BOT_DUE=0
+[ ! -e "$LOGDIR/bot-done-$TODAY" ] && [ "$BOT_FAILS" -lt 3 ] && BOT_DUE=1
 FAILS=$(cat "$LOGDIR/kr-fail-$TODAY" 2>/dev/null || echo 0)
-[ "$FAILS" -lt 3 ] || exit 0
+if [ "$DONE" = 1 ]; then
+  [ "$BOT_DUE" = 1 ] || exit 0
+else
+  [ "$FAILS" -lt 3 ] || exit 0
+fi
 mkdir "$LOGDIR/.lock" 2>/dev/null || exit 0     # a run is already going
 trap 'rmdir "$LOGDIR/.lock"' EXIT
 
 LOG="$LOGDIR/kr-$TODAY.log"
 cd "$ROOT" || exit 1
-echo "== $(date) collect" >>"$LOG"
-DAY_OK=0
-if "$UV" run lab collect --market kr >>"$LOG" 2>&1; then
-  # Filing refresh is best-effort: the forward test must not depend on DART. A collect-events
-  # that is already running (lock held, e.g. a long manual initial collection) exits with an
-  # error -> just this logged/notified non-blocking failure path.
-  echo "== $(date) collect-events" >>"$LOG"
-  if ! "$UV" run lab collect-events --market kr >>"$LOG" 2>&1; then
-    notify "국내 공시 수집 실패 — 가상 운용은 계속 ($LOG 확인)"
+if [ "$DONE" = 0 ]; then
+  echo "== $(date) collect" >>"$LOG"
+  DAY_OK=0
+  if "$UV" run lab collect --market kr >>"$LOG" 2>&1; then
+    # Filing refresh is best-effort: the forward test must not depend on DART. A collect-events
+    # that is already running (lock held, e.g. a long manual initial collection) exits with an
+    # error -> just this logged/notified non-blocking failure path.
+    echo "== $(date) collect-events" >>"$LOG"
+    if ! "$UV" run lab collect-events --market kr >>"$LOG" 2>&1; then
+      notify "국내 공시 수집 실패 — 가상 운용은 계속 ($LOG 확인)"
+    fi
+    echo "== $(date) forward" >>"$LOG"
+    if "$UV" run lab forward --market kr >"$LOGDIR/forward-kr-latest.txt" 2>>"$LOG"; then
+      DAY_OK=1
+    fi
   fi
-  echo "== $(date) forward" >>"$LOG"
-  if "$UV" run lab forward --market kr >"$LOGDIR/forward-kr-latest.txt" 2>>"$LOG"; then
-    DAY_OK=1
-  fi
-fi
-if [ "$DAY_OK" = 1 ]; then
-  touch "$LOGDIR/kr-done-$TODAY"
-  notify "국내 일봉·가상 운용 갱신 완료 (data/logs/forward-kr-latest.txt)"
-else
-  echo $((FAILS + 1)) >"$LOGDIR/kr-fail-$TODAY"
-  if grep -q "403\|access_denied" "$LOG"; then
-    notify "토스 연결 거부(403): 집 IP가 바뀐 듯 — 토스 콘솔에 새 IP 등록 필요"
+  if [ "$DAY_OK" = 1 ]; then
+    touch "$LOGDIR/kr-done-$TODAY"
+    notify "국내 일봉·가상 운용 갱신 완료 (data/logs/forward-kr-latest.txt)"
   else
-    notify "국내 수집 실패 — $LOG 확인"
+    echo $((FAILS + 1)) >"$LOGDIR/kr-fail-$TODAY"
+    if grep -q "403\|access_denied" "$LOG"; then
+      notify "토스 연결 거부(403): 집 IP가 바뀐 듯 — 토스 콘솔에 새 IP 등록 필요"
+    else
+      notify "국내 수집 실패 — $LOG 확인"
+    fi
+  fi
+  DONE=$DAY_OK
+fi
+
+if [ "$DONE" = 1 ] && [ "$BOT_DUE" = 1 ]; then
+  echo "== $(date) bot refresh" >>"$LOG"
+  "$UV" run lab bot refresh >>"$LOG" 2>&1    # the score itself refuses missing inputs
+  echo "== $(date) bot score" >>"$LOG"
+  if "$UV" run lab bot score >>"$LOG" 2>&1; then
+    touch "$LOGDIR/bot-done-$TODAY"
+  else
+    echo $((BOT_FAILS + 1)) >"$LOGDIR/bot-fail-$TODAY"
+    notify "AI 계좌 점수 실패 — $LOG 확인"
   fi
 fi

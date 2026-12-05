@@ -116,12 +116,12 @@ h2 { font-size: 17px; margin: 0 0 6px; }
 
 label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px; }
 input, button { font: inherit; }
-input {
+input, select {
   width: 100%; min-height: 48px; padding: 12px 14px; margin-bottom: 12px;
   border: 2px solid transparent; border-radius: 14px; background: var(--soft);
   color: var(--text);
 }
-input:focus { outline: 0; border-color: var(--accent); }
+input:focus, select:focus { outline: 0; border-color: var(--accent); }
 button {
   width: 100%; min-height: 48px; padding: 12px; border: 0; border-radius: 14px;
   background: var(--accent); color: #fff; font-weight: 700; cursor: pointer;
@@ -313,3 +313,4 @@ table.holdings { width: 100%; border-collapse: collapse; }
 label.check { display: flex; align-items: center; gap: 10px; min-height: 40px; margin: 6px 0 0; color: var(--text); font-size: 15px; }
 label.check input { width: 20px; height: 20px; min-height: 0; margin: 0; padding: 0; flex: none; }
 .switches button { margin-top: 12px; }
+#autobuy h2 { margin-top: 24px; }

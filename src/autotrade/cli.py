@@ -188,6 +188,28 @@ def fundamentals_validate():
     typer.echo(f"report: {fundamentals.report_path()}")
 
 
+@app.command("us-select")
+@_expected_errors
+def us_select():
+    """US stock ranking (reference): run the four fixed settings on the train period."""
+    from autotrade.study import us_stocks
+
+    got = us_stocks.select()
+    _show(pd.DataFrame(got["variants"]))
+    typer.echo(f"chosen: {got['setting']}")
+
+
+@app.command("us-validate")
+@_expected_errors
+def us_validate():
+    """US stock ranking: the one judgement on the valid period (cannot be repeated)."""
+    from autotrade.study import us_stocks
+
+    got = us_stocks.validate()
+    typer.echo("합격" if got["passed"] else "불합격")
+    typer.echo(f"report: {us_stocks.report_path()}")
+
+
 @app.command("collect-events")
 @_expected_errors
 def collect_events(market: str = typer.Option(..., help="kr | us"),

@@ -304,3 +304,73 @@ def test_days_the_app_was_off_are_written_down(world):
     days = account.load()[0].days
     assert days[DAY.isoformat()] == "놓침: 앱이 꺼져 있었습니다"
     assert days[DAY2.isoformat()] == "3종목 매수"
+
+
+def slow(world, name, price=None):
+    """The client call `name` takes 30 seconds, during which the price may move."""
+    real = getattr(world.client, name)
+
+    def call(*args, **kwargs):
+        out = real(*args, **kwargs)
+        world.clock.now += timedelta(seconds=30)
+        if price is not None:
+            for s in SYMBOLS:
+                world.client.price[s] = price
+        return out
+
+    setattr(world.client, name, call)
+
+
+def test_the_price_is_asked_after_the_slow_lookups(world):
+    bot = world.trader()
+    world.on(bot)
+    slow(world, "get_candles", price=12_000)
+    bot.step()
+    state = bot.ledger.state()
+    assert state.fill_ids
+    assert all(float(f[2]) >= 12_000 for f in state.fill_ids.values())
+
+
+def test_a_price_that_took_too_long_is_not_filled(world):
+    bot = world.trader()
+    world.on(bot)
+    slow(world, "get_prices")
+    bot.step()
+    assert held(bot) == [] and texts(bot, "wait")
+
+
+def test_days_held_by_the_drawdown_stop_say_so(world):
+    bot = world.trader()
+    world.on(bot)
+    account.save(replace(account.load()[0], tripped="낙폭"))
+    world.at(10, 1)
+    bot.step()
+    assert account.load()[0].days[DAY.isoformat()] == trader.HELD
+    assert not texts(bot, "missed")
+
+
+def test_days_away_while_stopped_by_the_drawdown_say_so(world):
+    bot = world.trader()
+    world.on(bot)
+    account.save(replace(account.load()[0], tripped="낙폭"))
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    assert account.load()[0].days[DAY.isoformat()] == trader.HELD
+    assert not texts(bot, "missed")
+
+
+def test_an_error_is_written_again_the_next_day_and_names_the_missed_day(world, monkeypatch):
+    bot = world.trader()
+    world.on(bot)
+
+    def broken(*a):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(bot, "_buy_pass", broken)
+    bot.step()
+    world.at(10, 1)
+    bot.step()
+    assert "오류" in account.load()[0].days[DAY.isoformat()]
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    assert len(texts(bot, "error")) == 2

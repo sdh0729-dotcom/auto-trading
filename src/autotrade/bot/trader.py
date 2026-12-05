@@ -26,7 +26,7 @@ from autotrade.app.paper.auto_buy import next_open_day
 from autotrade.app.paper.broker import BrokerError, PaperBroker
 from autotrade.app.paper.ledger import Ledger, State, client_order_id_for, kst_day
 from autotrade.app.paper.types import OrderRequest
-from autotrade.bot import account, score
+from autotrade.bot import account, paths
 
 MAX_POSITIONS = 10
 PER_NAME = 500_000                  # won spent on one position, commission included
@@ -38,6 +38,7 @@ BUY_FOR = timedelta(minutes=60)
 NO_TRADE_AFTER = timedelta(minutes=10)      # still no trade by then: the next name
 PERMANENT = ("stock-restricted", "insufficient-buying-power")
 STOPPED = "비상 정지 중에는 AI 계좌를 켤 수 없습니다. Mac에서 해제한 뒤 켜 주십시오"
+HELD = "낙폭 정지 중이라 사지 않았습니다"
 log = logging.getLogger(__name__)
 
 
@@ -65,7 +66,6 @@ class AiTrader:
         self._log = RecordLog(account.root(name) / "log.jsonl")
         self._lock = threading.RLock()          # a switch-off waits for a running step
         self._why: dict[date, str] = {}
-        self._failed: set[str] = set()
 
     @classmethod
     def for_engine(cls, engine, **kwargs) -> "AiTrader":
@@ -126,12 +126,11 @@ class AiTrader:
     def _error(self, e: Exception) -> None:
         text = f"{type(e).__name__}: {e}"[:200]
         log.warning("AI account failed: %s", type(e).__name__)
-        if text not in self._failed:
-            self._failed.add(text)
-            try:
-                self._record("", "error", f"AI 계좌 오류: {text}")
-            except OSError as again:
-                log.warning("AI account could not record: %s", type(again).__name__)
+        try:
+            self._why[kst_day(self.clock())] = f"오류가 났습니다({type(e).__name__})"
+            self._record("", "error", f"AI 계좌 오류: {text}")
+        except Exception as again:
+            log.warning("AI account could not record: %s", type(again).__name__)
 
     def run(self, stop_event: threading.Event) -> None:
         while not stop_event.is_set():
@@ -178,24 +177,29 @@ class AiTrader:
 
     def _note_absent_days(self, settings: account.Settings, today: date) -> account.Settings:
         """Sessions since it was switched on that nothing was written for: never made up."""
+        why = HELD if settings.tripped else "놓침: 앱이 꺼져 있었습니다"
         absent, day = {}, date.fromisoformat(settings.from_day)
         while day < today:
             if day.isoformat() not in settings.days and self.session.for_day(day) is not None:
-                absent[day.isoformat()] = "놓침: 앱이 꺼져 있었습니다"
+                absent[day.isoformat()] = why
             day += timedelta(days=1)
         if not absent:
             return settings
         settings = replace(settings, days={**settings.days, **absent})
         self._save(settings)
-        for gone in absent:
-            self._record("", "missed", f"{gone} 놓침: 앱이 꺼져 있었습니다")
+        if not settings.tripped:
+            for gone in absent:
+                self._record("", "missed", f"{gone} {why}")
         return settings
 
     def _missed(self, settings: account.Settings, today: date) -> None:
-        why = self._why.get(today, "매수 시간에 앱이 꺼져 있었습니다")
-        count = len(_fills(self.ledger.state(), "BUY", today))
-        text = f"놓침({count}종목 매수 뒤): {why}" if count else f"놓침: {why}"
-        self._record("", "missed", text)
+        if settings.tripped:
+            text = HELD
+        else:
+            why = self._why.get(today, "매수 시간에 앱이 꺼져 있었습니다")
+            count = len(_fills(self.ledger.state(), "BUY", today))
+            text = f"놓침({count}종목 매수 뒤): {why}" if count else f"놓침: {why}"
+            self._record("", "missed", text)
         self._save(replace(settings, days={**settings.days, today.isoformat(): text}))
 
     def _wait(self, today: date, symbol: str, why: str) -> None:
@@ -204,22 +208,24 @@ class AiTrader:
 
     # ------------------------------------------------------------ lookups and orders
     def _quote(self, symbol: str, today: date, opened: datetime):
-        """(price, (lower, upper), traded today), or _Wait."""
+        """(price, (lower, upper), traded today, when the price was asked), or _Wait. The
+        price is asked last: the broker refuses one that has grown old on the way."""
         try:
-            price = feed.prices(self.client.get_prices([symbol]), [symbol])[symbol]
             limits = feed.price_limits(self.client.get_price_limits(symbol), today)
             bars = feed.bars(self.client.get_candles(symbol, "1m", count=2))
+            asked = self.clock()
+            price = feed.prices(self.client.get_prices([symbol]), [symbol])[symbol]
         except Exception as e:
             raise _Wait(f"시세를 받지 못했습니다({type(e).__name__})") from None
         if limits is None:
             raise _Wait("오늘의 가격 제한폭을 받지 못했습니다")
-        return price, limits, any(b.end > opened for b in bars)
+        return price, limits, any(b.end > opened for b in bars), asked
 
-    def _place(self, symbol: str, side: str, quantity: int, price: int, limits, token: str,
-               check=None):
+    def _place(self, symbol: str, side: str, quantity: int, price: int, limits,
+               asked: datetime, token: str, check=None):
         today = kst_day(self.clock())
         self.broker.set_price_limits(symbol, today, lower=limits[0], upper=limits[1])
-        self.broker.on_price(symbol, price, self.clock())
+        self.broker.on_price(symbol, price, asked)
         request = OrderRequest(symbol=symbol, side=side, order_type="MARKET",
                                quantity=quantity)
         return self.broker.place(request, token=token, check=check)
@@ -234,11 +240,11 @@ class AiTrader:
                 continue
             quantity = state.positions[symbol].qty
             try:
-                price, limits, traded = self._quote(symbol, today,
-                                                    self.session.for_day(today).open)
+                price, limits, traded, asked = self._quote(symbol, today,
+                                                           self.session.for_day(today).open)
                 if not traded:
                     raise _Wait("오늘 거래가 없어 아직 팔지 못했습니다")
-                order = self._place(symbol, "SELL", quantity, price, limits, token)
+                order = self._place(symbol, "SELL", quantity, price, limits, asked, token)
             except _Wait as e:
                 self._record(symbol, "wait", f"만기 매도 대기: {e}")
                 continue
@@ -286,9 +292,9 @@ class AiTrader:
     def _ranking(self, today: date) -> list[dict] | None:
         previous = previous_session(self.session, today)
         try:
-            body = json.loads((score.scores_dir() / f"{previous.isoformat()}.json")
+            body = json.loads((paths.scores_dir() / f"{previous.isoformat()}.json")
                               .read_text(encoding="utf-8"))
-            if body["asof"] != previous.isoformat() or body["version"] != score.VERSION:
+            if body["asof"] != previous.isoformat() or body["version"] != paths.VERSION:
                 raise ValueError("another day or version")
             return list(body["top"])
         except Exception:
@@ -337,7 +343,7 @@ class AiTrader:
             raise _Wait(f"유의 종목 여부를 확인하지 못했습니다({type(e).__name__})") from None
         if warnings:
             return skip(f"유의 종목이라 사지 않습니다({', '.join(warnings)})")
-        price, limits, traded = self._quote(symbol, today, opened)
+        price, limits, traded, asked = self._quote(symbol, today, opened)
         if not traded:
             if now < opened + NO_TRADE_AFTER:
                 raise _Wait("아직 오늘 거래가 없습니다")
@@ -366,7 +372,7 @@ class AiTrader:
             return reasons
 
         try:
-            self._place(symbol, "BUY", quantity, price, limits, token, check)
+            self._place(symbol, "BUY", quantity, price, limits, asked, token, check)
         except BrokerError as e:
             if e.code in PERMANENT:
                 return skip(e.message)

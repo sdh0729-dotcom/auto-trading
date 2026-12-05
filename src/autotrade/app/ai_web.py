@@ -17,7 +17,7 @@ from autotrade.app.paper import control, feed
 from autotrade.app.paper.auto import RecordLog, holding_due, lots, stored_closes
 from autotrade.app.paper.ledger import KST, LedgerError, kst_day
 from autotrade.app.paper.market import KrSession
-from autotrade.bot import account, score, trader
+from autotrade.bot import account, paths, trader
 from autotrade.data.store import load_bars
 
 INDEX = "069500"
@@ -52,7 +52,7 @@ def _index_open(day: date) -> Decimal | None:
 def _ranking() -> dict | None:
     """The newest stored score."""
     try:
-        return json.loads(sorted(score.scores_dir().glob("*.json"))[-1]
+        return json.loads(sorted(paths.scores_dir().glob("*.json"))[-1]
                           .read_text(encoding="utf-8"))
     except (IndexError, OSError, ValueError):
         return None

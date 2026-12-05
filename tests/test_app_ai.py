@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from datetime import timedelta
 
 import pytest
@@ -102,3 +104,11 @@ def test_resetting_my_account_leaves_the_ai_ledger(env, web):
     before = ai_file.read_bytes()
     archive.reset(t(18, 0))
     assert ai_file.read_bytes() == before and not mine.exists()
+
+
+def test_the_app_starts_without_loading_the_model_library():
+    code = ("import sys, autotrade.cli, autotrade.app.web, autotrade.bot.trader\n"
+            "print('lightgbm' in sys.modules)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         check=True)
+    assert out.stdout.strip() == "False"

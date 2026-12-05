@@ -12,7 +12,7 @@ from typing import Callable
 import pandas as pd
 
 from autotrade.app.paper.ledger import Ledger, State, kst_day
-from autotrade.bot import score
+from autotrade.bot import paths
 from autotrade.disclosure.store import write_json
 
 START = 5_000_000
@@ -21,7 +21,7 @@ UNREADABLE = "AI 계좌 설정 파일을 읽을 수 없어 꺼 두었습니다"
 
 
 def root(name: str = "ai1") -> Path:
-    return score.bot_root() / "accounts" / name
+    return paths.bot_root() / "accounts" / name
 
 
 def settings_path(name: str = "ai1") -> Path:

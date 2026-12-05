@@ -14,13 +14,13 @@ import pandas as pd
 
 from autotrade import pipeline
 from autotrade.bot import refresh
-from autotrade.data.store import data_root, load_meta
+from autotrade.bot.paths import VERSION, bot_root, scores_dir
+from autotrade.data.store import load_meta
 from autotrade.disclosure import store as events_store
 from autotrade.flows import data, evaluate, features, model
 from autotrade.study import combined, fundamentals
 from autotrade.types import Panel
 
-VERSION = "combined-1"
 TOP = 20
 MIN_CANDIDATES = 100
 MIN_SHARE = 0.9                 # of yesterday's symbols with a bar, of candidates with inputs
@@ -28,14 +28,6 @@ MIN_SHARE = 0.9                 # of yesterday's symbols with a bar, of candidat
 
 class NotReady(Exception):
     """The day cannot be scored; the message says why."""
-
-
-def bot_root() -> Path:
-    return data_root() / "bot"
-
-
-def scores_dir() -> Path:
-    return bot_root() / "scores"
 
 
 def failures_path() -> Path:

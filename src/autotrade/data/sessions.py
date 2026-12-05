@@ -13,6 +13,7 @@ the auction (no continuous trading), and the bar ending at the close carries the
 """
 from __future__ import annotations
 
+import threading
 import warnings
 from datetime import date
 from functools import lru_cache
@@ -24,6 +25,7 @@ from autotrade.types import TZ, Market
 
 SESSION_COLUMNS = ["open", "close", "auction"]
 _CAL_START = "2000-01-01"
+_build_lock = threading.Lock()    # building a calendar is not thread-safe
 
 
 def _minutes(hhmm: str) -> int:
@@ -31,8 +33,14 @@ def _minutes(hhmm: str) -> int:
     return int(h) * 60 + int(m)
 
 
-@lru_cache(maxsize=None)
 def _base(code: str, tz: str) -> pd.DataFrame:
+    """`_build`, one thread at a time (lru_cache alone lets two threads build at once)."""
+    with _build_lock:
+        return _build(code, tz)
+
+
+@lru_cache(maxsize=None)
+def _build(code: str, tz: str) -> pd.DataFrame:
     """exchange_calendars schedule as local tz-aware open / close per local session day."""
     import exchange_calendars as xc
     with warnings.catch_warnings():

@@ -176,6 +176,48 @@ def stored_closes(symbol: str) -> pd.Series | None:
     return None if bars is None else bars["close"].sort_index()
 
 
+class RecordLog:
+    """What the automatic rules did or skipped, one JSON line each; the same thing on the
+    same day is written once."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self._noted: set[tuple] = set()
+
+    def add(self, now: datetime, symbol: str, rule: str, text: str) -> None:
+        key = (kst_day(now), symbol, rule, text)
+        if key in self._noted:
+            return
+        self._noted.add(key)
+        line = json.dumps({"at": now.isoformat(), "symbol": symbol, "rule": rule,
+                           "text": text}, ensure_ascii=False)
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, (line + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+
+    def latest(self, n: int) -> list[dict]:
+        """The latest `n`, newest first. A line that cannot be read is left out."""
+        try:
+            lines = self.path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        out = []
+        for line in reversed(lines):
+            try:
+                row = json.loads(line)
+                out.append({"at": datetime.fromisoformat(row["at"]),
+                            "symbol": row["symbol"], "rule": row["rule"],
+                            "text": row["text"]})
+            except Exception:
+                continue
+            if len(out) >= n:
+                break
+        return out
+
+
 def _active(settings: Settings, held: dict[str, tuple[str, date]]) -> list[tuple[str, str]]:
     if not settings.master:
         return []
@@ -192,11 +234,10 @@ class AutoSeller:
             raise TypeError("auto-sell works on the paper broker only")
         self.engine = engine
         self.path = Path(path) if path is not None else default_path()
-        self.log_path = Path(log_path) if log_path is not None else default_log_path()
+        self._log = RecordLog(log_path if log_path is not None else default_log_path())
         self._closes = closes
         self._lock = threading.RLock()          # a switch-off waits for a running step
         self._retry: dict[str, datetime] = {}
-        self._noted: set[tuple] = set()
         self._failed: set[str] = set()
 
     def settings(self) -> tuple[Settings, str | None]:
@@ -290,38 +331,10 @@ class AutoSeller:
 
     # ------------------------------------------------------------ the records
     def _record(self, symbol: str, rule: str, text: str) -> None:
-        now = self.engine.clock()
-        key = (kst_day(now), symbol, rule, text)
-        if key in self._noted:
-            return
-        self._noted.add(key)
-        line = json.dumps({"at": now.isoformat(), "symbol": symbol, "rule": rule,
-                           "text": text}, ensure_ascii=False)
-        self.log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self.log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(fd, (line + "\n").encode("utf-8"))
-        finally:
-            os.close(fd)
+        self._log.add(self.engine.clock(), symbol, rule, text)
 
     def records(self, n: int) -> list[dict]:
-        """The latest `n`, newest first. A line that cannot be read is left out."""
-        try:
-            lines = self.log_path.read_text(encoding="utf-8").splitlines()
-        except OSError:
-            return []
-        out = []
-        for line in reversed(lines):
-            try:
-                row = json.loads(line)
-                out.append({"at": datetime.fromisoformat(row["at"]),
-                            "symbol": row["symbol"], "rule": row["rule"],
-                            "text": row["text"]})
-            except Exception:
-                continue
-            if len(out) >= n:
-                break
-        return out
+        return self._log.latest(n)
 
     # ------------------------------------------------------------ the loop
     def step(self) -> None:

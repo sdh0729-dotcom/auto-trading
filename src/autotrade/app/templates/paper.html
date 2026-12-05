@@ -7,52 +7,65 @@
 {% include "_paper_status.html" %}
 
 <section class="card" id="summary">
-  <h1>모의 평가금액</h1>
-  <p class="total">{{ summary.value|won if summary else "확인 불가" }}</p>
+  <h1>모의 계좌</h1>
+  {% set cards = {"value": summary.value, "bought": summary.bought, "pnl": summary.open_pnl,
+                  "pnl_rate": summary.open_rate, "cash": summary.cash} if summary else none %}
+  {% include "_cards.html" %}
   <p class="line"><span>오늘 손익</span>
     {% if summary %}{% set pair = summary.pnl|signed_won %}<span class="num {{ pair[0] }}">{{ pair[1] }}</span>{% else %}<span>확인 불가</span>{% endif %}</p>
-  {% if summary %}<p class="muted">모의 현금 {{ summary.cash|won }}</p>{% endif %}
 </section>
 
 <section class="card" id="holdings">
-  <h2>모의 보유 종목</h2>
+  <h2>모의 보유 종목{% if holdings %} <span class="count">{{ holdings|length }}</span>{% endif %}</h2>
   {% if holdings is none %}
   <p>확인 불가</p>
   {% elif not holdings %}
   <p>보유 종목이 없습니다</p>
   {% else %}
-  <ul class="rows">
+  <table class="holdings">
+    <thead>
+      <tr><th scope="col">종목</th><th scope="col">보유</th><th scope="col">매도 가능</th><th scope="col">평균 단가</th><th scope="col">현재가</th><th scope="col">평가금액</th><th scope="col">평가손익</th><th scope="col">주문</th></tr>
+    </thead>
     {% for h in holdings %}
-    <li>
-      <div class="line"><strong>{{ h.name }}</strong> <span>{{ h.value|won }}</span></div>
-      <div class="line muted">
-        <span>{{ h.symbol }} · {{ h.quantity|shares }}</span>
-        <span>평균 {{ h.avg_price|price("KRW") }} · 현재가 {{ h.price|price("KRW") }}</span>
-      </div>
-      {% if h.status == "protected" %}
-      <p class="state">보호 중 · 익절 {{ h.take|won }} / 손절 {{ h.stop|won }}</p>
-      {% elif h.status == "stop_unfilled" %}
-      <p class="state error">손절 주문 미체결</p>
-      <p class="muted">자동으로 시장가 매도하지 않습니다. 팔려면 먼저 손절 주문을 취소해 주십시오(아래 미체결 주문).</p>
-      {% elif h.status == "exiting" %}
-      <p class="state">보호 매도 진행 중</p>
-      {% elif h.status == "partially_protected" %}
-      <p class="state error">일부만 보호됨 · 익절 {{ h.take|won }} / 손절 {{ h.stop|won }}</p>
-      {% else %}
-      <p class="state error">보호 없음</p>
-      {% if h.status != "unprotected" %}<p class="muted">{{ h.label }}</p>{% endif %}
-      {% endif %}
-      {% if live and h.can_sell %}
-      <form method="post" action="/orders/review">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <input type="hidden" name="kind" value="sell_now">
-        <input type="hidden" name="symbol" value="{{ h.symbol }}">
-        <button type="submit" class="danger">지금 팔기</button>
-      </form>
-      {% endif %}
-    </li>
+    <tbody>
+      <tr>
+        <td class="name"><span class="avatar" aria-hidden="true">{{ h.name[:1] }}</span><span><strong>{{ h.name }}</strong><small class="muted">{{ h.symbol }}</small></span></td>
+        <td data-label="보유">{{ h.quantity|shares }}</td>
+        <td data-label="매도 가능">{{ h.sellable|shares }}</td>
+        <td data-label="평균 단가">{{ h.avg_price|price("KRW") }}</td>
+        <td data-label="현재가">{{ h.price|price("KRW") }}</td>
+        <td data-label="평가금액">{{ h.value|won }}</td>
+        <td data-label="평가손익">{% set pnl = h.pnl|signed_won %}<span class="num {{ pnl[0] }}">{{ pnl[1] }}</span>{% if h.pnl_rate is not none %} <small class="num {{ pnl[0] }}">{{ (h.pnl_rate|signed_percent)[1] }}</small>{% endif %}</td>
+        <td class="act">{% if live and h.sellable > 0 and h.status not in ("stop_unfilled", "exiting") %}<a class="sell-link" href="/orders?symbol={{ h.symbol }}&amp;side=SELL">매도</a>{% endif %}</td>
+      </tr>
+      <tr class="detail">
+        <td colspan="8">
+          {% if h.status == "protected" %}
+          <p class="state">보호 중 · 익절 {{ h.take|won }} / 손절 {{ h.stop|won }}</p>
+          {% elif h.status == "stop_unfilled" %}
+          <p class="state error">손절 주문 미체결</p>
+          <p class="muted">자동으로 시장가 매도하지 않습니다. 팔려면 먼저 손절 주문을 취소해 주십시오(아래 미체결 주문).</p>
+          {% elif h.status == "exiting" %}
+          <p class="state">보호 매도 진행 중</p>
+          {% elif h.status == "partially_protected" %}
+          <p class="state error">일부만 보호됨 · 익절 {{ h.take|won }} / 손절 {{ h.stop|won }}</p>
+          {% else %}
+          <p class="state error">보호 없음</p>
+          {% if h.status != "unprotected" %}<p class="muted">{{ h.label }}</p>{% endif %}
+          {% endif %}
+          {% if live and h.can_sell %}
+          <form method="post" action="/orders/review">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="kind" value="sell_now">
+            <input type="hidden" name="symbol" value="{{ h.symbol }}">
+            <button type="submit" class="danger">지금 팔기</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+    </tbody>
     {% endfor %}
-  </ul>
+  </table>
   {% endif %}
 </section>
 

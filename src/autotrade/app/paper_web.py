@@ -176,9 +176,15 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         for symbol, pos in sorted(state.positions.items()):
             protection = state.active_protection(symbol)
             quote = quotes.get(symbol)
+            rates = app.state.engine.cost_rates if app.state.engine is not None else None
+            pnl = (None if quote is None or rates is None
+                   else rates.sell_net(symbol, pos.qty, Decimal(quote)) - pos.cost)
             out.append({
                 "symbol": symbol, "name": _name(symbol), "quantity": pos.qty,
-                "avg_price": pos.avg_price, "price": quote,
+                "avg_price": pos.avg_price, "price": quote, "pnl": pnl,
+                "pnl_rate": None if pnl is None or not pos.cost else pnl / pos.cost,
+                # a manual sell cancels the protection first, so only open sells hold shares
+                "sellable": pos.qty - state.open_sell_quantity(symbol),
                 "value": None if quote is None else pos.qty * quote,
                 "status": pos.status, "label": STATUS_LABELS.get(pos.status),
                 "take": protection.first.trigger_price if protection else None,
@@ -211,7 +217,10 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
             else:
                 unrealized += rates.sell_net(symbol, pos.qty, Decimal(quote)) - pos.cost
         realized = state.realized.get(today, Decimal(0))
-        return {"value": value, "cash": state.cash, "realized": realized,
+        bought = sum((p.cost for p in state.positions.values()), Decimal(0))
+        return {"value": value, "cash": state.cash, "realized": realized, "bought": bought,
+                "open_pnl": unrealized,
+                "open_rate": None if unrealized is None or not bought else unrealized / bought,
                 "pnl": None if unrealized is None else realized + unrealized}
 
     def usage_view(state, quotes, today, summary) -> dict:
@@ -294,19 +303,20 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return finished(await run_in_threadpool(engine.answer_out_of_range, symbol, False, ""))
 
     # ------------------------------------------------------------ 주문
-    def order_page(request: Request, symbol: str, status: int = 200, error: str | None = None):
+    def order_page(request: Request, symbol: str, status: int = 200, error: str | None = None,
+                   side: str = "BUY"):
         state, broken = state_or_error()
         stock = stocks.lookup(symbol)
         price = prices([symbol]).get(symbol) if stock else None
         unknown = bool(symbol) and stock is None
         return render(request, "order.html", status, symbol=symbol[:stocks.MAX_QUERY],
                       stock=stock, unknown_symbol=unknown, price=price, error=error,
-                      ledger_error=broken,
+                      ledger_error=broken, side="SELL" if side == "SELL" else "BUY",
                       pending=None if state is None else pending_view(state))
 
     @app.get("/orders")
-    def orders(request: Request, symbol: str = ""):
-        return order_page(request, symbol.strip().upper())
+    def orders(request: Request, symbol: str = "", side: str = ""):
+        return order_page(request, symbol.strip().upper(), side=side)
 
     def validated(fields: dict[str, str]) -> dict:
         """What the confirm will send: {kind, symbol, side, qty, order_type, price}."""

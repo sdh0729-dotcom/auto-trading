@@ -20,8 +20,8 @@
     <label for="symbol">종목 코드</label>
     <input id="symbol" name="symbol" value="{{ symbol }}" maxlength="6" autocomplete="off" required>
     <div class="choices">
-      <label><input type="radio" name="side" value="BUY" checked> 매수</label>
-      <label><input type="radio" name="side" value="SELL"> 매도</label>
+      <label><input type="radio" name="side" value="BUY"{% if side != "SELL" %} checked{% endif %}> 매수</label>
+      <label><input type="radio" name="side" value="SELL"{% if side == "SELL" %} checked{% endif %}> 매도</label>
     </div>
     <label for="quantity">수량(주)</label>
     <input id="quantity" name="quantity" inputmode="numeric" maxlength="6" autocomplete="off" required>

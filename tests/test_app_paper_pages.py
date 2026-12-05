@@ -468,6 +468,7 @@ def test_unfilled_stop_is_red_and_selling_needs_the_stop_order_cancelled_first(e
     holdings = section(text, "holdings")
     assert 'class="state error">손절 주문 미체결' in holdings
     assert "먼저 손절 주문을 취소해 주십시오" in holdings and "지금 팔기" not in holdings
+    assert "side=SELL" not in holdings
     assert "자동으로 시장가 매도하지 않습니다" in section(text, "alerts")
     token = web.token(kind="sell_now", symbol=STOCK)
     assert "먼저 취소해야" in web.get(web.confirm(token))
@@ -800,3 +801,48 @@ def test_menu_has_groups_and_no_unbuilt_items(web):
     for label in ("현황", "종목", "자동"):
         assert f'<span class="group g-{ {"현황": "now", "종목": "stocks", "자동": "auto"}[label] }">{label}</span>' in menu
     assert "자동매수" not in menu and "골든크로스" not in menu
+
+
+def stat(text, title):
+    """The card titled `title` in the summary."""
+    found = re.search(rf'<span class="label">{title}</span>(.*?)</div>',
+                      section(text, "summary"), re.S)
+    assert found, title
+    return found.group(1)
+
+
+def test_paper_cards_show_value_cost_profit_cash(env, web):
+    web.order()
+    env.client.price[STOCK] = 10200
+    text = web.get("/paper")
+    cost = env.state.positions[STOCK].cost
+    assert "100,376원" in stat(text, "총 평가금액")
+    assert f"{int(cost):,}원" in stat(text, "총 매입금액")
+    assert "%" in stat(text, "평가손익")
+    assert f"{int(env.state.cash):,}원" in stat(text, "예수금")
+
+
+def test_paper_holdings_table_has_sell_link(env, web):
+    web.order()
+    holdings = section(web.get("/paper"), "holdings")
+    assert "<table" in holdings
+    for title in ("보유", "매도 가능", "평균 단가", "현재가", "평가금액", "평가손익"):
+        assert f">{title}</th>" in holdings
+    assert f'href="/orders?symbol={STOCK}&amp;side=SELL">매도</a>' in holdings
+    assert "보호 중" in holdings
+    assert 'data-label="매도 가능">2주' in holdings
+
+
+def test_paper_cards_unknown_price_is_not_zero(env, web):
+    web.order()
+    env.client.broken.add("prices")
+    text = web.get("/paper")
+    assert "확인 불가" in stat(text, "총 평가금액") and "확인 불가" in stat(text, "평가손익")
+    assert "원" in stat(text, "총 매입금액") and "원" in stat(text, "예수금")
+
+
+def test_sell_side_is_preselected(web):
+    chosen = web.get(f"/orders?symbol={STOCK}&side=SELL")
+    assert 'name="side" value="SELL" checked' in chosen
+    assert 'name="side" value="BUY" checked' not in chosen
+    assert 'name="side" value="BUY" checked' in web.get(f"/orders?symbol={STOCK}&side=x")

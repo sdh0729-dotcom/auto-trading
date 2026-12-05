@@ -111,3 +111,15 @@ def test_records_are_listed_with_the_stock_name(env, web):
     web.app.state.auto._record(STOCK, "trailing", "2주 시장가 매도")
     text = section(web.get("/auto"), "autolog")
     assert "삼성전자" in text and "트레일링 스탑" in text and "2주 시장가 매도" in text
+
+
+def test_without_a_runner_no_holding_claims_to_be_on(env, web):
+    web.post("/auto/sell", sell_fields(master="on", trailing="on",
+                                       **{f"symbol_{STOCK}": "on"}))
+    assert "자동 매도 켜짐" in web.get("/paper")
+    web.app.state.auto = None
+    assert "자동 매도 켜짐" not in web.get("/paper")
+
+
+def test_the_page_says_that_shares_bought_later_are_sold_too(env, web):
+    assert "추가로 산 주식도" in section(web.get("/auto"), "autosell")

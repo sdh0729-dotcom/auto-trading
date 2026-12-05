@@ -37,7 +37,7 @@
       {% for h in autosell.holdings %}
       <label class="check"><input type="checkbox" name="symbol_{{ h.symbol }}"{% if h.on %} checked{% endif %}> {{ h.name }} <small class="muted">{{ h.symbol }}</small></label>
       {% endfor %}
-      <p class="muted">모두 팔았다가 다시 산 종목은 꺼진 상태가 됩니다.</p>
+      <p class="muted">켠 종목은 추가로 산 주식도 함께 팝니다(보유 기간은 처음 산 날부터 셉니다). 모두 팔았다가 다시 산 종목은 꺼진 상태가 됩니다.</p>
       {% endif %}
       <button type="submit">자동 매도 저장</button>
     </fieldset>

@@ -175,7 +175,9 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return autosell.load(autosell.default_path())
 
     def auto_on(state) -> set[str]:
-        """The holdings a rule can sell right now."""
+        """The holdings a rule can sell right now: none without a running runner."""
+        if app.state.auto is None or live()[0] is None:
+            return set()
         settings, _ = auto_settings()
         if not settings.master or not any(getattr(settings, r) for r in autosell.RULES):
             return set()

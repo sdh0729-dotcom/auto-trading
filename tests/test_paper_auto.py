@@ -224,8 +224,11 @@ def test_a_rebought_stock_is_not_switched_on(env):
 
 def test_stale_daily_bars_are_recorded_once_and_not_acted_on(env):
     env.buy(2)
-    s = seller(env, closes(CROSSED, date(2026, 11, 27)))
+    bars = {"now": closes(FLAT)}
+    s = auto.AutoSeller(env.engine, path=env.tmp / "auto.json",
+                        log_path=env.tmp / "auto-log.jsonl", closes=lambda x: bars["now"])
     s.apply(on("dead_cross", lot=lot(env)))
+    bars["now"] = closes(CROSSED, date(2026, 11, 27))      # the daily job fell behind
     for _ in range(3):
         s.step()
     assert user_sells(env) == []
@@ -292,3 +295,60 @@ def test_an_error_is_one_incident(env):
     s.step()
     got = [i for i in env.led.state().incidents if "자동 매도" in i.detail]
     assert len(got) == 1 and got[0].kind == "engine_error"
+
+
+# --- review findings ------------------------------------------------------------
+
+def test_changing_the_trailing_percent_without_a_price_is_not_saved(env):
+    env.buy(2)
+    s = seller(env)
+    s.apply(on("trailing", trail_percent=Decimal("15"), lot=lot(env)))
+    env.client.broken.add("prices")
+    new = on("trailing", trail_percent=Decimal("5"), lot=lot(env))
+    with pytest.raises(ValueError, match="확인할 수 없"):
+        s.apply(new)
+    assert s.settings()[0].trail_percent == Decimal("15")
+
+
+def test_dead_cross_is_not_switched_on_over_stale_bars(env):
+    env.buy(2)
+    s = seller(env, closes(CROSSED, date(2026, 11, 30)))
+    with pytest.raises(ValueError, match="확인할 수 없"):
+        s.apply(on("dead_cross", lot=lot(env)))
+    assert s.settings()[0] == auto.Settings()
+
+
+def test_stale_bars_do_not_block_switching_off(env):
+    env.buy(2)
+    bars = {"now": closes(FLAT)}
+    s = auto.AutoSeller(env.engine, path=env.tmp / "auto.json",
+                        log_path=env.tmp / "auto-log.jsonl", closes=lambda x: bars["now"])
+    s.apply(on("dead_cross", lot=lot(env)))
+    bars["now"] = closes(FLAT, date(2026, 11, 30))
+    assert s.apply(replace(on("dead_cross", lot=lot(env)), hold_days=7))[0]
+    assert s.apply(auto.Settings())[0] and s.settings()[0] == auto.Settings()
+
+
+def test_a_failed_price_read_is_a_record_not_an_incident(env):
+    env.buy(2)
+    s = seller(env)
+    s.apply(on("trailing", lot=lot(env)))
+    before = len(env.led.state().incidents)
+    env.client.broken.add("prices")
+    s.step()
+    s.step()
+    assert len(env.led.state().incidents) == before and user_sells(env) == []
+    [record] = s.records(10)
+    assert "현재가" in record["text"]
+
+
+def test_an_open_buy_order_leaves_the_protection_alone(env, monkeypatch):
+    env.buy(2)
+    s = seller(env)
+    s.apply(on("trailing", lot=lot(env)))
+    assert env.buy(1, "LIMIT", 9000).ok
+    calls = []
+    monkeypatch.setattr(env.engine, "request_sell", lambda *a: calls.append(a))
+    env.client.price[STOCK] = 9400
+    s.step()
+    assert calls == [] and "미체결 매수" in s.records(1)[0]["text"]

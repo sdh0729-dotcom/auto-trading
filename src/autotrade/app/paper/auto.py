@@ -32,6 +32,9 @@ TRAIL_RANGE = (Decimal("2"), Decimal("15"))
 HOLD_RANGE = (1, 60)
 SHORT, LONG = 5, 20
 RETRY_AFTER = timedelta(seconds=300)    # a refused sell takes the protection off and on again
+UNKNOWN = ("현재가나 일봉을 확인할 수 없어, 켜면 바로 팔리는지 알 수 없습니다. 저장하지 않았습니다. "
+           "잠시 뒤 다시 시도해 주십시오")
+NO_PRICE = "현재가를 받지 못해 판단하지 않았습니다"
 UNREADABLE = "자동 매도 설정 파일(auto.json)을 읽을 수 없어 모두 꺼 두었습니다"
 log = logging.getLogger(__name__)
 
@@ -244,9 +247,25 @@ class AutoSeller:
                               date.fromisoformat(mark["since"]))
 
     def _immediate(self, new: Settings, held: dict, prices: dict) -> list[tuple[str, str]]:
+        """Raises ValueError when a pair that is newly on (or has a new percent) cannot be
+        judged now: it could sell later without the user ever having been asked."""
         today = kst_day(self.engine.clock())
-        return [(s, r) for s, r in _active(new, held)
-                if self._due(new, s, r, new.marks[f"{s}:{r}"], held, prices.get(s), today)]
+        old, _ = load(self.path)
+        before = set(_active(old, held))
+        pairs = []
+        for s, r in _active(new, held):
+            changed = (s, r) not in before
+            if r == "trailing":
+                changed = not changed and new.trail_percent != old.trail_percent
+                unknown = prices.get(s) is None
+            due = self._due(new, s, r, new.marks[f"{s}:{r}"], held, prices.get(s), today)
+            if r != "trailing":
+                unknown = due is None
+            if changed and unknown:
+                raise ValueError(UNKNOWN)
+            if due:
+                pairs.append((s, r))
+        return pairs
 
     def immediate(self, new: Settings) -> list[tuple[str, str]]:
         """The (symbol, rule) pairs that would sell as soon as `new` is switched on."""
@@ -341,7 +360,11 @@ class AutoSeller:
         if not pairs or self.engine.session.phase(now) != "continuous":
             return
         today = kst_day(now)
-        prices = self._prices(s for s, r in pairs if r == "trailing")
+        try:
+            prices = self._prices(s for s, r in pairs if r == "trailing")
+        except Exception as e:              # a network hiccup is not an engine error
+            log.warning("auto-sell could not read prices: %s", type(e).__name__)
+            prices = {}
         marks, done = dict(settings.marks), set()
         for symbol, rule in pairs:
             key = f"{symbol}:{rule}"
@@ -349,7 +372,9 @@ class AutoSeller:
                                                                 today).isoformat(),
                                       "peak": None}
             price = prices.get(symbol)
-            if rule == "trailing" and price is not None:
+            if rule == "trailing" and price is None:
+                self._record(symbol, rule, NO_PRICE)
+            elif rule == "trailing":
                 mark = {**mark, "peak": max(price, mark["peak"] or price)}
             marks[key] = mark
             if marks != settings.marks:
@@ -369,6 +394,10 @@ class AutoSeller:
         quantity = state.held(symbol) - state.open_sell_quantity(symbol)
         if quantity <= 0:
             self._record(symbol, rule, "이미 매도 주문이 걸려 있어 새로 팔지 않았습니다")
+            return
+        if any(o.symbol == symbol for o in state.open_orders("BUY")):
+            # the broker would refuse, after the protection had been taken off
+            self._record(symbol, rule, "미체결 매수 주문이 있어 팔지 않았습니다")
             return
         digest = hashlib.sha1(lot.encode()).hexdigest()[:8]
         token = f"auto-{rule}-{symbol}-{today:%Y%m%d}-{digest}"

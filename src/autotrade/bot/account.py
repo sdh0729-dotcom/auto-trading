@@ -16,7 +16,7 @@ from autotrade.bot import paths
 from autotrade.disclosure.store import write_json
 
 START = 5_000_000
-ACCOUNTS = {"ai1": "AI-1 (모델)"}
+ACCOUNTS = {"ai1": "AI-1 (모델)", "ai2": "AI-2 (모델+Claude)"}
 UNREADABLE = "AI 계좌 설정 파일을 읽을 수 없어 꺼 두었습니다"
 
 
@@ -80,6 +80,11 @@ def switch_off(name: str = "ai1") -> bool:
         return False
     save(replace(settings, on=False, from_day=None), name)
     return True
+
+
+def switch_off_all() -> bool:
+    """Every account's new buys off: what every stop does."""
+    return any([switch_off(name) for name in ACCOUNTS])
 
 
 def values(state: State, days: list[date],

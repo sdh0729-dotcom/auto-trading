@@ -271,7 +271,8 @@ table.holdings { width: 100%; border-collapse: collapse; }
 
 @media (min-width: 900px) {
   .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  main > .card#summary, main > .card#holdings { max-width: 1008px; }
+  main > .card#summary, main > .card#holdings,
+  main:has(> #holdings) > .card:not(.narrow) { max-width: 1008px; }
 }
 @media (min-width: 1100px) {
   .holdings thead { display: table-header-group; }
@@ -284,7 +285,9 @@ table.holdings { width: 100%; border-collapse: collapse; }
   .holdings td[data-label]::before { content: none; }
   .holdings th { color: var(--muted); font-size: 12px; font-weight: 600; border-bottom: 1px solid var(--line); }
   .holdings th:first-child, .holdings td.name { text-align: left; }
-  .holdings td.name > * { display: inline-block; vertical-align: middle; margin-right: 8px; }
+  .holdings td.name > * { vertical-align: middle; margin-right: 8px; }
+  .holdings td.name > .avatar { display: inline-flex; }
+  .holdings td.name > span:not(.avatar) { display: inline-block; }
   .holdings td.act:empty { display: table-cell; }
   .holdings tbody tr:first-child td { border-top: 1px solid var(--line); }
   .holdings tr.detail td { text-align: left; padding-top: 0; white-space: normal; }
@@ -297,3 +300,8 @@ table.holdings { width: 100%; border-collapse: collapse; }
   .holdings tbody tr + tr { margin: 0; padding: 0; }
   .holdings tbody tr:not(.detail) td { border-top: 1px solid var(--line); }
 }
+
+/* a link and a form side by side share the row evenly */
+.actions > a.button { flex: 1 1 0; min-width: 0; margin: 10px 0 0; }
+.actions > form { flex: 1 1 0; }
+.actions > a.button, .actions > form button { min-height: 48px; height: 48px; padding: 12px; }

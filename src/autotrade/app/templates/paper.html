@@ -35,7 +35,7 @@
         <td data-label="평균 단가">{{ h.avg_price|price("KRW") }}</td>
         <td data-label="현재가">{{ h.price|price("KRW") }}</td>
         <td data-label="평가금액">{{ h.value|won }}</td>
-        <td data-label="평가손익">{% set pnl = h.pnl|signed_won %}<span class="num {{ pnl[0] }}">{{ pnl[1] }}</span>{% if h.pnl_rate is not none %} <small class="num {{ pnl[0] }}">{{ (h.pnl_rate|signed_percent)[1] }}</small>{% endif %}</td>
+        <td data-label="평가손익"><span>{% set pnl = h.pnl|signed_won %}<span class="num {{ pnl[0] }}">{{ pnl[1] }}</span>{% if h.pnl_rate is not none %} <small class="num {{ pnl[0] }}">{{ (h.pnl_rate|signed_percent)[1] }}</small>{% endif %}</span></td>
         <td class="act">{% if live and h.sellable > 0 and h.status not in ("stop_unfilled", "exiting") %}<a class="sell-link" href="/orders?symbol={{ h.symbol }}&amp;side=SELL">매도</a>{% endif %}</td>
       </tr>
       <tr class="detail">

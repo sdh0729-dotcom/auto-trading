@@ -90,10 +90,14 @@ def _account(scores, panel, horizon, exit, end, account=simulate.SIGNAL, ticks=N
     result = simulate.run(scores, panel, _costs(panel, ticks), account, horizon, exit, end=end)
     if result.equity.empty:
         raise pipeline.LabError("the account never traded: check the stored data")
+    return _figures(result, account.capital)
+
+
+def _figures(result, capital: float) -> dict:
     equity = result.equity.astype(float)
-    full = np.concatenate([[account.capital], equity.to_numpy()])
+    full = np.concatenate([[capital], equity.to_numpy()])
     returns = pd.Series(full[1:] / full[:-1] - 1, index=equity.index)
-    total = float(full[-1] / account.capital - 1)
+    total = float(full[-1] / capital - 1)
     pnl = result.fills["net_pnl"].to_numpy(dtype=float)
     ended = result.fills["exit_reason"].eq("data_end").to_numpy()
     removed = load_lab().criteria.top_removed_n

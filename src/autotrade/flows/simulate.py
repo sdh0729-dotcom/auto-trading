@@ -36,7 +36,8 @@ SMALL = Account(100_000, 2, 50_000, 50_000)
 
 
 def run(scores: pd.Series, panel: Panel, costs: CostModel, account: Account, horizon: int,
-        exit: Literal["time", "bracket"], end: date | None = None) -> PortfolioResult:
+        exit: Literal["time", "bracket"], end: date | None = None,
+        stop: float = STOP_PCT, target: float = TARGET_PCT) -> PortfolioResult:
     """`scores`: (date, symbol) -> score. Trading starts the day after the first score and
     stops on `end` (default: the panel's last day)."""
     if exit not in ("time", "bracket"):
@@ -78,9 +79,9 @@ def run(scores: pd.Series, panel: Panel, costs: CostModel, account: Account, hor
         pnl = proceeds - pos["cost"]
         fills.append({"symbol": symbol, "entry_date": dates[pos["i"]],
                       "entry_price": pos["price"], "exit_date": dates[i], "exit_price": price,
-                      "exit_reason": reason, "stop_pct": STOP_PCT, "confidence": pos["score"],
+                      "exit_reason": reason, "stop_pct": stop, "confidence": pos["score"],
                       "qty": pos["qty"], "net_pnl": pnl,
-                      "net_r": pnl / (pos["qty"] * pos["price"] * STOP_PCT)})
+                      "net_r": pnl / (pos["qty"] * pos["price"] * stop)})
 
     for i in range(first, n):
         sold: set[str] = set()
@@ -88,9 +89,9 @@ def run(scores: pd.Series, panel: Panel, costs: CostModel, account: Account, hor
             price = opens[i, column[symbol]]
             if math.isnan(price):
                 continue
-            if exit == "bracket" and price <= pos["price"] * (1 - STOP_PCT):
+            if exit == "bracket" and price <= pos["price"] * (1 - stop):
                 reason = "gap_stop"
-            elif exit == "bracket" and price >= pos["price"] * (1 + TARGET_PCT):
+            elif exit == "bracket" and price >= pos["price"] * (1 + target):
                 reason = "target"
             elif i >= pos["i"] + horizon:
                 reason = "max_hold"
@@ -127,13 +128,13 @@ def run(scores: pd.Series, panel: Panel, costs: CostModel, account: Account, hor
         for symbol, pos in list(held.items()):
             j = column[symbol]
             if exit == "bracket":
-                stop = pos["price"] * (1 - STOP_PCT)
-                target = pos["price"] * (1 + TARGET_PCT)
-                if lows[i, j] <= stop:                 # NaN (halt) compares False
-                    sell(symbol, i, stop, "stop")
+                low_level = pos["price"] * (1 - stop)
+                high_level = pos["price"] * (1 + target)
+                if lows[i, j] <= low_level:            # NaN (halt) compares False
+                    sell(symbol, i, low_level, "stop")
                     continue
-                if highs[i, j] >= target:
-                    sell(symbol, i, target, "target")
+                if highs[i, j] >= high_level:
+                    sell(symbol, i, high_level, "target")
                     continue
             if i >= last_bar[j] and i < n - 1:
                 sell(symbol, i, last_close[i, j], "data_end")

@@ -85,7 +85,7 @@ BUSY_MESSAGE = "매매 엔진이 다른 곳에서 실행 중입니다"
 NOT_RUNNING = "매매 엔진이 실행 중이 아닙니다"
 WATCH_NOTE = ("모의 자동 매도는 Mac과 앱이 켜져 있을 때만 감시합니다"
               "(실전의 토스 서버 감시와 다릅니다)")
-STOP_NOTE = "−3% 손절은 지정가라 급락하면 체결되지 않거나 손실이 더 클 수 있습니다"
+STOP_NOTE = "손절은 지정가라 급락하면 체결되지 않거나 손실이 더 클 수 있습니다"
 STOP_ALERT_PREFIX = "비상 정지 중"       # the pages show the stop as a banner of its own
 RATES_CHANGED = "손절·익절 설정이 바뀌어 다시 확인해 주십시오. 주문은 보내지 않았습니다"
 QUANTITY_CHANGED = "보유 수량이 바뀌어 다시 확인해 주십시오. 주문은 보내지 않았습니다"

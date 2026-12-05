@@ -210,6 +210,28 @@ def us_validate():
     typer.echo(f"report: {us_stocks.report_path()}")
 
 
+@app.command("combined-select")
+@_expected_errors
+def combined_select():
+    """Price + flow + financial + disclosure model: choose one of two exits on train."""
+    from autotrade.study import combined
+
+    got = combined.select()
+    _show(pd.DataFrame(got["variants"]))
+    typer.echo(f"chosen: {got['setting']}")
+
+
+@app.command("combined-validate")
+@_expected_errors
+def combined_validate():
+    """Combined model: the one judgement on the valid period (cannot be repeated)."""
+    from autotrade.study import combined
+
+    got = combined.validate()
+    typer.echo("합격" if got["passed"] else "불합격")
+    typer.echo(f"report: {combined.report_path()}")
+
+
 @app.command("collect-events")
 @_expected_errors
 def collect_events(market: str = typer.Option(..., help="kr | us"),

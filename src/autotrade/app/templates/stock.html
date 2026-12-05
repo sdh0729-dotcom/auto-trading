@@ -8,6 +8,12 @@
   <p class="line"><span>현재가</span> <strong>{{ stock.price|price(stock.currency) }}</strong></p>
   {% if stock.price_at %}<p class="muted">{{ stock.price_at|kst }} 기준</p>{% endif %}
   {% if not stock.delisted %}<p><a class="button" href="/orders?symbol={{ stock.symbol }}">모의 매수</a></p>{% endif %}
+  <form method="post" action="/basket">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="symbol" value="{{ stock.symbol }}">
+    <input type="hidden" name="action" value="{{ "remove" if in_basket else "add" }}">
+    <button type="submit" class="soft">{{ "바구니에서 빼기" if in_basket else "바구니에 담기" }}</button>
+  </form>
 </section>
 
 <section class="card" id="warnings">

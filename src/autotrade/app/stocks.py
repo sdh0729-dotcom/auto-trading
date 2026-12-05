@@ -312,6 +312,28 @@ def top(client, calls: TossCalls | None = None) -> dict[str, list[dict]] | None:
                                           lambda: _read_top(client, universe))})[key]
 
 
+def watched(symbols: list[str], today, client, calls: TossCalls | None = None) -> list[dict]:
+    """Name, current price and change from the last close stored before `today`, for each
+    symbol. A value that cannot be obtained is None."""
+    prices: dict[str, Decimal | None] = {}
+    if client is not None and symbols:
+        calls = calls or _default_calls
+        key = ("watched", tuple(symbols))
+        prices = calls.run({key: lambda: {
+            item.get("symbol"): _positive(item.get("lastPrice"))
+            for item in client.get_prices(list(symbols))}})[key] or {}
+    rows = []
+    for symbol in symbols:
+        stock = lookup(symbol)
+        price = prices.get(symbol)
+        before = [v for d, v in (_closes(symbol) or []) if d < today]
+        change = (None if price is None or not before
+                  else price / Decimal(str(before[-1])) - 1)
+        rows.append({"symbol": symbol, "name": stock["name"] if stock else symbol,
+                     "price": price, "change": change})
+    return rows
+
+
 def detail(symbol: str, client, calls: TossCalls | None = None) -> dict | None:
     """One stock, or None when `symbol` is not a stored Korean stock. `price`, `warnings`,
     `closes` and `filings` are None when they could not be obtained."""

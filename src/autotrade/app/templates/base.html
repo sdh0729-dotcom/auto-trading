@@ -41,6 +41,7 @@
       <span class="long">{{ {"home": "계좌", "stocks": "검색·순위", "orders": "주문", "auto": "자동·기록"}[key] }}</span>
     </a>
     {% endfor %}
+    <a href="/basket" class="m-basket{% if sub is defined and sub == "basket" %} on{% endif %}">바구니</a>
   </nav>
   {% endif %}
   <main>

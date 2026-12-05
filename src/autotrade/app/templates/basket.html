@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}바구니{% endblock %}
+{% block content %}
+{% if error %}<div class="notice error" role="alert"><p>{{ error }}</p></div>{% endif %}
+<section class="card" id="basket">
+  <h1>관심 종목 바구니{% if rows %} <span class="count">{{ rows|length }}</span>{% endif %}</h1>
+  {% if rows is none %}
+  <p>확인 불가: 바구니 파일(basket.json)을 읽지 못했습니다.</p>
+  {% elif not rows %}
+  <p>담은 종목이 없습니다. <a href="/stocks">종목 탭</a>에서 담아 주십시오.</p>
+  {% else %}
+  <ul class="rows">
+    {% for r in rows %}
+    <li>
+      <a class="line" href="/stocks/{{ r.symbol }}">
+        <strong>{{ r.name }}</strong>
+        <span>{{ r.price|price("KRW") }}</span>
+      </a>
+      <div class="line muted">
+        <span>{{ r.symbol }}</span>
+        {% set change = r.change|signed_percent %}<span class="num {{ change[0] }}">{{ change[1] }}</span>
+      </div>
+      <div class="actions">
+        <a class="button" href="/orders?symbol={{ r.symbol }}">모의 매수</a>
+        <form method="post" action="/basket">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="symbol" value="{{ r.symbol }}">
+          <input type="hidden" name="action" value="remove">
+          <button type="submit" class="soft">빼기</button>
+        </form>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="muted">전일 대비는 저장된 직전 종가와 비교합니다. 최대 {{ limit }}종목.</p>
+  {% endif %}
+</section>
+{% endblock %}

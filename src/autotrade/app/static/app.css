@@ -39,7 +39,7 @@ nav a {
 nav a.on { color: var(--text); }
 nav a.on svg { color: var(--text); }
 nav svg { width: 22px; height: 22px; }
-nav .group, nav .long { display: none; }
+nav .group, nav .long, nav .m-basket { display: none; }
 main { padding-top: 14px; padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
 
 .card {
@@ -186,8 +186,10 @@ footer p { margin: 0; }
   nav .m-orders { order: 3; }
   nav .g-stocks { order: 4; }
   nav .m-stocks { order: 5; }
-  nav .g-auto { order: 6; }
-  nav .m-auto { order: 7; }
+  nav .m-auto { order: 8; }
+  nav a.m-basket { display: flex; order: 6; padding-left: 44px; }
+  nav .g-auto { order: 7; }
+  nav:has(.m-basket.on) .m-stocks.on { background: none; }
   main { padding-bottom: 40px; }
   .columns {
     display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);

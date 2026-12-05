@@ -25,7 +25,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from autotrade.app import history, paper_web, security, stocks
+from autotrade.app import basket, history, paper_web, security, stocks
 from autotrade.app.account import KST, LOADING, AccountCache
 from autotrade.app.charts import line_svg
 
@@ -395,7 +395,34 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
             return message(request, "종목", "종목을 찾을 수 없습니다", 404, tab="stocks")
         return page(request, "stock.html", tab="stocks", logged_in=True, stock=stock,
                     chart=line_svg(stock["closes"] or [], width=CHART_WIDTH),
-                    unknown=UNKNOWN)
+                    unknown=UNKNOWN, in_basket=stock["symbol"] in (basket.load() or []))
+
+    def basket_page(request: Request, status: int = 200, error: str | None = None):
+        symbols = basket.load()
+        today = datetime.fromtimestamp(clock(), KST).date()
+        rows = None if symbols is None else stocks.watched(symbols, today, client, toss_calls)
+        return page(request, "basket.html", status, tab="stocks", sub="basket",
+                    logged_in=True, rows=rows, error=error, limit=basket.MAX_ITEMS)
+
+    @app.get("/basket")
+    def basket_view(request: Request):
+        return basket_page(request)
+
+    @app.post("/basket")
+    async def basket_change(request: Request):
+        fields = parse_qs((await request.body()).decode("utf-8", "replace"))
+        symbol = fields.get("symbol", [""])[0]
+        change = {"add": basket.add, "remove": basket.remove}.get(fields.get("action", [""])[0])
+
+        def run():
+            if change is None:
+                return basket_page(request, 400, "알 수 없는 요청입니다")
+            refused = change(symbol)
+            if refused:
+                return basket_page(request, 400, refused)
+            return RedirectResponse("/basket", status_code=303)
+
+        return await run_in_threadpool(run)
 
     paper_web.register(app, page, clock)
 

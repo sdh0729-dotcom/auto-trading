@@ -12,7 +12,7 @@ from autotrade.app.paper import control
 from autotrade.app.paper import ledger as ledger_module
 from autotrade.app.paper.broker import PaperBroker
 from autotrade.app.paper.market import KrSession
-from autotrade.bot import account, score, trader
+from autotrade.bot import account, paths, score, trader
 from autotrade.config import load_market_raw
 from autotrade.costs.model import CostModel
 
@@ -412,3 +412,75 @@ def test_writing_a_missed_day_does_not_switch_it_back_on(world, monkeypatch, hou
         account.switch_off()
         bot._missed(stale, DAY2)
     assert not account.load()[0].on and account.load()[0].days
+
+
+# ---------------------------------------------------------------- AI-2: only Claude's picks
+
+def pick_file(symbols, asof=BEFORE, score_version=score.VERSION, prompt="pick-1"):
+    path = paths.picks_dir() / f"{asof.isoformat()}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "asof": asof.isoformat(), "score_version": score_version, "prompt_version": prompt,
+        "buys": [{"symbol": s, "reason": f"이유{s}"} for s in symbols], "skips": []}),
+        encoding="utf-8")
+
+
+def second(world):
+    led = account.ledger("ai2", clock=world.clock)
+    broker = PaperBroker(led, world.costs, world.session, clock=world.clock)
+    bot = trader.AiTrader(broker, led, world.client, world.session, world.clock, name="ai2",
+                          closes=lambda s: None)
+    world.on(bot)
+    return bot
+
+
+def test_ai2_buys_only_the_picks_in_claudes_order(world):
+    pick_file([SYMBOLS[7], SYMBOLS[2]])
+    bot = second(world)
+    bot.step()
+    assert held(bot) == sorted([SYMBOLS[7], SYMBOLS[2]])
+    bought_texts = " ".join(texts(bot, "buy"))
+    assert "Claude 선택 1번째" in bought_texts and f"이유{SYMBOLS[7]}" in bought_texts
+    assert account.load("ai2")[0].days[DAY.isoformat()] == "2종목 매수"
+    assert not account.ledger().state().positions and not account.load()[0].on
+
+
+def test_ai2_does_not_fill_up_from_the_model_ranking(world):
+    world.client.warnings[SYMBOLS[5]] = ["INVESTMENT_WARNING"]
+    pick_file([SYMBOLS[5], SYMBOLS[6]])
+    bot = second(world)
+    bot.step()
+    bot.step()
+    assert held(bot) == [SYMBOLS[6]]
+
+
+def test_ai2_may_choose_nothing(world):
+    pick_file([])
+    bot = second(world)
+    bot.step()
+    assert held(bot) == []
+    assert account.load("ai2")[0].days[DAY.isoformat()] == "Claude가 살 곳을 고르지 않았습니다"
+    world.at(10, 1)
+    bot.step()
+    assert not texts(bot, "missed")
+
+
+def test_ai2_ignores_a_name_outside_that_days_candidates(world):
+    world.score(symbols=SYMBOLS[:5])
+    pick_file([SYMBOLS[9], SYMBOLS[1]])
+    bot = second(world)
+    bot.step()
+    assert held(bot) == [SYMBOLS[1]]
+
+
+@pytest.mark.parametrize("kwargs", [None, {"asof": date(2026, 11, 30)},
+                                    {"score_version": "other"}, {"prompt": "pick-0"}])
+def test_ai2_without_a_current_pick_buys_nothing(world, kwargs):
+    if kwargs is not None:
+        pick_file(SYMBOLS[:3], **kwargs)
+    bot = second(world)
+    bot.step()
+    assert held(bot) == [] and "Claude 선택" in texts(bot, "wait")[0]
+    world.at(10, 1)
+    bot.step()
+    assert account.load("ai2")[0].days[DAY.isoformat()].startswith("놓침")

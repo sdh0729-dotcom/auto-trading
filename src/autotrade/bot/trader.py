@@ -1,7 +1,8 @@
-"""AI-1 on its own paper account (spec 2026-12-05-ai-paper-account-design.md).
+"""The AI paper accounts (spec 2026-12-05-ai-paper-account-design.md), one trader each.
 
-It buys the day's ranking from the top, up to three new names a morning, and sells on the 20th
-session. No stop or take: the emergency stop and the drawdown stop only end the buying. It
+AI-1 buys the day's ranking from the top; AI-2 buys only what Claude chose from that ranking's
+candidates (the stored pick; Claude is not called here, and a name it chose that cannot be
+bought is not replaced). Up to three new names a morning; sold on the 20th session. No stop or take: the emergency stop and the drawdown stop only end the buying. It
 only ever places market orders on the paper broker of its own ledger; the user's paper
 account is never touched. The paper engine is not used: it would add protective sells.
 
@@ -37,6 +38,8 @@ BUY_AFTER = timedelta(minutes=1)    # after the open: the validation bought at t
 BUY_FOR = timedelta(minutes=60)
 NO_TRADE_AFTER = timedelta(minutes=10)      # still no trade by then: the next name
 PERMANENT = ("stock-restricted", "insufficient-buying-power")
+PICKER = "ai2"                      # buys Claude's picks, not the ranking
+NOTHING = "Claude가 살 곳을 고르지 않았습니다"
 STOPPED = "비상 정지 중에는 AI 계좌를 켤 수 없습니다. Mac에서 해제한 뒤 켜 주십시오"
 HELD = "낙폭 정지 중이라 사지 않았습니다"
 log = logging.getLogger(__name__)
@@ -298,15 +301,36 @@ class AiTrader:
 
     # ------------------------------------------------------------ buying
     def _ranking(self, today: date) -> list[dict] | None:
+        """What may be bought today, in order: [{symbol, rank, reason?}], or None while the
+        previous session's score (AI-2: or pick) is not there."""
         previous = previous_session(self.session, today)
-        try:
-            body = json.loads((paths.scores_dir() / f"{previous.isoformat()}.json")
+
+        def read(folder) -> dict:
+            body = json.loads((folder / f"{previous.isoformat()}.json")
                               .read_text(encoding="utf-8"))
-            if body["asof"] != previous.isoformat() or body["version"] != paths.VERSION:
-                raise ValueError("another day or version")
-            return list(body["top"])
+            if body["asof"] != previous.isoformat():
+                raise ValueError("another day")
+            return body
+
+        missing = "점수"
+        try:
+            ranked = read(paths.scores_dir())
+            if ranked["version"] != paths.VERSION:
+                raise ValueError("another version")
+            if self.name != PICKER:
+                return list(ranked["top"])
+            missing = "Claude 선택"
+            chosen = read(paths.picks_dir())
+            if (chosen["score_version"] != paths.VERSION
+                    or chosen["prompt_version"] != paths.PROMPT_VERSION):
+                raise ValueError("another version")
+            candidates = {str(r["symbol"]) for r in ranked["top"]}
+            return [{"symbol": str(r["symbol"]), "rank": i, "reason": str(r["reason"])}
+                    for i, r in enumerate(chosen["buys"], 1) if str(r["symbol"]) in candidates]
         except Exception:
-            self._wait(today, "", f"{previous:%m-%d} 점수가 없어 아직 사지 않았습니다")
+            self._wait(today, "", f"{previous:%m-%d} {missing}이 없어 아직 사지 않았습니다"
+                       if missing == "Claude 선택" else
+                       f"{previous:%m-%d} {missing}가 없어 아직 사지 않았습니다")
             return None
 
     def _buy_pass(self, settings: account.Settings, today: date, now: datetime,
@@ -326,15 +350,21 @@ class AiTrader:
                 self._record(symbol, "skip", "이미 가졌거나 오늘 판 종목이라 건너뜁니다")
                 continue
             try:
-                self._buy(symbol, int(row["rank"]), today, now, opened)
+                label = (f"Claude 선택 {row['rank']}번째" if self.name == PICKER
+                         else f"{row['rank']}위")
+                self._buy(symbol, label, str(row.get("reason", "")), today, now, opened)
             except _Wait as e:
                 self._wait(today, symbol, str(e))
                 return                          # the same name first, next time
         count = len(_fills(self.ledger.state(), "BUY", today))
-        text = f"{count}종목 매수" if count else "살 수 있는 종목이 없었습니다"
+        nothing = "살 수 있는 종목이 없었습니다"
+        if self.name == PICKER and not ranking:
+            nothing = NOTHING
+            self._record("", "skip", NOTHING)
+        text = f"{count}종목 매수" if count else nothing
         self._note(days={today.isoformat(): text})
 
-    def _buy(self, symbol: str, rank: int, today: date, now: datetime,
+    def _buy(self, symbol: str, label: str, reason: str, today: date, now: datetime,
              opened: datetime) -> None:
         """Buy it, record why it is passed over, or _Wait."""
         token = f"{self.name}-buy-{symbol}-{today:%Y%m%d}"
@@ -342,7 +372,7 @@ class AiTrader:
             return
 
         def skip(why: str) -> None:
-            self._record(symbol, "skip", f"{rank}위: {why}")
+            self._record(symbol, "skip", f"{label}: {why}")
 
         try:
             warnings = feed.warning_codes(self.client.get_warnings(symbol))
@@ -384,7 +414,8 @@ class AiTrader:
             if e.code in PERMANENT:
                 return skip(e.message)
             raise _Wait(e.message) from None
-        self._record(symbol, "buy", f"{rank}위: {quantity}주 시장가 매수")
+        self._record(symbol, "buy", f"{label}: {quantity}주 시장가 매수"
+                     + (f" — {reason}" if reason else ""))
 
     def _cost(self, quantity: int, price: int) -> Decimal:
         return Decimal(quantity * price + self.broker.commission(quantity, price))

@@ -584,3 +584,53 @@ def test_stocks_page_with_a_query_does_not_ask_for_the_top(boards):
 
 def test_stocks_page_top_unknown_when_toss_fails(boards):
     assert UNKNOWN in section(page("/stocks", Toss()), "top")      # Toss has no get_stocks
+
+
+# ------------------------------------------------------------------ rankings
+def ohlcv(symbol: str, closes: list[float], volumes: list[float], start: str) -> None:
+    index = pd.date_range(start, periods=len(closes), freq="D")
+    save_daily("kr", symbol, pd.DataFrame(
+        {"open": closes, "high": closes, "low": closes, "close": closes, "volume": volumes},
+        index=index))
+
+
+@pytest.fixture
+def movers():
+    board_meta({"000001": ("오름", "KOSPI", "STOCK", True, False),
+                "000002": ("내림", "KOSDAQ", "STOCK", True, False),
+                "000003": ("멈춤", "KOSPI", "STOCK", True, False),
+                "000004": ("우선", "KOSPI", "STOCK", False, False)})
+    ohlcv("000001", [100.0, 110.0], [10, 10], "2026-03-02")
+    ohlcv("000002", [200.0, 180.0], [10, 1000], "2026-03-02")
+    ohlcv("000003", [100.0, 150.0], [10, 10], "2026-03-01")         # ends a day earlier
+    ohlcv("000004", [100.0, 150.0], [10, 10], "2026-03-02")
+
+
+def test_rankings_use_the_latest_date_only(movers):
+    got = stocks.read_rankings()
+    assert got["date"] == date(2026, 3, 3)
+    assert symbols(got["up"]) == ["000001", "000002"]
+    assert symbols(got["down"]) == ["000002", "000001"]
+    assert symbols(got["value"]) == ["000002", "000001"]
+    assert got["up"][0]["change"] == pytest.approx(0.10)
+    assert got["value"][0]["value"] == pytest.approx(180_000.0)
+
+
+def test_rankings_none_without_data():
+    assert stocks.read_rankings() is None
+    text = page("/stocks?rank=up")
+    assert UNKNOWN in section(text, "rank") or "계산 중" in section(text, "rank")
+
+
+def test_rank_page_shows_the_date(movers):
+    client = logged_in()
+    for _ in range(50):
+        text = client.get("/stocks?rank=value").text
+        if "계산 중" not in text:
+            break
+        time.sleep(0.05)
+    rank = section(text, "rank")
+    assert "2026-03-03" in rank and "종가×거래량" in rank
+    assert rank.index("내림") < rank.index("오름") and "멈춤" not in rank
+    assert 'id="top"' not in text
+    assert 'id="top"' in client.get("/stocks?rank=zzz").text

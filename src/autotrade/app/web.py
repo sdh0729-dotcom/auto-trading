@@ -197,6 +197,9 @@ class _HttpOnly:
             raise RuntimeError(f"refused ASGI scope type {scope['type']!r}")
 
 
+RANKS = {"cap": "시가총액", "up": "상승률", "down": "하락률", "value": "거래대금"}
+
+
 def real_cards(snapshot) -> dict | None:
     """The four figures of the real account, in won. Profit and purchase cost are unknown
     when any holding's is: a partial sum would look like the whole."""
@@ -372,10 +375,12 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                     unknown=UNKNOWN, later=LATER)
 
     @app.get("/stocks")
-    def stock_search(request: Request, q: str = "", board: str = ""):
+    def stock_search(request: Request, q: str = "", board: str = "", rank: str = ""):
         q = q.strip()[:stocks.MAX_QUERY]
         board = board if board in stocks.BOARDS else stocks.BOARDS[0]
-        ranked = None if q else stocks.top(client, toss_calls)
+        rank = rank if rank in RANKS else "cap"
+        ranked = None if q or rank != "cap" else stocks.top(client, toss_calls)
+        ready, moves = (False, None) if q or rank == "cap" else stocks.rankings()
         # one more than is shown, to know whether the list was cut
         results = stocks.search(q, SEARCH_SHOWN + 1)
         more = results is not None and len(results) > SEARCH_SHOWN
@@ -383,7 +388,8 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                     results=None if results is None else results[:SEARCH_SHOWN], more=more,
                     indices=stocks.indices(client, toss_calls),
                     max_query=stocks.MAX_QUERY, unknown=UNKNOWN, board=board,
-                    boards=stocks.BOARDS, top=None if ranked is None else ranked[board])
+                    boards=stocks.BOARDS, top=None if ranked is None else ranked[board],
+                    rank=rank, ranks=RANKS, ready=ready, moves=moves)
 
     # `:path`, so that a symbol with slashes gets the same answer as any other unknown one
     @app.get("/stocks/{symbol:path}")

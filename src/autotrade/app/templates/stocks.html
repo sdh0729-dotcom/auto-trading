@@ -45,6 +45,41 @@
 </section>
 
 {% if not q %}
+<p class="boards">
+  {% for key, label in ranks.items() %}
+  <a href="/stocks?rank={{ key }}"{% if key == rank %} class="on" aria-current="true"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</p>
+{% endif %}
+
+{% if not q and rank != "cap" %}
+<section class="card" id="rank">
+  <h2>{{ ranks[rank] }} 상위</h2>
+  {% if not ready %}
+  <p>계산 중입니다. 잠시 뒤 새로 고쳐 주십시오.</p>
+  {% elif moves is none %}
+  <p>{{ unknown }}: 저장된 일봉을 읽지 못했습니다.</p>
+  {% else %}
+  <p class="muted">저장된 일봉 {{ moves.date.isoformat() }} 기준 (실시간이 아닙니다). 코스피·코스닥 보통주.{% if rank == "value" %} 거래대금은 종가×거래량 추정입니다.{% endif %}</p>
+  <ul class="rows">
+    {% for s in moves[rank] %}
+    <li>
+      <a class="line" href="/stocks/{{ s.symbol }}">
+        <strong>{{ loop.index }}. {{ s.name }}</strong>
+        <span>{{ s.close|close }}</span>
+      </a>
+      <div class="line muted">
+        <span>{{ s.symbol }}{% if rank == "value" %} · {{ "{:,.0f}".format(s.value / 100000000) }}억 원{% endif %}</span>
+        {% set change = s.change|signed_percent %}<span class="num {{ change[0] }}">{{ change[1] }}</span>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if not q and rank == "cap" %}
 <section class="card" id="top">
   <h2>시가총액 상위 100</h2>
   <p class="boards">

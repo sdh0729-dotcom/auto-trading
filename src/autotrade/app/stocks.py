@@ -28,6 +28,7 @@ CACHE_S = 600.0
 INDICES = ("KOSPI", "KOSDAQ")
 BOARDS = ("KOSPI", "KOSDAQ")
 TOP_N = 100
+RANK_SHOWN = 50
 SHARES_S = 86400.0              # share counts change rarely
 WARNING_LABELS = {"LIQUIDATION_TRADING": "정리매매", "OVERHEATED": "단기과열",
                   "INVESTMENT_WARNING": "투자경고", "INVESTMENT_RISK": "투자위험",
@@ -52,6 +53,7 @@ def clear_cache() -> None:
     with _cache_lock:
         _cache.clear()
     _toss_cache.clear()
+    _rankings.clear()
 
 
 def _cached(name: str, read: Callable):
@@ -310,6 +312,72 @@ def top(client, calls: TossCalls | None = None) -> dict[str, list[dict]] | None:
     key = ("top", data_root())
     return calls.run({key: lambda: _fresh(key, CACHE_S,
                                           lambda: _read_top(client, universe))})[key]
+
+
+# ---------------------------------------------------------------- change and traded value
+_rankings: dict = {}                        # data root -> (read at, value)
+_ranking_now: set = set()
+_ranking_lock = threading.Lock()
+
+
+def read_rankings() -> dict | None:
+    """From the stored daily bars of the listed common shares: {"date", "up", "down",
+    "value"}, each at most RANK_SHOWN. Only stocks whose last bar is on the latest stored
+    date count: an older one is not today's move. None without anything to rank."""
+    try:
+        universe = _read_boards()
+    except Exception as e:
+        log.warning("reading stored stocks failed: %s", type(e).__name__)
+        return None
+    rows = []
+    for symbol, stock in universe.items():
+        try:
+            bars = load_bars("kr", symbol)
+            if bars is None or len(bars) < 2:
+                continue
+            last = bars.sort_index().tail(2)
+            (before, close), volume = last["close"].astype(float), float(last["volume"].iloc[-1])
+        except Exception:                   # one unreadable file does not hide the others
+            continue
+        if not all(math.isfinite(v) for v in (before, close, volume)) or min(before, close) <= 0:
+            continue
+        rows.append({"symbol": symbol, "name": stock["name"], "day": last.index[-1].date(),
+                     "close": close, "change": close / before - 1, "value": close * volume})
+    if not rows:
+        return None
+    day = max(r["day"] for r in rows)
+    rows = [r for r in rows if r["day"] == day]
+
+    def best(key: Callable) -> list[dict]:
+        return sorted(rows, key=lambda r: (key(r), r["symbol"]))[:RANK_SHOWN]
+
+    return {"date": day, "up": best(lambda r: -r["change"]), "down": best(lambda r: r["change"]),
+            "value": best(lambda r: -r["value"])}
+
+
+def rankings() -> tuple[bool, dict | None]:
+    """(ready, read_rankings()). Thousands of files are read, so it runs in the background,
+    once at a time, and is kept CACHE_S seconds; until the first answer it is not ready."""
+    key = data_root()
+    with _ranking_lock:
+        entry = _rankings.get(key)
+        stale = entry is None or _now() - entry[0] >= CACHE_S
+        if stale and key not in _ranking_now:
+            _ranking_now.add(key)
+            threading.Thread(target=_rank, args=(key,), daemon=True, name="rankings").start()
+    return (False, None) if entry is None else (True, entry[1])
+
+
+def _rank(key) -> None:
+    value = None
+    try:
+        value = read_rankings()
+    except Exception as e:
+        log.warning("ranking stored prices failed: %s", type(e).__name__)
+    finally:
+        with _ranking_lock:
+            _rankings[key] = (_now(), value)
+            _ranking_now.discard(key)
 
 
 def watched(symbols: list[str], today, client, calls: TossCalls | None = None) -> list[dict]:

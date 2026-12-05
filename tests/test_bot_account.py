@@ -59,7 +59,7 @@ def test_value_by_day_from_the_fills_and_stored_closes(tmp_path):
     order("BUY", 5, 10_000, DAY, "a")          # 10,010 each + 8 commission
     order("SELL", 2, 11_000, DAY2, "b")         # 10,990 each - 7 commission - tax
     state = env.led.state()
-    sold = 2 * 10_990 - sum(f[3] + f[4] for f in state.fill_ids.values()
+    sold = 2 * 10_990 - sum(float(f[3]) + float(f[4]) for f in state.fill_ids.values()
                             if state.orders[f[0]].side == "SELL")
     closes = pd.Series([10_500.0], index=[pd.Timestamp(DAY)])        # none stored for DAY2
     got = account.values(state, [date(2026, 12, 1), DAY, DAY2], lambda s: closes)

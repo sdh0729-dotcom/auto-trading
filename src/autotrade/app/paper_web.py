@@ -17,6 +17,7 @@ import logging
 import re
 import secrets
 import threading
+import time
 from datetime import datetime
 from decimal import Decimal
 from typing import Callable
@@ -34,7 +35,7 @@ from autotrade.app.paper.engine import (NOT_RUNNING, STOP_ALERT_PREFIX, STOP_NOT
                                         WATCH_NOTE, Result, load_exit_rates)
 from autotrade.app.paper.ledger import KST, Ledger, LedgerError, client_order_id_for, kst_day
 from autotrade.app.paper.limits import STATUS_LABELS, load_limits
-from autotrade.app.paper.market import tick_size
+from autotrade.app.paper.market import tick_size, tick_table
 
 NOTES = (STOP_NOTE, WATCH_NOTE)
 PAPER_ROOTS = ("/paper", "/orders", "/auto", "/ai")
@@ -396,9 +397,26 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
     AMOUNT_HINTS = (100_000, 500_000, 1_000_000)
     FOUND_SHOWN = 12
 
+    seen_markets: dict[str, tuple[float, dict]] = {}
+    MARKET_FRESH_S = 5.0
+
     def market_view(symbol: str, state) -> dict:
-        """Today's market numbers of `symbol` for the order screen. Each read may fail on
-        its own: what was not read is None and shown as unknown."""
+        """Today's market numbers of `symbol` for the order screen, kept a few seconds so a
+        refused review or a refresh does not ask Toss again. Each read may fail on its own:
+        what was not read is None and shown as unknown."""
+        with lock:
+            kept = seen_markets.get(symbol)
+        if kept is not None and time.monotonic() - kept[0] < MARKET_FRESH_S:
+            return dict(kept[1])
+        info = read_market(symbol)
+        with lock:
+            seen_markets[symbol] = (time.monotonic(), info)
+            for old in [k for k, (at, _) in seen_markets.items()
+                        if time.monotonic() - at >= MARKET_FRESH_S]:
+                del seen_markets[old]
+        return dict(info)
+
+    def read_market(symbol: str) -> dict:
         client = app.state.client
         calls = {}
         if client is not None:
@@ -440,7 +458,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return out
 
     def order_page(request: Request, symbol: str, status: int = 200, error: str | None = None,
-                   side: str = "BUY", q: str = ""):
+                   side: str = "BUY", q: str = "", entered: dict | None = None):
         state, broken = state_or_error()
         stock = stocks.lookup(symbol)
         unknown = bool(symbol) and stock is None
@@ -451,7 +469,9 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                    "side": "SELL" if side == "SELL" else "BUY", "q": q[:stocks.MAX_QUERY],
                    "pending": None if state is None else pending_view(state),
                    "market": None, "holding": None, "cash": None, "hints": [], "tick": None,
-                   "fee": 0.0, "sellable": 0, "chart_day": "", "chart_min": "",
+                   "fee": 0.0, "sellable": 0, "chart_day": "", "chart_min": "", "ticks": "",
+                   "entered": {k: v for k, v in (entered or {}).items()
+                               if k in ("amount", "quantity", "price", "order_type")},
                    "picker": not orderable, "found": None, "held": [], "wanted": []}
         if orderable:
             market = market_view(symbol, state)
@@ -470,6 +490,10 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                 else tick_size(Decimal(price or market["prev_close"]),
                                engine.broker.product(symbol)),
                 fee=fee_rate(engine),
+                ticks="" if engine is None else ",".join(
+                    f"{upper}:{tick}" if upper is not None
+                    else f"max:{tick}" for upper, tick in
+                    tick_table(engine.broker.product(symbol))),
                 hints=[] if cash is None else amount_hints(engine, symbol, price, cash),
                 chart_day=charts.line_svg(market["daily"]),
                 chart_min=charts.series_svg(market["minute"]))
@@ -532,12 +556,13 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return {"kind": kind, "symbol": symbol, "side": side, "qty": qty,
                 "order_type": order_type, "price": price}
 
-    def with_amount(engine, fields: dict[str, str]) -> dict[str, str]:
+    def with_amount(engine, fields: dict[str, str]) -> tuple[dict[str, str], int | None]:
         """A buy given as an amount (and no quantity): the most shares whose cost,
-        commission and slippage included, stays within the amount."""
+        commission and slippage included, stays within the amount. Also the price it was
+        worked out at, which the review then uses too (it is read only once)."""
         raw = fields.get("amount", "").strip()
         if fields.get("quantity", "").strip() or not raw or fields.get("kind") != "order":
-            return fields
+            return fields, None
         if fields.get("side") != "BUY":
             raise Invalid("금액으로는 매수만 할 수 있습니다. 매도는 수량을 넣어 주십시오")
         if not PRICE_RE.fullmatch(raw) or int(raw.replace(",", "")) <= 0:
@@ -556,13 +581,14 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                                      quote_now)["total"], amount)
         if qty < 1:
             raise Invalid("금액이 1주 값보다 작습니다")
-        return {**fields, "quantity": str(qty)}
+        fixed = {"price": str(price)} if probe["order_type"] == "LIMIT" else {}
+        return {**fields, **fixed, "quantity": str(qty)}, quote_now
 
     def prepare(engine, fields: dict[str, str]) -> tuple[dict, dict, int | None]:
-        fields = with_amount(engine, fields)
+        fields, read = with_amount(engine, fields)
         order = validated(fields)
         symbol = order["symbol"]
-        quote = prices([symbol]).get(symbol)
+        quote = read if read is not None else prices([symbol]).get(symbol)
         if order["order_type"] == "MARKET":
             if quote is None:
                 raise Invalid("현재가를 받지 못해 예상 금액을 계산할 수 없습니다. 잠시 뒤 다시 "
@@ -577,6 +603,11 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                 raise Invalid(f"가격이 호가 단위({tick:,}원)에 맞지 않습니다")
         estimate = engine.preview(symbol, order["side"], order["qty"], order["order_type"],
                                   order["price"], quote)
+        amount = fields.get("amount", "").strip()
+        if (order["side"] == "BUY" and PRICE_RE.fullmatch(amount)
+                and estimate["total"] > int(amount.replace(",", ""))):
+            raise Invalid(f"예상 필요 금액 {estimate['total']:,}원이 입력한 금액을 넘습니다. "
+                          "수량을 줄이거나 수량을 비우고 금액만 넣어 주십시오")
         return order, estimate, quote
 
     @app.post("/orders/review")
@@ -592,7 +623,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                 state = engine.ledger.state()
             except Invalid as e:
                 return order_page(request, fields.get("symbol", ""), 400, str(e),
-                                  side=fields.get("side", ""))
+                                  side=fields.get("side", ""), entered=fields)
             except LedgerError:
                 return order_page(request, "", 409, "모의 장부를 읽을 수 없어 주문을 받을 수 없습니다")
             token = secrets.token_urlsafe(24)

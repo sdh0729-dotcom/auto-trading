@@ -72,15 +72,15 @@ def summarize(daily_page, minute_page, limits, price: int | None, today: date) -
     return out
 
 
-def quantity_for(total: Callable[[int], int | float], amount: int) -> int:
-    """The largest quantity whose `total(quantity)` (commission included) is at most
-    `amount`; 0 when not even one share fits."""
+MOST_SHARES = 999_999           # what one order may hold (the form's six digits)
+
+
+def quantity_for(total: Callable[[int], int | float], amount: int, cap: int = MOST_SHARES) -> int:
+    """The largest quantity (at most `cap`) whose `total(quantity)` (commission included) is
+    at most `amount`; 0 when not even one share fits."""
     if amount <= 0 or total(1) > amount:
         return 0
-    low, high = 1, 1
-    while total(high * 2) <= amount and high < 10_000_000:
-        high *= 2
-    low, high = high, high * 2
+    low, high = 1, cap + 1                  # total(low) fits; total(high) is not tried
     while high - low > 1:
         mid = (low + high) // 2
         low, high = (mid, high) if total(mid) <= amount else (low, mid)

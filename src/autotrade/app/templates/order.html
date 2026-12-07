@@ -95,11 +95,10 @@
 {% endif %}
 
 {% if live %}
-{% if stock.delisted %}{% endif %}
 <section class="card" id="order">
   <h1>모의 주문</h1>
   <form method="post" action="/orders/review" id="orderform"
-        data-price="{{ m.price or '' }}" data-tick="{{ tick or '' }}" data-fee="{{ fee }}"
+        data-price="{{ m.price or '' }}" data-tick="{{ tick or '' }}" data-ticks="{{ ticks }}" data-fee="{{ fee }}"
         data-cash="{{ cash|int if cash is not none else '' }}" data-sellable="{{ sellable }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="kind" value="order">
@@ -109,18 +108,18 @@
       <label><input type="radio" name="side" value="SELL"{% if side == "SELL" %} checked{% endif %}> 매도</label>
     </div>
     <div class="choices">
-      <label><input type="radio" name="order_type" value="LIMIT" checked> 지정가</label>
-      <label><input type="radio" name="order_type" value="MARKET"> 시장가</label>
+      <label><input type="radio" name="order_type" value="LIMIT"{% if entered.order_type != "MARKET" %} checked{% endif %}> 지정가</label>
+      <label><input type="radio" name="order_type" value="MARKET"{% if entered.order_type == "MARKET" %} checked{% endif %}> 시장가</label>
     </div>
     <label for="price">가격(원) · 비우면 현재가{% if tick %} · 호가 단위 {{ tick }}원{% endif %}</label>
     <div class="stepper">
       <button type="button" class="soft js-only" data-step="-1" aria-label="가격 내리기">−</button>
-      <input id="price" name="price" inputmode="numeric" autocomplete="off" value="{{ m.price if m.price else '' }}">
+      <input id="price" name="price" inputmode="numeric" autocomplete="off" value="{{ entered.price if 'price' in entered else (m.price if m.price else '') }}">
       <button type="button" class="soft js-only" data-step="1" aria-label="가격 올리기">＋</button>
     </div>
     <label for="amount">금액(원) · 수량을 비우면 이 금액 안에서 살 수 있는 만큼 삽니다</label>
-    <input id="amount" name="amount" inputmode="numeric" autocomplete="off" placeholder="예: 500,000">
-    <p class="muted" id="hints">{% if hints %}지금 사면: {% for h in hints %}{{ (h.amount // 10000) }}만 원 → {{ h.qty }}주{% if not loop.last %} · {% endif %}{% endfor %}{% elif m.price is none %}금액별 수량은 현재가를 받으면 표시됩니다{% else %}예수금이 10만 원보다 적어 금액별 수량을 표시하지 않습니다{% endif %}</p>
+    <input id="amount" name="amount" inputmode="numeric" autocomplete="off" placeholder="예: 500,000" value="{{ entered.amount or '' }}">
+    <p class="muted" id="hints">{% if hints %}지금 사면: {% for h in hints %}{{ (h.amount // 10000) }}만 원 → {{ h.qty }}주{% if not loop.last %} · {% endif %}{% endfor %}{% elif m.price is none %}금액별 수량은 현재가를 받으면 표시됩니다{% elif cash is not none and cash < 100000 %}예수금이 10만 원보다 적어 금액별 수량을 표시하지 않습니다{% else %}이 가격에서는 10만 원으로 1주도 살 수 없습니다{% endif %}</p>
     <div class="quick js-only">
       <button type="button" class="soft" data-amount="100000">10만</button>
       <button type="button" class="soft" data-amount="500000">50만</button>
@@ -129,7 +128,7 @@
       <button type="button" class="soft" data-all="1">전량</button>
     </div>
     <label for="quantity">수량(주){% if sellable %} · 매도 가능 {{ sellable }}주{% endif %}</label>
-    <input id="quantity" name="quantity" inputmode="numeric" maxlength="6" autocomplete="off">
+    <input id="quantity" name="quantity" inputmode="numeric" maxlength="6" autocomplete="off" value="{{ entered.quantity or '' }}">
     <p class="line"><span>예수금</span><strong>{{ cash|won }}</strong></p>
     <p class="muted" id="estimate" aria-live="polite"></p>
     <button type="submit">주문 확인</button>

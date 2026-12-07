@@ -1,6 +1,7 @@
 """Small inline SVG charts: no script, no external file (the pages allow neither)."""
 from __future__ import annotations
 
+import html
 import math
 from datetime import date
 
@@ -23,7 +24,7 @@ def line_svg(points: list[tuple[date, float]], width: int = 600, height: int = 1
 
 def series_svg(points: list[tuple[str, float]], width: int = 600, height: int = 180) -> str:
     """Like `line_svg`, with a text label (a date, a time of day) for each point."""
-    usable = [(day, float(v)) for day, v in points if math.isfinite(v)]
+    usable = [(html.escape(str(day)), float(v)) for day, v in points if math.isfinite(v)]
     if len(usable) < 2:
         return ""
     values = [v for _, v in usable]

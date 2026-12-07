@@ -96,6 +96,12 @@ def _product(product: str) -> str:
     return product if product in PRODUCTS else "stock"
 
 
+def tick_table(product: str) -> list[tuple[int | None, int]]:
+    """(upper bound or None, tick) of each price band, lowest first."""
+    return [(None if upper is None else int(upper), tick)
+            for upper, tick in _tick_tables()[_product(product)]]
+
+
 def tick_size(price: Decimal, product: str) -> int:
     """Tick (whole won) at `price` for `product` (unknown product -> stock table)."""
     for upper, tick in _tick_tables()[_product(product)]:

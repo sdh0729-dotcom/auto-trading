@@ -215,3 +215,73 @@ def test_with_little_cash_the_hints_say_why(env, web):
     web.order(quantity="4")
     text = web.get(f"/orders?symbol={STOCK}")
     assert "예수금이 10만 원보다 적어" in text.split('id="hints"')[1].split("</p>")[0]
+
+
+# ---------------------------------------------------------------- after the review
+def test_an_amount_next_to_a_quantity_that_costs_more_is_refused(env, web):
+    """What a script that filled the quantity from an old price would send."""
+    r = web.review(quantity="5", amount="50,050", order_type="MARKET", price="")
+    assert r.status_code == 400 and "금액을 넘" in r.text and not orders(env)
+    r = web.review(quantity="4", amount="50,050", order_type="MARKET", price="")
+    assert r.status_code == 200                          # 40,040 + fee: within the amount
+
+
+def test_the_price_is_read_once_for_an_amount(env, web):
+    """A price that moves while the order is worked out cannot make it dearer than asked."""
+    real = env.client.get_prices
+    seen = []
+
+    def climbing(symbols):
+        seen.append(1)
+        env.client.price[STOCK] = 10_000 + 500 * (len(seen) - 1)
+        return real(symbols)
+
+    env.client.get_prices = climbing
+    r = web.review(quantity="", amount="50,010", order_type="LIMIT", price="")
+    assert r.status_code == 200 and len(seen) == 1
+    assert "5주" in r.text and "50,008원" in r.text
+
+
+def test_the_script_only_shows_an_estimate_and_leaves_the_quantity_to_the_server():
+    from pathlib import Path
+    js = Path("src/autotrade/app/static/order.js").read_text(encoding="utf-8")
+    assert "qty.value = q" not in js and "qty.value = String(q)" not in js.replace(
+        "sellable", "")
+
+
+def test_a_refused_review_keeps_what_was_typed(env, web):
+    r = web.review(quantity="", amount="10,000", order_type="LIMIT", price="10,000")
+    assert r.status_code == 400
+    assert re.search(r'name="amount"[^>]*value="10,000"', r.text)
+    assert re.search(r'name="price"[^>]*value="10,000"', r.text)
+
+
+def test_a_refused_review_does_not_ask_toss_again_for_the_whole_page(env, web):
+    web.get(f"/orders?symbol={STOCK}")
+    before = len([c for c in env.client.calls if c[0] == "candles"])
+    web.review(quantity="", amount="abc")
+    web.get(f"/orders?symbol={STOCK}")
+    assert len([c for c in env.client.calls if c[0] == "candles"]) == before
+
+
+def test_when_nothing_can_be_bought_with_the_hint_amounts_it_says_so(env, web):
+    env.client.price[STOCK] = 500_000
+    env.client.limits[STOCK] = (400_000, 700_000)
+    hints = web.get(f"/orders?symbol={STOCK}").split('id="hints"')[1].split("</p>")[0]
+    assert "1주도 살 수 없습니다" in hints
+
+
+def test_the_script_knows_the_tick_of_every_price_band(env, web):
+    form = re.search(r'<form[^>]*id="orderform"[^>]*>', web.get(f"/orders?symbol={STOCK}")).group(0)
+    ticks = re.search(r'data-ticks="([^"]*)"', form).group(1)
+    assert "2000:1" in ticks and "50000:50" in ticks and ticks.endswith(":1000")
+
+
+def test_the_quantity_has_a_ceiling():
+    assert quote.quantity_for(lambda n: n, 10 ** 9, cap=999_999) == 999_999
+    assert quote.quantity_for(lambda n: n, 10 ** 9) == 999_999
+
+
+def test_chart_labels_are_escaped():
+    svg = charts.series_svg([("<b>", 1.0), ("a&b", 2.0)])
+    assert "<b>" not in svg and "&lt;b&gt;" in svg and "a&amp;b" in svg

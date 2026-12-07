@@ -40,6 +40,14 @@ PAPER_CASH = "100,000원"
 REFRESH = 'http-equiv="refresh"'
 PAPER_PAGES = ("/paper", "/paper/stop", "/orders", f"/orders?symbol={STOCK}", "/auto",
                "/orders/result/nothing")
+OWN_SCRIPT = '<script src="/static/order.js" defer></script>'
+
+
+def no_foreign_script(text):
+    """The order screen's own script file is the only one; nothing else runs."""
+    return "<script" not in text.replace(OWN_SCRIPT, "")
+
+
 CSRF_RE = re.compile(r'name="csrf" value="([^"]*)"')
 TOKEN_RE = re.compile(r'name="token" value="([^"]*)"')
 
@@ -185,7 +193,7 @@ def test_order_form_prefills_the_current_price_with_limit_as_default(web):
     assert not re.search(r'value="MARKET"[^>]*checked', text)
     assert 'value="BUY"' in text and 'value="SELL"' in text
     assert STOP_NOTE in text and WATCH_NOTE in text
-    assert REFRESH not in text and "<script" not in text
+    assert REFRESH not in text and no_foreign_script(text)
 
 
 def test_review_shows_the_estimate_and_places_nothing(env, web):
@@ -397,7 +405,7 @@ def test_every_paper_page_shows_the_paper_badge_and_the_real_ones_do_not(env, we
         text = web.get(path)
         assert PAPER_BADGE in text and REAL_BADGE not in text, path
         assert STOP_NOTE in text and WATCH_NOTE in text, path
-        assert "<script" not in text and REAL_TOTAL not in text, path
+        assert no_foreign_script(text) and REAL_TOTAL not in text, path
     assert web.real.calls == 0                        # paper pages never read the account
     for path in ("/", "/stocks", f"/stocks/{STOCK}"):
         text = web.get(path)
@@ -764,7 +772,7 @@ def test_names_are_escaped_everywhere(env, web):
     texts += [web.get("/paper"), web.get("/orders"), web.get("/auto"),
               web.get(f'/orders?symbol=%22%3E{EVIL}')]
     for text in texts:
-        assert "<script" not in text
+        assert no_foreign_script(text) and "<script>alert(1)" not in text
     assert "&lt;script&gt;" in texts[0] and "&lt;script&gt;" in texts[2]
 
 

@@ -314,3 +314,21 @@ label.check { display: flex; align-items: center; gap: 10px; min-height: 40px; m
 label.check input { width: 20px; height: 20px; min-height: 0; margin: 0; padding: 0; flex: none; }
 .switches button { margin-top: 12px; }
 #autobuy h2 { margin-top: 24px; }
+
+/* the order screen */
+.stock-name { font-size: 18px; }
+.price-now { font-size: 34px; line-height: 1.2; font-weight: 800; letter-spacing: -0.6px; margin: 4px 0 0; }
+.figures { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.figures .line { font-size: 14px; }
+.figures .line > span:first-child { color: var(--muted); }
+.stepper { display: flex; gap: 8px; align-items: stretch; }
+.stepper input { flex: 1; min-width: 0; text-align: center; font-size: 18px; font-weight: 700; }
+.stepper button { width: 52px; margin: 0; flex: none; font-size: 22px; }
+.quick { display: flex; gap: 6px; margin: 4px 0 10px; }
+.quick button { flex: 1; margin: 0; padding: 8px 0; min-height: 40px; font-size: 14px; }
+.js-only { display: none; }
+body.js .js-only { display: flex; }
+body.js .stepper .js-only { display: block; }
+#order .actions-note { margin-top: 6px; }
+.num.up { color: var(--up); }
+.num.down { color: var(--down); }

@@ -18,6 +18,11 @@ def line_svg(points: list[tuple[date, float]], width: int = 600, height: int = 1
     last date and the lowest and highest value. Fewer than two usable points: "".
 
     The result is markup to be inserted as is; it is built from numbers and dates only."""
+    return series_svg([(day.isoformat(), v) for day, v in points], width, height)
+
+
+def series_svg(points: list[tuple[str, float]], width: int = 600, height: int = 180) -> str:
+    """Like `line_svg`, with a text label (a date, a time of day) for each point."""
     usable = [(day, float(v)) for day, v in points if math.isfinite(v)]
     if len(usable) < 2:
         return ""
@@ -32,7 +37,7 @@ def line_svg(points: list[tuple[date, float]], width: int = 600, height: int = 1
         return TOP + span * (high - value) / (high - low)
 
     line = " ".join(f"{PAD + i * step:.1f},{y(v):.1f}" for i, v in enumerate(values))
-    first, last = usable[0][0].isoformat(), usable[-1][0].isoformat()
+    first, last = usable[0][0], usable[-1][0]
     # one invisible column per point; app.css shows its mark and readout on hover or tap
     readouts = "".join(
         f'<g class="pt" tabindex="-1">'
@@ -42,7 +47,7 @@ def line_svg(points: list[tuple[date, float]], width: int = 600, height: int = 1
         f'y1="{TOP}" y2="{TOP + span:.1f}"/>'
         f'<circle class="dot" cx="{PAD + i * step:.1f}" cy="{y(v):.1f}" r="4"/>'
         f'<text class="tip" x="{width - PAD}" y="14" text-anchor="end">'
-        f'{day.isoformat()} · {_label(v)}원</text></g>'
+        f'{day} · {_label(v)}원</text></g>'
         for i, (day, v) in enumerate(usable))
     return (
         f'<svg class="chart" viewBox="0 0 {width} {height}" width="100%" role="img" '

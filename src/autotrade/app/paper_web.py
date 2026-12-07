@@ -27,7 +27,7 @@ from fastapi.responses import RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from autotrade.app import basket as basket_store
-from autotrade.app import stocks
+from autotrade.app import charts, quote, stocks
 from autotrade.app.paper import auto as autosell
 from autotrade.app.paper import auto_buy, control, feed
 from autotrade.app.paper.engine import (NOT_RUNNING, STOP_ALERT_PREFIX, STOP_NOTE,
@@ -393,20 +393,101 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return finished(await run_in_threadpool(engine.answer_out_of_range, symbol, False, ""))
 
     # ------------------------------------------------------------ 주문
+    AMOUNT_HINTS = (100_000, 500_000, 1_000_000)
+    FOUND_SHOWN = 12
+
+    def market_view(symbol: str, state) -> dict:
+        """Today's market numbers of `symbol` for the order screen. Each read may fail on
+        its own: what was not read is None and shown as unknown."""
+        client = app.state.client
+        calls = {}
+        if client is not None:
+            calls = {("price", symbol): lambda: feed.prices(client.get_prices([symbol]),
+                                                             [symbol]).get(symbol),
+                     ("daily", symbol): lambda: client.get_candles(
+                         symbol, "1d", count=quote.DAILY_SHOWN),
+                     ("minute", symbol): lambda: client.get_candles(
+                         symbol, "1m", count=quote.MINUTES_SHOWN),
+                     ("limits", symbol): lambda: client.get_price_limits(symbol),
+                     ("warnings", symbol): lambda: stocks._read_warnings(client, symbol)}
+        got = toss.run(calls) if calls else {}
+        price = got.get(("price", symbol))
+        info = quote.summarize(got.get(("daily", symbol)), got.get(("minute", symbol)),
+                               got.get(("limits", symbol)), price, kst_day(now()))
+        info["price"], info["warnings"] = price, got.get(("warnings", symbol))
+        return info
+
+    def fee_rate(engine) -> float:
+        try:
+            return float(engine.broker.costs.market.commission_rate or 0)
+        except Exception:
+            return 0.0
+
+    def amount_hints(engine, symbol: str, price: int | None, cash) -> list[dict]:
+        """What a few round amounts buy right now (a market buy, slippage and commission
+        counted), for a screen without script."""
+        if engine is None or price is None:
+            return []
+        out = []
+        for amount in AMOUNT_HINTS:
+            if amount > cash:
+                continue
+            qty = quote.quantity_for(
+                lambda n: engine.preview(symbol, "BUY", n, "MARKET", None, price)["total"],
+                amount)
+            if qty:
+                out.append({"amount": amount, "qty": qty})
+        return out
+
     def order_page(request: Request, symbol: str, status: int = 200, error: str | None = None,
-                   side: str = "BUY"):
+                   side: str = "BUY", q: str = ""):
         state, broken = state_or_error()
         stock = stocks.lookup(symbol)
-        price = prices([symbol]).get(symbol) if stock else None
         unknown = bool(symbol) and stock is None
-        return render(request, "order.html", status, symbol=symbol[:stocks.MAX_QUERY],
-                      stock=stock, unknown_symbol=unknown, price=price, error=error,
-                      ledger_error=broken, side="SELL" if side == "SELL" else "BUY",
-                      pending=None if state is None else pending_view(state))
+        orderable = stock is not None and not stock["delisted"]
+        engine, _ = live()
+        context = {"symbol": symbol[:stocks.MAX_QUERY], "stock": stock, "unknown_symbol": unknown,
+                   "error": error, "ledger_error": broken,
+                   "side": "SELL" if side == "SELL" else "BUY", "q": q[:stocks.MAX_QUERY],
+                   "pending": None if state is None else pending_view(state),
+                   "market": None, "holding": None, "cash": None, "hints": [], "tick": None,
+                   "fee": 0.0, "sellable": 0, "chart_day": "", "chart_min": "",
+                   "picker": not orderable, "found": None, "held": [], "wanted": []}
+        if orderable:
+            market = market_view(symbol, state)
+            price = market["price"]
+            held = None if state is None else state.positions.get(symbol)
+            cash = None if state is None else state.cash
+            context.update(
+                market=market, cash=cash,
+                holding=None if held is None else {
+                    "qty": held.qty, "avg": held.avg_price,
+                    "pnl": None if price is None or engine is None else
+                    engine.cost_rates.sell_net(symbol, held.qty, Decimal(price)) - held.cost},
+                sellable=0 if held is None or state is None
+                else held.qty - state.open_sell_quantity(symbol),
+                tick=None if engine is None or not (price or market["prev_close"])
+                else tick_size(Decimal(price or market["prev_close"]),
+                               engine.broker.product(symbol)),
+                fee=fee_rate(engine),
+                hints=[] if cash is None else amount_hints(engine, symbol, price, cash),
+                chart_day=charts.line_svg(market["daily"]),
+                chart_min=charts.series_svg(market["minute"]))
+        else:
+            if q:
+                found = stocks.search(q, FOUND_SHOWN + 1)
+                context["found"] = None if found is None else [
+                    s for s in found if not s["delisted"]][:FOUND_SHOWN]
+            if state is not None:
+                context["held"] = [{"symbol": s, "name": _name(s), "qty": p.qty}
+                                   for s, p in sorted(state.positions.items())]
+            context["wanted"] = [{"symbol": s, "name": _name(s)}
+                                 for s in (basket_store.load() or [])]
+        return render(request, "order.html", status, **context)
 
     @app.get("/orders")
-    def orders(request: Request, symbol: str = "", side: str = ""):
-        return order_page(request, symbol.strip().upper(), side=side)
+    def orders(request: Request, symbol: str = "", side: str = "", q: str = ""):
+        return order_page(request, symbol.strip().upper(), side=side, q=q.strip())
 
     def validated(fields: dict[str, str]) -> dict:
         """What the confirm will send: {kind, symbol, side, qty, order_type, price}."""
@@ -451,7 +532,34 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return {"kind": kind, "symbol": symbol, "side": side, "qty": qty,
                 "order_type": order_type, "price": price}
 
+    def with_amount(engine, fields: dict[str, str]) -> dict[str, str]:
+        """A buy given as an amount (and no quantity): the most shares whose cost,
+        commission and slippage included, stays within the amount."""
+        raw = fields.get("amount", "").strip()
+        if fields.get("quantity", "").strip() or not raw or fields.get("kind") != "order":
+            return fields
+        if fields.get("side") != "BUY":
+            raise Invalid("금액으로는 매수만 할 수 있습니다. 매도는 수량을 넣어 주십시오")
+        if not PRICE_RE.fullmatch(raw) or int(raw.replace(",", "")) <= 0:
+            raise Invalid("금액은 원 단위 숫자로 넣어 주십시오")
+        amount = int(raw.replace(",", ""))
+        probe = validated({**fields, "quantity": "1"})
+        quote_now = prices([probe["symbol"]]).get(probe["symbol"])
+        if probe["order_type"] == "MARKET" and quote_now is None:
+            raise Invalid("현재가를 받지 못해 금액을 수량으로 바꿀 수 없습니다. 수량을 넣어 주십시오")
+        price = probe["price"] or quote_now
+        if price is None:
+            raise Invalid("현재가를 받지 못했습니다. 가격을 직접 넣어 주십시오")
+        qty = quote.quantity_for(
+            lambda n: engine.preview(probe["symbol"], "BUY", n, probe["order_type"],
+                                     None if probe["order_type"] == "MARKET" else price,
+                                     quote_now)["total"], amount)
+        if qty < 1:
+            raise Invalid("금액이 1주 값보다 작습니다")
+        return {**fields, "quantity": str(qty)}
+
     def prepare(engine, fields: dict[str, str]) -> tuple[dict, dict, int | None]:
+        fields = with_amount(engine, fields)
         order = validated(fields)
         symbol = order["symbol"]
         quote = prices([symbol]).get(symbol)

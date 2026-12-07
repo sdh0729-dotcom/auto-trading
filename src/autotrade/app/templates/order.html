@@ -1,42 +1,147 @@
 {% extends "base.html" %}
-{% block title %}모의 주문{% endblock %}
+{% block title %}{% if stock and not picker %}{{ stock.name }} 주문{% else %}모의 주문{% endif %}{% endblock %}
 {% block content %}
 {% include "_paper_status.html" %}
 {% if error %}<div class="notice error" role="alert"><p>{{ error }}</p></div>{% endif %}
 
+{% if picker %}
+<section class="card" id="pick">
+  <h1>어떤 종목을 살까요?</h1>
+  {% if unknown_symbol %}<p class="error">종목을 찾을 수 없습니다. 이름이나 코드로 다시 찾아 주십시오</p>{% endif %}
+  {% if stock and stock.delisted %}<p class="error">상장폐지된 종목은 주문할 수 없습니다</p>{% endif %}
+  <form method="get" action="/orders" role="search">
+    <label for="q">종목 이름 또는 코드</label>
+    <input type="search" id="q" name="q" value="{{ q }}" maxlength="20" autocomplete="off" placeholder="예: 삼성전자">
+    <button type="submit">찾기</button>
+  </form>
+</section>
+
+{% if q %}
+<section class="card" id="found">
+  <h2>검색 결과</h2>
+  {% if found is none %}<p>확인 불가: 저장된 종목 목록을 읽지 못했습니다</p>
+  {% elif not found %}<p>검색 결과가 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for s in found %}
+    <li><a class="line" href="/orders?symbol={{ s.symbol }}"><strong>{{ s.name }}</strong> <span class="muted">{{ s.symbol }}</span></a></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if held %}
+<section class="card" id="held">
+  <h2>보유 종목</h2>
+  <ul class="rows">
+    {% for s in held %}
+    <li class="line">
+      <a href="/orders?symbol={{ s.symbol }}"><strong>{{ s.name }}</strong>&nbsp;<span class="muted">{{ s.symbol }} · {{ s.qty|shares }}</span></a>
+      <a class="side-tag sell" href="/orders?symbol={{ s.symbol }}&amp;side=SELL">매도</a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if wanted %}
+<section class="card" id="wanted">
+  <h2>관심 바구니</h2>
+  <ul class="rows">
+    {% for s in wanted %}
+    <li><a class="line" href="/orders?symbol={{ s.symbol }}"><strong>{{ s.name }}</strong> <span class="muted">{{ s.symbol }}</span></a></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+<p class="muted">순위와 시장 지수는 <a href="/stocks">종목 탭</a>에서 볼 수 있습니다.</p>
+
+{% else %}
+{% set m = market %}
+<section class="card" id="quote">
+  <p class="line"><strong class="stock-name">{{ stock.name }}</strong> <span class="muted">{{ stock.symbol }}</span></p>
+  <p class="price-now">{% if m.price is none %}현재가 확인 불가{% else %}{{ m.price|won }}{% endif %}</p>
+  {% set chg = m.change|signed_won %}{% set rate = m.rate|signed_percent %}
+  <p class="num {{ chg[0] }}">전일 대비 {{ chg[1] }} ({{ rate[1] }})</p>
+  <div class="figures">
+    <p class="line"><span>전일 종가</span><span>{{ m.prev_close|won }}</span></p>
+    <p class="line"><span>시가</span><span>{{ m.open|won }}</span></p>
+    <p class="line"><span>고가</span><span class="up">{{ m.high|won }}</span></p>
+    <p class="line"><span>저가</span><span class="down">{{ m.low|won }}</span></p>
+    <p class="line"><span>상한가</span><span>{{ m.upper|won }}</span></p>
+    <p class="line"><span>하한가</span><span>{{ m.lower|won }}</span></p>
+    <p class="line"><span>거래량</span><span>{% if m.volume is none %}확인 불가{% else %}{{ "{:,}".format(m.volume) }}주{% endif %}</span></p>
+  </div>
+  {% if m.warnings is none %}<p class="muted">유의 종목 여부는 확인하지 못했습니다</p>
+  {% elif m.warnings %}<ul>{% for label in m.warnings %}<li class="error">{{ label }}</li>{% endfor %}</ul>{% endif %}
+  <p class="muted"><a href="/stocks/{{ stock.symbol }}">종목 정보·공시</a> · <a href="/orders">다른 종목</a></p>
+</section>
+
+<section class="card" id="charts">
+  <h2>오늘 분봉</h2>
+  {% if chart_min %}{{ chart_min|safe }}{% else %}<p class="muted">확인 불가 (장이 열리기 전이거나 받지 못했습니다)</p>{% endif %}
+  <h2>일봉 종가</h2>
+  {% if chart_day %}{{ chart_day|safe }}{% else %}<p class="muted">확인 불가</p>{% endif %}
+</section>
+
+{% if holding %}
+<section class="card" id="holding">
+  <h2>내 보유</h2>
+  <p class="line"><span>{{ holding.qty|shares }}</span><span>평균 {{ holding.avg|won }}</span></p>
+  {% set pnl = holding.pnl|signed_won %}
+  <p class="line"><span>평가 손익(비용 반영)</span><span class="num {{ pnl[0] }}">{{ pnl[1] }}</span></p>
+</section>
+{% endif %}
+
+{% if live %}
+{% if stock.delisted %}{% endif %}
 <section class="card" id="order">
   <h1>모의 주문</h1>
-  {% if stock %}
-  <p class="line"><strong>{{ stock.name }}</strong> <span class="muted">{{ stock.symbol }}</span></p>
-  <p class="line"><span>현재가</span> <strong>{{ price|price("KRW") }}</strong></p>
-  {% if stock.delisted %}<p class="error">상장폐지된 종목은 주문할 수 없습니다</p>{% endif %}
-  {% elif unknown_symbol %}
-  <p class="error">종목을 찾을 수 없습니다</p>
-  {% endif %}
-  {% if live %}
-  <form method="post" action="/orders/review">
+  <form method="post" action="/orders/review" id="orderform"
+        data-price="{{ m.price or '' }}" data-tick="{{ tick or '' }}" data-fee="{{ fee }}"
+        data-cash="{{ cash|int if cash is not none else '' }}" data-sellable="{{ sellable }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="kind" value="order">
-    <label for="symbol">종목 코드</label>
-    <input id="symbol" name="symbol" value="{{ symbol }}" maxlength="6" autocomplete="off" required>
+    <input type="hidden" name="symbol" value="{{ stock.symbol }}">
     <div class="choices">
       <label><input type="radio" name="side" value="BUY"{% if side != "SELL" %} checked{% endif %}> 매수</label>
       <label><input type="radio" name="side" value="SELL"{% if side == "SELL" %} checked{% endif %}> 매도</label>
     </div>
-    <label for="quantity">수량(주)</label>
-    <input id="quantity" name="quantity" inputmode="numeric" maxlength="6" autocomplete="off" required>
     <div class="choices">
       <label><input type="radio" name="order_type" value="LIMIT" checked> 지정가</label>
       <label><input type="radio" name="order_type" value="MARKET"> 시장가</label>
     </div>
-    <label for="price">지정가(원) · 비우면 현재가, 시장가는 쓰지 않습니다</label>
-    <input id="price" name="price" inputmode="numeric" autocomplete="off" value="{{ price if price else "" }}">
+    <label for="price">가격(원) · 비우면 현재가{% if tick %} · 호가 단위 {{ tick }}원{% endif %}</label>
+    <div class="stepper">
+      <button type="button" class="soft js-only" data-step="-1" aria-label="가격 내리기">−</button>
+      <input id="price" name="price" inputmode="numeric" autocomplete="off" value="{{ m.price if m.price else '' }}">
+      <button type="button" class="soft js-only" data-step="1" aria-label="가격 올리기">＋</button>
+    </div>
+    <label for="amount">금액(원) · 수량을 비우면 이 금액 안에서 살 수 있는 만큼 삽니다</label>
+    <input id="amount" name="amount" inputmode="numeric" autocomplete="off" placeholder="예: 500,000">
+    <p class="muted" id="hints">{% if hints %}지금 사면: {% for h in hints %}{{ (h.amount // 10000) }}만 원 → {{ h.qty }}주{% if not loop.last %} · {% endif %}{% endfor %}{% elif m.price is none %}금액별 수량은 현재가를 받으면 표시됩니다{% else %}예수금이 10만 원보다 적어 금액별 수량을 표시하지 않습니다{% endif %}</p>
+    <div class="quick js-only">
+      <button type="button" class="soft" data-amount="100000">10만</button>
+      <button type="button" class="soft" data-amount="500000">50만</button>
+      <button type="button" class="soft" data-amount="1000000">100만</button>
+      <button type="button" class="soft" data-amount="max">최대</button>
+      <button type="button" class="soft" data-all="1">전량</button>
+    </div>
+    <label for="quantity">수량(주){% if sellable %} · 매도 가능 {{ sellable }}주{% endif %}</label>
+    <input id="quantity" name="quantity" inputmode="numeric" maxlength="6" autocomplete="off">
+    <p class="line"><span>예수금</span><strong>{{ cash|won }}</strong></p>
+    <p class="muted" id="estimate" aria-live="polite"></p>
     <button type="submit">주문 확인</button>
   </form>
-  <p class="muted">종목은 <a href="/stocks">종목 탭</a>에서 찾을 수 있습니다.</p>
-  {% endif %}
+  <p class="muted">확인 화면에서 수수료와 예상 금액을 한 번 더 보고 주문합니다.</p>
 </section>
+{% else %}
+<section class="card"><p class="error">지금은 주문을 받을 수 없습니다. 시세만 볼 수 있습니다.</p></section>
+{% endif %}
+{% endif %}
 
 {% include "_pending.html" %}
 <p class="muted">비상 정지 해제는 Mac에서 <code>uv run lab app resume</code>로만 합니다.</p>
+{% if not picker %}<script src="/static/order.js" defer></script>{% endif %}
 {% endblock %}

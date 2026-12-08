@@ -484,3 +484,21 @@ def test_ai2_without_a_current_pick_buys_nothing(world, kwargs):
     world.at(10, 1)
     bot.step()
     assert account.load("ai2")[0].days[DAY.isoformat()].startswith("놓침")
+
+
+class TickingClock(Clock):
+    """Moves on a little every time it is read, like the real one."""
+    def __call__(self):
+        self.now += timedelta(microseconds=300)
+        return self.now
+
+
+def test_the_first_buy_works_with_a_clock_that_moves(world):
+    world.clock = TickingClock(world.clock.now)
+    world.client.clock = world.clock
+    bot = world.trader()
+    world.on(bot)
+    world.at(9, 2)
+    bot.step()
+    bot.step()
+    assert held(bot) == SYMBOLS[:3] and texts(bot, "error") == []

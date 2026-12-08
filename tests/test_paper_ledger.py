@@ -1014,3 +1014,20 @@ def test_events_returns_the_latest_events_newest_first(tmp_path):
     (tmp_path / "ledger.jsonl").write_text("garbage\n")
     with pytest.raises(LedgerError):
         led.events(3)
+
+
+def test_a_fresh_ledger_starts_no_later_than_its_first_event(path):
+    """A caller stamps an event, then the ledger's clock has moved on a little when it writes
+    the automatic start line: the start must not land after the event (2026-12-08, AI accounts)."""
+    ticks = itertools.count()
+    led = Ledger(path, clock=lambda: T0 + timedelta(milliseconds=next(ticks)))
+    led.create_order("first", buy(qty=1), at=T0 - timedelta(microseconds=700))
+    assert [o.status for o in led.state().orders.values()] == ["PENDING"]
+    start, created = [json.loads(x) for x in lines(path)[:2]]
+    assert start["type"] == "start" and start["at"] <= created["at"]
+
+
+def test_a_fresh_ledger_still_refuses_an_old_first_event(path):
+    led = Ledger(path, clock=clock_at(T0))
+    with pytest.raises(LedgerError):
+        led.create_order("old", buy(qty=1), at=T0 - timedelta(days=1))

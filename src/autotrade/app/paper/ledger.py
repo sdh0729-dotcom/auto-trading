@@ -121,7 +121,7 @@ import threading
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
@@ -133,6 +133,8 @@ from autotrade.data.store import data_root
 
 KST = ZoneInfo("Asia/Seoul")
 STARTING_CASH = 100_000
+# How far before the clock a fresh ledger's first event may be and still open it.
+START_SKEW = timedelta(seconds=60)
 
 POSITION_FLAGS = ("unprotected", "out_of_range", "stop_unfilled", "protection_failed")
 INCIDENT_KINDS = ("engine_error", "unprotected", "reconcile_mismatch", "monitoring_gap")
@@ -931,7 +933,11 @@ class Ledger:
                     return state, result
                 pending = []
                 if state.seq == 0:
-                    pending.append(self._stamp(state, {"type": "start", "at": now.isoformat(),
+                    # A caller may stamp its event a moment before the clock is read here:
+                    # the start never lands after the first event. Older events stay refused.
+                    first = min(_at(rec) for rec in fresh)
+                    begin = first if now - START_SKEW <= first < now else now
+                    pending.append(self._stamp(state, {"type": "start", "at": begin.isoformat(),
                                                        "cash": self.starting_cash}))
                 pending.extend(self._stamp(state, rec) for rec in fresh)
                 if cut < len(data):

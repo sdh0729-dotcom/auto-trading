@@ -13,6 +13,10 @@
 #   lab bot pick                 (after a score: Claude's choice for AI-2. Exit 3 = AI-2 is
 #                                 off, asked again next hour; own marker and 3 tries a day.
 #                                 Also alone on Sunday and Monday)
+#   lab filings-read             (last, record only: Claude's reading of each new filing goes
+#                                 to data/kr/filing-reads; own marker and 3 tries a day; a
+#                                 failure never touches anything above. Exit 2 = some failed
+#                                 or left over)
 # A sleeping or switched-off Mac simply skips; the next run catches up on missed days.
 # Failures notify (an IP change makes Toss answer 403) and retry at most 3 times a day.
 set -u
@@ -58,9 +62,13 @@ BOT_DUE=0
 PICK_FAILS=$(cat "$LOGDIR/pick-fail-$TODAY" 2>/dev/null || echo 0)
 PICK_DUE=0
 [ ! -e "$LOGDIR/pick-done-$TODAY" ] && [ "$PICK_FAILS" -lt 3 ] && PICK_DUE=1
+READ_FAILS=$(cat "$LOGDIR/reads-fail-$TODAY" 2>/dev/null || echo 0)
+READ_DUE=0
+[ ! -e "$LOGDIR/reads-done-$TODAY" ] && [ "$READ_FAILS" -lt 3 ] && READ_DUE=1
 FAILS=$(cat "$LOGDIR/kr-fail-$TODAY" 2>/dev/null || echo 0)
 if [ "$DONE" = 1 ]; then
-  [ "$BOT_DUE" = 1 ] || { [ "$PICK_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } || exit 0
+  [ "$BOT_DUE" = 1 ] || { [ "$PICK_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
+    || [ "$READ_DUE" = 1 ] || exit 0
 else
   [ "$FAILS" -lt 3 ] || exit 0
 fi
@@ -122,4 +130,13 @@ fi
 
 if [ "$PICK_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
   pick
+fi
+
+if [ "$DONE" = 1 ] && [ "$READ_DUE" = 1 ]; then
+  echo "== $(date) filings-read" >>"$LOG"
+  if "$UV" run lab filings-read >>"$LOG" 2>&1; then
+    touch "$LOGDIR/reads-done-$TODAY"
+  else
+    echo $((READ_FAILS + 1)) >"$LOGDIR/reads-fail-$TODAY"
+  fi
 fi

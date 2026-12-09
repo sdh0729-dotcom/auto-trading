@@ -24,7 +24,8 @@ def test_daily_script_syntax():
     subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
 
 
-def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False):
+def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False, read_exit=0,
+              bot_done=False):
     """Run the script twice with a fake uv and clock, the day's bars already done."""
     import os
     import shutil
@@ -36,13 +37,16 @@ def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False):
     logs = root / "data" / "logs"
     logs.mkdir(parents=True)
     (logs / "kr-done-2026-12-08").touch()
+    if bot_done:
+        for marker in ("bot-done", "pick-done"):
+            (logs / f"{marker}-2026-12-08").touch()
     if events_failed:
         (logs / "events-fail-2026-12-08").touch()
     calls = tmp_path / "calls"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     uv = (f'echo "$@" >>"{calls}"\ncase "$3 $4" in "bot pick") exit {pick_exit};; '
-          f'"bot score") exit {score_exit};; esac')
+          f'"bot score") exit {score_exit};; "filings-read ") exit {read_exit};; esac')
     for name, body in (("uv", uv),
                        ("date", f'case "$1" in +%F) echo 2026-12-08;; +%u) echo {dow};; '
                                 '*) echo now;; esac')):
@@ -54,7 +58,9 @@ def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False):
     return calls.read_text().splitlines(), logs
 
 
-STEPS = ["run lab bot refresh", "run lab bot score", "run lab bot pick"]
+BOT = ["run lab bot refresh", "run lab bot score", "run lab bot pick"]
+READ = "run lab filings-read"
+STEPS = [*BOT, READ]
 
 
 def test_bot_steps_follow_a_finished_day_once(tmp_path):
@@ -65,13 +71,13 @@ def test_bot_steps_follow_a_finished_day_once(tmp_path):
 
 def test_pick_while_ai2_is_off_is_neither_done_nor_failed(tmp_path):
     calls, logs = run_twice(tmp_path, pick_exit=3)
-    assert calls == [*STEPS, "run lab bot pick"]
+    assert calls == [*BOT, READ, "run lab bot pick"]
     assert not list(logs.glob("pick-*"))
 
 
 def test_a_failed_pick_is_counted_apart_from_the_score(tmp_path):
     calls, logs = run_twice(tmp_path, pick_exit=1)
-    assert calls == [*STEPS, "run lab bot pick"]
+    assert calls == [*BOT, READ, "run lab bot pick"]
     assert (logs / "pick-fail-2026-12-08").read_text().strip() == "2"
     assert (logs / "bot-done-2026-12-08").exists()
 
@@ -84,7 +90,7 @@ def test_no_pick_without_a_score(tmp_path):
 @pytest.mark.parametrize("dow", [7, 1])             # Sunday, Monday: no bars, no score
 def test_sunday_and_monday_only_ask_for_the_pick(tmp_path, dow):
     calls, logs = run_twice(tmp_path, dow=dow)
-    assert calls == ["run lab bot pick"]
+    assert calls == ["run lab bot pick"]                 # no new filings on a weekend
     assert (logs / "pick-done-2026-12-08").exists()
 
 
@@ -93,3 +99,35 @@ def test_filings_that_failed_at_night_are_fetched_again_before_the_score(tmp_pat
     calls, logs = run_twice(tmp_path, events_failed=True)
     assert calls == ["run lab collect-events --market kr", *STEPS]
     assert not (logs / "events-fail-2026-12-08").exists()
+
+
+def test_the_filing_read_runs_last_and_once_a_day(tmp_path):
+    calls, logs = run_twice(tmp_path)
+    assert calls[-1] == READ and calls.count(READ) == 1
+    assert (logs / "reads-done-2026-12-08").exists()
+
+
+def test_a_failing_read_is_counted_and_touches_nothing_else(tmp_path):
+    """Record only: whatever it does, the score and the pick are already done and stay so."""
+    calls, logs = run_twice(tmp_path, read_exit=1)
+    assert calls == [*STEPS, READ]                       # asked again the next hour
+    assert (logs / "reads-fail-2026-12-08").read_text().strip() == "2"
+    assert not (logs / "reads-done-2026-12-08").exists()
+    assert (logs / "bot-done-2026-12-08").exists() and (logs / "pick-done-2026-12-08").exists()
+
+
+def test_partial_reads_are_asked_again_but_only_three_times_a_day(tmp_path):
+    import subprocess
+    calls, logs = run_twice(tmp_path, read_exit=2)
+    assert calls.count(READ) == 2
+    (logs / "reads-fail-2026-12-08").write_text("3")
+    before = len((tmp_path / "calls").read_text().splitlines())
+    env = {**__import__("os").environ, "UV": str(tmp_path / "bin" / "uv"),
+           "PATH": f"{tmp_path / 'bin'}:{__import__('os').environ['PATH']}"}
+    subprocess.run(["bash", str(tmp_path / "repo" / "scripts" / SCRIPT.name)], env=env, check=True)
+    assert len((tmp_path / "calls").read_text().splitlines()) == before
+
+
+def test_the_read_alone_still_runs_when_the_bot_steps_are_done(tmp_path):
+    calls, logs = run_twice(tmp_path, bot_done=True)
+    assert calls == [READ]

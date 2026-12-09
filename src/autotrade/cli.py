@@ -256,6 +256,29 @@ def collect_events(market: str = typer.Option(..., help="kr | us"),
                + (" | DART rate limit hit: rerun later" if s["rate_limited"] else ""))
 
 
+@app.command("filings-read")
+@_expected_errors
+def filings_read(limit: int = typer.Option(300, help="most filings read in one run")):
+    """Record what Claude makes of each new DART filing (record only: nothing trades).
+    Exit 0 = all read; 2 = some failed or left over (asked again next hour)."""
+    import pandas as pd
+
+    from autotrade.disclosure import reader
+    from autotrade.disclosure import store as events_store
+    from autotrade.disclosure.dart import make_dart_client_from_env
+
+    path = events_store.filings_path("kr")
+    if not path.exists():
+        raise pipeline.LabError("no filings stored: run `lab collect-events --market kr`")
+    filings = pd.read_parquet(path)
+    directory = reader.reads_dir()
+    got = reader.read_new(filings, make_dart_client_from_env(), directory,
+                          reader.start_day(directory, filings), limit=limit)
+    typer.echo(f"read {got['read']}, failed {got['failed']}, left {got['left']}")
+    if got["failed"] or got["left"]:
+        raise typer.Exit(2)
+
+
 @app.command()
 @_expected_errors
 def events(market: str = typer.Option(..., help="kr | us"),

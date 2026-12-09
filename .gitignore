@@ -8,3 +8,4 @@ config/synced.yaml
 __pycache__/
 /vendor/
 docs/toss/
+/ext-data/

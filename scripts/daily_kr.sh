@@ -3,7 +3,8 @@
 # does the work at most once per day (Tue-Sat KST: the previous weekday's bars), then
 #   lab collect --market kr          (daily bars, KRX overlay, delisted, meta)
 #   lab collect-events --market kr   (DART filings; failure is logged + notified but never
-#                                     blocks forward nor marks the day failed)
+#                                     blocks forward nor marks the day failed; a failure is
+#                                     asked again before each score try below)
 #   lab forward --market kr          (forward-test report -> data/logs/forward-kr-latest.txt)
 # After a successful day the AI paper account's inputs follow:
 #   lab bot refresh              (flows of the ranked stocks, newer annual statements)
@@ -76,7 +77,10 @@ if [ "$DONE" = 0 ]; then
     # that is already running (lock held, e.g. a long manual initial collection) exits with an
     # error -> just this logged/notified non-blocking failure path.
     echo "== $(date) collect-events" >>"$LOG"
-    if ! "$UV" run lab collect-events --market kr >>"$LOG" 2>&1; then
+    if "$UV" run lab collect-events --market kr >>"$LOG" 2>&1; then
+      rm -f "$LOGDIR/events-fail-$TODAY"
+    else
+      touch "$LOGDIR/events-fail-$TODAY"    # the score needs them: asked again before it
       notify "국내 공시 수집 실패 — 가상 운용은 계속 ($LOG 확인)"
     fi
     echo "== $(date) forward" >>"$LOG"
@@ -99,6 +103,12 @@ if [ "$DONE" = 0 ]; then
 fi
 
 if [ "$DONE" = 1 ] && [ "$BOT_DUE" = 1 ]; then
+  if [ -e "$LOGDIR/events-fail-$TODAY" ]; then
+    echo "== $(date) collect-events (again, for the score)" >>"$LOG"
+    if "$UV" run lab collect-events --market kr >>"$LOG" 2>&1; then
+      rm -f "$LOGDIR/events-fail-$TODAY"
+    fi
+  fi
   echo "== $(date) bot refresh" >>"$LOG"
   "$UV" run lab bot refresh >>"$LOG" 2>&1    # the score itself refuses missing inputs
   echo "== $(date) bot score" >>"$LOG"

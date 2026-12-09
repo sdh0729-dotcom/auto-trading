@@ -24,7 +24,7 @@ def test_daily_script_syntax():
     subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
 
 
-def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2):
+def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False):
     """Run the script twice with a fake uv and clock, the day's bars already done."""
     import os
     import shutil
@@ -36,6 +36,8 @@ def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2):
     logs = root / "data" / "logs"
     logs.mkdir(parents=True)
     (logs / "kr-done-2026-12-08").touch()
+    if events_failed:
+        (logs / "events-fail-2026-12-08").touch()
     calls = tmp_path / "calls"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -84,3 +86,10 @@ def test_sunday_and_monday_only_ask_for_the_pick(tmp_path, dow):
     calls, logs = run_twice(tmp_path, dow=dow)
     assert calls == ["run lab bot pick"]
     assert (logs / "pick-done-2026-12-08").exists()
+
+
+def test_filings_that_failed_at_night_are_fetched_again_before_the_score(tmp_path):
+    """2026-12-09: DART timed out once at night, and the three score tries never asked again."""
+    calls, logs = run_twice(tmp_path, events_failed=True)
+    assert calls == ["run lab collect-events --market kr", *STEPS]
+    assert not (logs / "events-fail-2026-12-08").exists()

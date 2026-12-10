@@ -4,6 +4,7 @@
   uv run python scripts/seven_overlay_run.py train OUT.json VARIANT...   # grids on the train window
   uv run python scripts/seven_overlay_run.py valid OUT.json VARIANT...   # once per variant
   uv run python scripts/seven_overlay_run.py diag OUT.json VARIANT...    # descriptive checks
+  uv run python scripts/seven_overlay_run.py replicate OUT.json          # V5r, 2017-2019
   uv run python scripts/seven_overlay_run.py family OUT.json             # Holm/BH over the log
 
 Data through data.CUTOFF only. Combined-model scores are cached under OVERLAY_CACHE (default: a
@@ -15,6 +16,7 @@ import json
 import os
 import sys
 import time
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -303,6 +305,54 @@ def diag(ctx: Ctx, variants: list[str]) -> dict:
     return out
 
 
+REP_TRAIN_FROM, REP_START, REP_END = date(2016, 1, 4), date(2017, 1, 2), date(2019, 6, 28)
+
+
+def replicate() -> dict:
+    """V5r: the price-only model with and without ret_1/ret_3 on universe B, panel cut at
+    REP_END (nothing later is read). Primary: path-free top-10 difference, NW lag 19."""
+    if overlay.validated("V5r"):
+        raise SystemExit("V5r was already validated once")
+    np.seterr(all="ignore")
+    panel, _ = data.load_research()
+    panel = panel.slice(date(1900, 1, 1), REP_END)
+    mask = data.eligible(panel, False)
+    mask.loc[mask.index < pd.Timestamp(REP_TRAIN_FROM)] = False
+    X = features.price_features(panel, mask)
+    add = overlay.extra_features(panel, mask, "short")
+    if not add.index.equals(X.index):
+        raise SystemExit("extra feature rows differ")
+    y = features.label(panel, mask, combined.HORIZON)
+    days = panel.close.index
+    scores = {"base": model.walk_forward(X, y, days, REP_START, REP_END, combined.HORIZON),
+              "V5r": model.walk_forward(X.join(add), y, days, REP_START, REP_END,
+                                        combined.HORIZON)}
+    log("replicate scores", {k: len(v) for k, v in scores.items()})
+    fwd = seven.forward_excess(panel, mask, overlay.IC_HORIZON)
+    last = overlay.ic_last_day(days, REP_END)
+    fwd = fwd.loc[fwd.index <= pd.Timestamp(last)]
+    pick = {k: overlay.pick_excess(s, fwd) for k, s in scores.items()}
+    d = (pick["V5r"] - pick["base"]).dropna()
+    costs = evaluate._costs(panel)
+    offsets = {}
+    for k, s in scores.items():
+        ann = [seven.account(overlay.offset_scores(s, days, REP_START, j), panel, costs,
+                             REP_START, REP_END)[0]["annual"] for j in range(20)]
+        offsets[k] = {"min": min(ann), "median": float(np.median(ann)), "max": max(ann),
+                      "mean": float(np.mean(ann)), "offset0": ann[0]}
+    primary = seven.summary(d, 19)
+    row = {"variant": "V5r", "stage": "valid", "window": [str(REP_START), str(REP_END)],
+           "universe": "B (listed and delisted), price-only model", "metric":
+           "path-free top-10 20-day excess difference, NW lag 19",
+           "diff": {**primary, "t": primary["t"]},
+           "pick_base": seven.summary(pick["base"], 19), "pick_V5r": seven.summary(pick["V5r"], 19),
+           "pick_diff_yearly": {int(yr): seven.summary(x, 19) for yr, x in d.groupby(d.index.year)},
+           "offset_annual": offsets, "ic_last_day": last.isoformat()}
+    overlay.append(row)
+    log("V5r", "diff %", round(primary["mean"] * 100, 3), "t", round(primary["t"], 2))
+    return row
+
+
 def family() -> dict:
     tests = {H0["variant"]: H0["t"]}
     for r in overlay.read_log():
@@ -315,6 +365,9 @@ def main(argv: list[str]) -> None:
     stage, path, variants = argv[0], Path(argv[1]), argv[2:]
     if stage == "family":
         res = family()
+    elif stage == "replicate":
+        res = replicate()
+        res["family"] = family()
     else:
         ctx = Ctx(Path(os.environ.get("OVERLAY_CACHE", path.parent / "cache")))
         if stage == "diag":

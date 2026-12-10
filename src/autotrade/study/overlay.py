@@ -94,6 +94,38 @@ def ic_last_day(dates: pd.DatetimeIndex, end: date, horizon: int = IC_HORIZON) -
     return inside[-(horizon + 2)].date()
 
 
+# ---------------------------------------------------------------- phase 2 inputs
+SEVEN_FEATURES = ("s7_rsi", "s7_pct_b", "s7_k", "s7_macd", "s7_ma5_20", "s7_ma20_60", "s7_vol")
+SHORT_FEATURES = ("ret_1", "ret_3")
+
+
+def extra_features(panel, mask: pd.DataFrame, kind: str) -> pd.DataFrame:
+    """(date, symbol) rows of `mask` with the V3 ('seven') or V5 ('short') columns; values
+    dated t read bars through t only."""
+    from autotrade.flows import features
+    if kind == "seven":
+        raw = seven.raw_frames(panel)
+        wide = {"s7_rsi": raw["rsi"], "s7_pct_b": raw["pct_b"], "s7_k": raw["k"],
+                "s7_macd": raw["macd_hist"] / panel.close,
+                "s7_ma5_20": raw["ma5"] / raw["ma20"] - 1,
+                "s7_ma20_60": raw["ma20"] / raw["ma60"] - 1, "s7_vol": raw["vol_ratio"]}
+    elif kind == "short":
+        c = panel.close
+        wide = {"ret_1": c / c.shift(1) - 1, "ret_3": c / c.shift(3) - 1}
+    else:
+        raise KeyError(kind)
+    return features._stack(wide, mask)
+
+
+def surge(close: pd.DataFrame, mask: pd.DataFrame, q: float) -> pd.DataFrame:
+    """True where the 5-day return (close t / close t-5) is in the day's top `q` share of the
+    universe rows."""
+    r = close / close.shift(5) - 1
+    m = mask.reindex(index=r.index, columns=r.columns, fill_value=False).astype(bool)
+    pct = r.where(m).rank(axis=1, pct=True)
+    return (pct > 1 - q).fillna(False)
+
+
 # ---------------------------------------------------------------- variants on a score series
 def top_k(scores: pd.Series, k: int = TOP_K) -> pd.Series:
     """The k best rows of each day (ties: symbol order, as simulate.run)."""

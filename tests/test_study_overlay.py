@@ -154,6 +154,41 @@ def test_bonus_frames_have_no_lookahead():
         pd.testing.assert_frame_equal(a.iloc[:120], b.iloc[:120])
 
 
+def test_extra_features_values_and_no_lookahead():
+    panel = make_panel(150, ["A", "B"], seed=9)
+    mask = pd.DataFrame(True, index=panel.close.index, columns=panel.close.columns)
+    seven_x = overlay.extra_features(panel, mask, "seven")
+    short_x = overlay.extra_features(panel, mask, "short")
+    assert tuple(seven_x.columns) == overlay.SEVEN_FEATURES
+    assert tuple(short_x.columns) == overlay.SHORT_FEATURES
+    raw = seven.raw_frames(panel)
+    day, t = panel.close.index[100], 100
+    assert seven_x.loc[(day, "A"), "s7_rsi"] == pytest.approx(raw["rsi"]["A"].iloc[t], rel=1e-6)
+    c = panel.close["B"]
+    assert short_x.loc[(day, "B"), "ret_3"] == pytest.approx(c.iloc[t] / c.iloc[t - 3] - 1,
+                                                             rel=1e-6)
+    later = make_panel(150, ["A", "B"], seed=9)
+    later.close.iloc[110:, :] *= 2
+    later.volume.iloc[110:, :] *= 3
+    for kind in ("seven", "short"):
+        a = overlay.extra_features(panel, mask, kind)
+        b = overlay.extra_features(later, mask, kind)
+        early = a.index.get_level_values("date") < panel.close.index[110]
+        pd.testing.assert_frame_equal(a[early], b[early])
+
+
+def test_surge_flags_the_top_share_of_five_day_returns():
+    dates = pd.bdate_range("2021-01-01", periods=7)
+    cols = list("ABCDEFGHIJ")
+    close = pd.DataFrame(100.0, index=dates, columns=cols)
+    close.iloc[6] = [100 + i for i in range(10)]              # J rose most, then I
+    mask = pd.DataFrame(True, index=dates, columns=cols)
+    mask.loc[:, "J"] = False                                  # outside the universe
+    flag = overlay.surge(close, mask, 0.2)
+    assert list(flag.iloc[6][flag.iloc[6]].index) == ["H", "I"]
+    assert not flag.iloc[:5].any().any()                      # no 5-day return yet
+
+
 # ---------------------------------------------------------------- statistics and the log
 def test_diff_stats():
     a = pd.Series([0.01, 0.02, 0.03, 0.00])

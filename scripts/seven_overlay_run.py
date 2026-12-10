@@ -14,14 +14,13 @@ import json
 import os
 import sys
 import time
-from datetime import date
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from autotrade.data.store import load_bars
-from autotrade.flows import data, evaluate
+from autotrade.flows import data, evaluate, features, model
 from autotrade.study import combined, overlay, seven, us_stocks
 
 RANDOM_RUNS = 200
@@ -82,14 +81,37 @@ def parts_of(variant: str, ctx: Ctx) -> dict[str, pd.DataFrame]:
     raise KeyError(variant)
 
 
-GRIDS = {"V1a": overlay.LAMBDAS, "V1b": overlay.LAMBDAS, "V2": overlay.LAMBDAS, "V1c": (1, 2)}
+GRIDS = {"V1a": overlay.LAMBDAS, "V1b": overlay.LAMBDAS, "V2": overlay.LAMBDAS, "V1c": (1, 2),
+         "V3": (None,), "V4": (0.1, 0.2), "V5": (None,)}
+MODEL_VARIANTS = {"V3": "seven", "V5": "short"}
+FILTERS = ("V1c", "V4")
+NO_WEIGHTS = ("V1c", "V3", "V4", "V5")
+
+
+def model_scores(variant: str, ctx: Ctx, window: str) -> pd.Series:
+    """The combined model refit walking forward with the variant's extra features."""
+    path = ctx.cache / f"{variant}_{window}.parquet"
+    if path.exists():
+        return pd.read_parquet(path).iloc[:, 0].rename("score")
+    start, end = WINDOWS[window]
+    p, X, m = combined.inputs(end)
+    add = overlay.extra_features(p, m, MODEL_VARIANTS[variant])
+    if not add.index.equals(X.index):
+        raise SystemExit("extra feature rows differ from the combined model's rows")
+    X = X.join(add)
+    y = features.label(p, m, combined.HORIZON)
+    s = model.walk_forward(X, y, p.close.index, start, end, combined.HORIZON)
+    ctx.cache.mkdir(parents=True, exist_ok=True)
+    s.to_frame().to_parquet(path)
+    log(variant, window, "model scores", len(s), "features", X.shape[1])
+    return s.rename("score")
 
 
 def weights_of(variant: str, ctx: Ctx) -> dict:
     """IC weights measured on the train data only (dates up to the last day whose 20-day
     forward return ends inside the train window)."""
     if variant not in ctx._weights:
-        if variant == "V1c":
+        if variant in NO_WEIGHTS:
             ctx._weights[variant] = {"ics": {}, "weights": {}}
         else:
             parts = parts_of(variant, ctx)
@@ -109,7 +131,12 @@ def bonus_frame(variant: str, ctx: Ctx, weights: dict) -> pd.DataFrame:
 
 
 def build(variant: str, param, ctx: Ctx, window: str) -> pd.Series:
+    if variant in MODEL_VARIANTS:
+        return model_scores(variant, ctx, window)
     s = ctx.scores(window)
+    if variant == "V4":
+        return overlay.drop(s, overlay.lookup(overlay.surge(ctx.panel.close, ctx.mask, param),
+                                              s.index))
     if variant == "V1c":
         st = overlay.reversal_states(ctx.raw)
         total = st["rsi"].fillna(0) + st["bb"].fillna(0) + st["stoch"].fillna(0)
@@ -131,7 +158,7 @@ def train(ctx: Ctx, variants: list[str]) -> dict:
     log("train baseline", round(base["annual"], 4), round(base["sharpe"], 3))
     for v in variants:
         w = weights_of(v, ctx)
-        if v != "V1c" and w["weights"] is None:
+        if v not in NO_WEIGHTS and w["weights"] is None:
             row = {"variant": v, "stage": "train", "dropped": "no positive train IC", **w}
             overlay.append(row)
             out["variants"][v] = row
@@ -196,11 +223,14 @@ def valid(ctx: Ctx, variants: list[str], randoms: dict) -> dict:
         p = selected(v)
         scores = build(v, p, ctx, "valid")
         fig, fills = ctx.account(scores, "valid")
-        if v == "V1c":
+        if v in FILTERS:
             share = 1 - len(scores) / len(s)
             null = [ctx.account(overlay.random_drop(s, share, k), "valid")[0]["annual"]
                     for k in range(RANDOM_RUNS)]
             extra = {"dropped_share": share}
+        elif v in MODEL_VARIANTS:
+            null = randoms["common"]
+            extra = {"null": "universe random (same as random_common)"}
         else:
             null = [ctx.account(overlay.random_rerank(s, k), "valid")[0]["annual"]
                     for k in range(RANDOM_RUNS)]

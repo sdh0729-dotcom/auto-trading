@@ -1094,3 +1094,23 @@ def bot_pick(force: bool = typer.Option(False, "--force", help="AI-2가 꺼져 �
         typer.echo("AI-2가 꺼져 있어 묻지 않았습니다")
         raise typer.Exit(3)
     typer.echo(f"{out['asof']} 기준, 살 곳 {len(out['buys'])}, 거른 곳 {len(out['skips'])}")
+
+
+@bot_app.command("plan")
+@_expected_errors
+def bot_plan(force: bool = typer.Option(False, "--force", help="AI-3가 꺼져 있어도 묻습니다")):
+    """Ask Claude once for AI-3's buys and sells on the next session; the answer is checked and
+    stored (no orders here). Exit 3: AI-3 is off, nothing was sent."""
+    from autotrade.bot import plan
+    from autotrade.data.collect import market_today
+
+    try:
+        out = plan.run(market_today("kr").date(), force=force)
+    except plan.PlanFailed as e:
+        _fail(str(e))
+    if out is None:
+        typer.echo("AI-3가 꺼져 있어 묻지 않았습니다")
+        raise typer.Exit(3)
+    buys = sum(o["action"] == "buy" for o in out["orders"])
+    typer.echo(f"{out['asof']} 기준, 매수 {buys}, 매도 {len(out['orders']) - buys}, "
+               f"보유 유지 {len(out['holds'])}, 거절 {len(out['rejected'])}")

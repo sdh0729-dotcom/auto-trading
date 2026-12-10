@@ -13,10 +13,15 @@
 #   lab bot pick                 (after a score: Claude's choice for AI-2. Exit 3 = AI-2 is
 #                                 off, asked again next hour; own marker and 3 tries a day.
 #                                 Also alone on Sunday and Monday)
-#   lab filings-read             (last, record only: Claude's reading of each new filing goes
+#   lab filings-read             (record only: Claude's reading of each new filing goes
 #                                 to data/kr/filing-reads; own marker and 3 tries a day; a
 #                                 failure never touches anything above. Exit 2 = some failed
 #                                 or left over)
+#   lab bot plan                 (last, after a score: AI-3's buys and sells, asked of Claude
+#                                 once a day and checked by code; uses the reads above when
+#                                 there are any. Exit 3 = AI-3 is off, asked again next hour;
+#                                 own marker, 1 try + at most 3 retries a day. Also alone on
+#                                 Sunday and Monday)
 # A sleeping or switched-off Mac simply skips; the next run catches up on missed days.
 # Failures notify (an IP change makes Toss answer 403) and retry at most 3 times a day.
 set -u
@@ -42,16 +47,36 @@ pick() {                                        # needs PICK_FAILS and LOG
   esac
 }
 
+PLAN_TRIES=4                                    # 1 try + at most 3 retries a day
+
+plan() {                                        # needs PLAN_FAILS and LOG
+  echo "== $(date) bot plan" >>"$LOG"
+  "$UV" run lab bot plan >>"$LOG" 2>&1
+  case $? in
+    0) touch "$LOGDIR/plan-done-$TODAY" ;;
+    3) ;;                                       # AI-3 is off
+    *) echo $((PLAN_FAILS + 1)) >"$LOGDIR/plan-fail-$TODAY"
+       notify "AI-3 Claude 계획 실패 — $LOG 확인" ;;
+  esac
+}
+
+PLAN_FAILS=$(cat "$LOGDIR/plan-fail-$TODAY" 2>/dev/null || echo 0)
+PLAN_DUE=0
+[ ! -e "$LOGDIR/plan-done-$TODAY" ] && [ "$PLAN_FAILS" -lt "$PLAN_TRIES" ] && PLAN_DUE=1
+
 if ! { [ "$DOW" -ge 2 ] && [ "$DOW" -le 6 ]; }; then
-  # Sunday, Monday: nothing new to collect, but AI-2 may have been switched on since the last
-  # score, and Monday's buying needs its pick
+  # Sunday, Monday: nothing new to collect, but AI-2 / AI-3 may have been switched on since
+  # the last score, and Monday's buying needs their pick and plan
   PICK_FAILS=$(cat "$LOGDIR/pick-fail-$TODAY" 2>/dev/null || echo 0)
-  [ ! -e "$LOGDIR/pick-done-$TODAY" ] && [ "$PICK_FAILS" -lt 3 ] || exit 0
+  PICK_DUE=0
+  [ ! -e "$LOGDIR/pick-done-$TODAY" ] && [ "$PICK_FAILS" -lt 3 ] && PICK_DUE=1
+  [ "$PICK_DUE" = 1 ] || [ "$PLAN_DUE" = 1 ] || exit 0
   mkdir "$LOGDIR/.lock" 2>/dev/null || exit 0
   trap 'rmdir "$LOGDIR/.lock"' EXIT
   LOG="$LOGDIR/kr-$TODAY.log"
   cd "$ROOT" || exit 1
-  pick
+  [ "$PICK_DUE" = 1 ] && pick
+  [ "$PLAN_DUE" = 1 ] && plan
   exit 0
 fi
 DONE=0
@@ -68,6 +93,7 @@ READ_DUE=0
 FAILS=$(cat "$LOGDIR/kr-fail-$TODAY" 2>/dev/null || echo 0)
 if [ "$DONE" = 1 ]; then
   [ "$BOT_DUE" = 1 ] || { [ "$PICK_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
+    || { [ "$PLAN_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || [ "$READ_DUE" = 1 ] || exit 0
 else
   [ "$FAILS" -lt 3 ] || exit 0
@@ -139,4 +165,8 @@ if [ "$DONE" = 1 ] && [ "$READ_DUE" = 1 ]; then
   else
     echo $((READ_FAILS + 1)) >"$LOGDIR/reads-fail-$TODAY"
   fi
+fi
+
+if [ "$PLAN_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
+  plan
 fi

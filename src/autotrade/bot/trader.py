@@ -74,6 +74,10 @@ class AiTrader:
     def for_engine(cls, engine, **kwargs) -> "AiTrader":
         """On its own ledger, with the app's costs, session, clock and read-only client."""
         name = kwargs.get("name", "ai1")
+        if cls is AiTrader and name == "ai3":            # Claude's own buys and sells
+            from autotrade.bot.trader3 import Ai3Trader
+
+            return Ai3Trader.for_engine(engine, **kwargs)
         mine = account.ledger(name, clock=engine.clock)
         broker = PaperBroker(mine, engine.broker.costs, engine.session, clock=engine.clock,
                              restricted=engine.broker.restricted)
@@ -247,26 +251,32 @@ class AiTrader:
         for symbol, (_, bought) in sorted(lots(state).items()):
             if not holding_due(self.session, bought, today, HOLD_DAYS):
                 continue
-            token = f"{self.name}-sell-{symbol}-{today:%Y%m%d}"
-            if client_order_id_for(token) in state.used_tokens:
-                continue
-            quantity = state.positions[symbol].qty
-            try:
-                price, limits, traded, asked = self._quote(symbol, today,
-                                                           self.session.for_day(today).open)
-                if not traded:
-                    raise _Wait("오늘 거래가 없어 아직 팔지 못했습니다")
-                order = self._place(symbol, "SELL", quantity, price, limits, asked, token)
-            except _Wait as e:
-                self._record(symbol, "wait", f"만기 매도 대기: {e}")
-                continue
-            except BrokerError as e:
-                self._record(symbol, "wait", f"만기 매도 실패: {e.message}")
-                continue
             late = holding_due(self.session, bought, previous_session(self.session, today),
                                HOLD_DAYS)
-            self._record(symbol, "sell", f"{order.quantity}주 만기 매도"
-                         + (" (만기일이 지나 처음 기회에 팔았습니다)" if late else ""))
+            self._sell_one(state, symbol, today, "만기 매도",
+                           " (만기일이 지나 처음 기회에 팔았습니다)" if late else "")
+
+    def _sell_one(self, state: State, symbol: str, today: date, label: str,
+                  note: str = "") -> bool:
+        """Sell all of it at market, once a day: True when sold now."""
+        token = f"{self.name}-sell-{symbol}-{today:%Y%m%d}"
+        if client_order_id_for(token) in state.used_tokens or not state.held(symbol):
+            return False
+        quantity = state.positions[symbol].qty
+        try:
+            price, limits, traded, asked = self._quote(symbol, today,
+                                                       self.session.for_day(today).open)
+            if not traded:
+                raise _Wait("오늘 거래가 없어 아직 팔지 못했습니다")
+            order = self._place(symbol, "SELL", quantity, price, limits, asked, token)
+        except _Wait as e:
+            self._record(symbol, "wait", f"{label} 대기: {e}")
+            return False
+        except BrokerError as e:
+            self._record(symbol, "wait", f"{label} 실패: {e.message}")
+            return False
+        self._record(symbol, "sell", f"{order.quantity}주 {label}{note}")
+        return True
 
     # ------------------------------------------------------------ the drawdown stop
     def _drawdown_stop(self, settings: account.Settings, state: State,
@@ -350,23 +360,27 @@ class AiTrader:
                 self._record(symbol, "skip", "이미 가졌거나 오늘 판 종목이라 건너뜁니다")
                 continue
             try:
-                label = (f"Claude 선택 {row['rank']}번째" if self.name == PICKER
+                label = (f"Claude 선택 {row['rank']}번째" if self._by_claude()
                          else f"{row['rank']}위")
-                self._buy(symbol, label, str(row.get("reason", "")), today, now, opened)
+                self._buy(symbol, label, str(row.get("reason", "")), today, now, opened,
+                          min(PER_NAME, int(row.get("amount", PER_NAME))))
             except _Wait as e:
                 self._wait(today, symbol, str(e))
                 return                          # the same name first, next time
         count = len(_fills(self.ledger.state(), "BUY", today))
         nothing = "살 수 있는 종목이 없었습니다"
-        if self.name == PICKER and not ranking:
+        if self._by_claude() and not ranking:
             nothing = NOTHING
             self._record("", "skip", NOTHING)
         text = f"{count}종목 매수" if count else nothing
         self._note(days={today.isoformat(): text})
 
+    def _by_claude(self) -> bool:
+        return self.name == PICKER
+
     def _buy(self, symbol: str, label: str, reason: str, today: date, now: datetime,
-             opened: datetime) -> None:
-        """Buy it, record why it is passed over, or _Wait."""
+             opened: datetime, limit: int = PER_NAME) -> None:
+        """Buy it for at most `limit` won, record why it is passed over, or _Wait."""
         token = f"{self.name}-buy-{symbol}-{today:%Y%m%d}"
         if client_order_id_for(token) in self.ledger.state().used_tokens:
             return
@@ -388,12 +402,12 @@ class AiTrader:
         if price >= limits[1]:
             return skip("상한가라 사지 않습니다")
         unit = min(self.broker._ticks_up(price, symbol), limits[1])      # the fill price
-        quantity = int(min(Decimal(PER_NAME), self.ledger.state().cash) // unit)
-        while quantity and self._cost(quantity, unit) > min(Decimal(PER_NAME),
-                                                            self.ledger.state().cash):
+        budget = min(Decimal(min(limit, PER_NAME)), self.ledger.state().cash)
+        quantity = int(budget // unit)
+        while quantity and self._cost(quantity, unit) > budget:
             quantity -= 1
         if quantity < 1:
-            return skip("50만 원(또는 남은 현금)으로 1주를 살 수 없습니다")
+            return skip(f"{min(limit, PER_NAME):,}원(또는 남은 현금)으로 1주를 살 수 없습니다")
         cost = self._cost(quantity, unit)
 
         def check(state: State) -> list[str]:          # again, under the ledger lock

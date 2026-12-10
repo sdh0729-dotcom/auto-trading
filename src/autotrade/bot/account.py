@@ -16,7 +16,7 @@ from autotrade.bot import paths
 from autotrade.disclosure.store import write_json
 
 START = 5_000_000
-ACCOUNTS = {"ai1": "AI-1 (모델)", "ai2": "AI-2 (모델+Claude)"}
+ACCOUNTS = {"ai1": "AI-1 (모델)", "ai2": "AI-2 (모델+Claude)", "ai3": "AI-3 (Claude 매수·매도)"}
 UNREADABLE = "AI 계좌 설정 파일을 읽을 수 없어 꺼 두었습니다"
 
 

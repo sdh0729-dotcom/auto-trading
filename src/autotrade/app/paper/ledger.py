@@ -183,6 +183,20 @@ def default_path() -> Path:
     return data_root() / "app" / "paper" / "ledger.jsonl"
 
 
+def configured_cash() -> int:
+    """The paper account's starting cash: `data/app/paper-cash.json` (a bare whole number)
+    when present, else STARTING_CASH. Only a ledger with no start line may change it."""
+    try:
+        value = json.loads((data_root() / "app" / "paper-cash.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return STARTING_CASH
+    except (OSError, ValueError) as e:
+        raise LedgerError(f"paper-cash.json cannot be read: {e}") from e
+    if type(value) is not int or value <= 0:
+        raise LedgerError("paper-cash.json must hold one whole number above 0")
+    return value
+
+
 def marker_path(path: str | Path) -> Path:
     path = Path(path)
     return path.with_name(path.name + ".started")
@@ -803,13 +817,14 @@ def _exists(path: Path) -> bool:
 class Ledger:
     def __init__(self, path: str | Path | None = None, *,
                  clock: Callable[[], datetime] | None = None,
-                 starting_cash: int = STARTING_CASH):
+                 starting_cash: int | None = None):
         self.path = Path(path) if path is not None else default_path()
         self.lock_path = self.path.with_name(self.path.name + ".lock")
         self.marker_path = marker_path(self.path)
         self._key = os.path.realpath(self.lock_path)
         self.clock = clock or (lambda: datetime.now(KST))
-        self.starting_cash = check_positive_int(starting_cash, "starting_cash")
+        self.starting_cash = check_positive_int(
+            configured_cash() if starting_cash is None else starting_cash, "starting_cash")
 
     # -- locking
     @contextmanager

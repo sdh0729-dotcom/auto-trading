@@ -121,6 +121,19 @@ def test_empty_ledger_has_starting_cash(path):
     assert not path.exists()  # reading never creates the file
 
 
+def test_starting_cash_comes_from_the_paper_cash_file(path, tmp_path):
+    from autotrade.data.store import data_root
+    cash_file = data_root() / "app" / "paper-cash.json"
+    cash_file.parent.mkdir(parents=True, exist_ok=True)
+    cash_file.write_text("10000000")
+    assert Ledger(path).state().cash == D("10000000")
+    assert Ledger(path, starting_cash=15000).state().cash == D("15000")  # explicit wins
+    for bad in ("0", "1.5", '"x"', "{"):
+        cash_file.write_text(bad)
+        with pytest.raises(LedgerError):
+            Ledger(path)
+
+
 def test_replay_reproduces_state(path):
     led = Ledger(path, clock=clock_at(T0))
     order, new = led.create_order("tok-1", buy(qty=3, price=10000))

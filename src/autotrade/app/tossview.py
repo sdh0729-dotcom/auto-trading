@@ -124,19 +124,25 @@ class TossView:
 
         return self._kept(("prices", wanted), PRICE_TTL_S, read)
 
-    def quote(self, client, symbol: str, today: date) -> dict | None:
-        """{price, prev_close, change, rate}: the current price and its change from the last
-        daily close before `today` (both from Toss). None when the price is unknown;
-        change and rate are None when the previous close is."""
-        got = self.prices(client, [symbol])
-        price = (got or {}).get(symbol)
+    def change(self, client, symbol: str, price: Decimal | None, today: date) -> dict | None:
+        """{prev_close, change, rate} of `price` against the last daily close before `today`
+        (both from Toss). None when either is unknown."""
         if price is None:
             return None
-        out = {"price": price, "prev_close": None, "change": None, "rate": None}
         days = self.candles(client, symbol)
-        if days is not None:
-            before = days[[d < today for d in days.index]]
-            if len(before):
-                prev = Decimal(str(before["close"].iloc[-1]))
-                out.update(prev_close=prev, change=price - prev, rate=(price - prev) / prev)
-        return out
+        if days is None:
+            return None
+        before = days[[d < today for d in days.index]]
+        if not len(before):
+            return None
+        prev = Decimal(str(before["close"].iloc[-1]))
+        return {"prev_close": prev, "change": price - prev, "rate": (price - prev) / prev}
+
+    def quote(self, client, symbol: str, today: date) -> dict | None:
+        """{price, prev_close, change, rate}; None when the price is unknown (the change
+        fields are None when the previous close is)."""
+        price = (self.prices(client, [symbol]) or {}).get(symbol)
+        if price is None:
+            return None
+        return {"price": price, "prev_close": None, "change": None, "rate": None,
+                **(self.change(client, symbol, price, today) or {})}

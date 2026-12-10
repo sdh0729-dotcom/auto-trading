@@ -25,9 +25,10 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from autotrade.app import ai_web, basket, filing_ai, history, market, paper_web, security, stocks, tossview
+from autotrade.app import (ai_web, basket, filing_ai, history, market, paper_web, pie, security,
+                           signals, stocks, tossview)
 from autotrade.app.account import KST, LOADING, AccountCache
-from autotrade.app.charts import line_svg
+from autotrade.app.charts import line_svg, mini_svg
 
 HERE = Path(__file__).parent
 COOKIE = "session"
@@ -131,7 +132,11 @@ def _kst(at: datetime | None, form: str = "%Y-%m-%d %H:%M:%S") -> str:
     return (at if at.tzinfo is None else at.astimezone(KST)).strftime(form)
 
 
-FILTERS = {"won": _won, "signed_won": _signed_won, "signed_percent": _signed_percent,
+def _pie_parts(sectors) -> list[dict]:
+    return pie.slices([(s["name"], s["weight"]) for s in sectors])
+
+
+FILTERS = {"pie_parts": _pie_parts, "pie_gradient": pie.conic, "won": _won, "signed_won": _signed_won, "signed_percent": _signed_percent,
            "price": _price, "rate": _rate, "shares": _shares, "kst": _kst,
            "index_value": _index_value, "close": _close}
 
@@ -421,8 +426,17 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         stock = stocks.detail(symbol, client, toss_calls) if exact else None
         if stock is None:
             return message(request, "종목", "종목을 찾을 수 없습니다", 404, tab="stocks")
-        today = datetime.fromtimestamp(clock(), KST).date()
+        now = datetime.fromtimestamp(clock(), KST)
+        today = now.date()
+        days = view.candles(client, stock["symbol"])      # Toss daily bars; None = failed
+        # a signal only uses days that are over; the chart may show today's running bar
+        reading = None if days is None else signals.compute(
+            market.regular_session_bars(days, now))
         return page(request, "stock.html", tab="stocks", logged_in=True, stock=stock,
+                    quote=view.change(client, stock["symbol"], stock["price"], today),
+                    mini=None if days is None else mini_svg(list(days["close"].tail(60))),
+                    signal=reading, signal_warning=signals.WARNING, toss_failed=days is None,
+                    session_note=market.session_note(now),
                     chart=line_svg(stock["closes"] or [], width=CHART_WIDTH),
                     unknown=UNKNOWN, in_basket=stock["symbol"] in (basket.load() or []),
                     ai=filing_ai.panel(stock["filings"], today, app.state.gemini_ask),

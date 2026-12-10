@@ -7,6 +7,10 @@
   {% if stock.delisted %}<p class="error">상장폐지된 종목입니다</p>{% endif %}
   <p class="line"><span>현재가</span> <strong>{{ stock.price|price(stock.currency) }}</strong></p>
   {% if stock.price_at %}<p class="muted">{{ stock.price_at|kst }} 기준</p>{% endif %}
+  {% if quote %}{% set diff = quote.change|signed_won %}{% set rate = quote.rate|signed_percent %}
+  <p class="line"><span>전일 대비</span><span class="num {{ rate[0] }}">{{ diff[1] }} ({{ rate[1] }})</span></p>{% endif %}
+  {% if mini %}{{ mini|safe }}<p class="muted">최근 60거래일 종가 · {{ session_note }}</p>
+  {% elif toss_failed %}<p class="muted">시세를 받지 못했습니다</p>{% endif %}
   {% if not stock.delisted %}<p><a class="button" href="/orders?symbol={{ stock.symbol }}">모의 매수</a></p>{% endif %}
   <form method="post" action="/basket">
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -24,6 +28,24 @@
   <p>매수 유의사항이 없습니다</p>
   {% else %}
   <ul>{% for label in stock.warnings %}<li class="error">{{ label }}</li>{% endfor %}</ul>
+  {% endif %}
+</section>
+
+<section class="card" id="signal">
+  <h2>참고 지표</h2>
+  <div class="warning-box"><p>{{ signal_warning }}</p></div>
+  {% if toss_failed %}
+  <p>시세를 받지 못했습니다</p>
+  {% elif signal is none or signal.status != "ok" %}
+  <p>데이터 부족: 일봉이 60일 이상 있어야 계산합니다{% if signal %} (지금 {{ signal.have }}일){% endif %}</p>
+  {% else %}
+  <p class="line"><strong>일곱 지표 합산: {{ signal.verdict }}</strong>
+    <span class="muted">점수 {{ "%+d"|format(signal.score) }} · 기준일 {{ signal.date.isoformat() }}</span></p>
+  {% for it in signal["items"] %}
+  <div class="ind"><span>{{ it.label }}<span class="detail">{{ it.detail }}</span></span>
+    <span class="pill {{ {'bull': 'up', 'bear': 'down'}.get(it.kind, '') }}">{{ {'bull': '강세', 'bear': '약세', 'neu': '중립'}[it.kind] }}</span></div>
+  {% endfor %}
+  <p class="muted">토스 일봉(마지막으로 끝난 거래일까지)으로 계산한 참고 정보입니다. 어떤 주문과도 연결되어 있지 않습니다.</p>
   {% endif %}
 </section>
 

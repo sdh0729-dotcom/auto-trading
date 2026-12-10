@@ -184,6 +184,7 @@ def pick_excess(scores: pd.Series, fwd: pd.DataFrame, n: int = 10) -> pd.Series:
     ranking picks, without the account's slots and holding path. Days without any known fwd
     among the picks are left out."""
     top = top_k(scores, n)
+    top = top[top.index.get_level_values("date").isin(fwd.index)]   # days fwd covers
     vals = lookup(fwd, top.index)
     return vals.groupby(level="date").mean().dropna()
 

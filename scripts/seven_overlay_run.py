@@ -3,6 +3,7 @@
 
   uv run python scripts/seven_overlay_run.py train OUT.json VARIANT...   # grids on the train window
   uv run python scripts/seven_overlay_run.py valid OUT.json VARIANT...   # once per variant
+  uv run python scripts/seven_overlay_run.py diag OUT.json VARIANT...    # descriptive checks
   uv run python scripts/seven_overlay_run.py family OUT.json             # Holm/BH over the log
 
 Data through data.CUTOFF only. Combined-model scores are cached under OVERLAY_CACHE (default: a
@@ -74,15 +75,18 @@ class Ctx:
 def parts_of(variant: str, ctx: Ctx) -> dict[str, pd.DataFrame]:
     if variant == "V1a":
         return overlay.reversal_states(ctx.raw)
-    if variant == "V1b":
+    if variant in ("V1b", "V6"):
         return overlay.reversal_values(ctx.raw)
-    if variant == "V2":
+    if variant in ("V2", "V7"):
         return overlay.ma_reversed(ctx.raw)
     raise KeyError(variant)
 
 
 GRIDS = {"V1a": overlay.LAMBDAS, "V1b": overlay.LAMBDAS, "V2": overlay.LAMBDAS, "V1c": (1, 2),
-         "V3": (None,), "V4": (0.1, 0.2), "V5": (None,)}
+         "V3": (None,), "V4": (0.1, 0.2), "V5": (None,),
+         "V6": (0.05, 0.1, 0.25), "V7": (0.05, 0.1, 0.25)}
+BLENDS = ("V6", "V7")
+EXPLORE = ("V2", "V7")
 MODEL_VARIANTS = {"V3": "seven", "V5": "short"}
 FILTERS = ("V1c", "V4")
 NO_WEIGHTS = ("V1c", "V3", "V4", "V5")
@@ -143,6 +147,8 @@ def build(variant: str, param, ctx: Ctx, window: str) -> pd.Series:
         return overlay.drop(s, overlay.lookup(total, s.index) <= -param)
     w = weights_of(variant, ctx)["weights"]
     bonus = overlay.lookup(bonus_frame(variant, ctx, w), s.index)
+    if variant in BLENDS:
+        return overlay.blend(s, bonus, param)
     return overlay.rerank(s, bonus, param)
 
 
@@ -172,7 +178,7 @@ def train(ctx: Ctx, variants: list[str]) -> dict:
             log(v, p, round(fig["annual"], 4), round(fig["sharpe"], 3))
         best = max(grid, key=lambda r: -np.inf if r["sharpe"] != r["sharpe"] else r["sharpe"])
         row = {"variant": v, "stage": "train", "window": [str(d) for d in WINDOWS["train"]],
-               "explore": v == "V2", "grid_size": len(grid), "selected": best["param"],
+               "explore": v in EXPLORE, "grid_size": len(grid), "selected": best["param"],
                "baseline": short(base), "grid": grid, **w,
                "beats_baseline_on_train": bool(best["sharpe"] > base["sharpe"])}
         overlay.append(row)
@@ -228,6 +234,10 @@ def valid(ctx: Ctx, variants: list[str], randoms: dict) -> dict:
             null = [ctx.account(overlay.random_drop(s, share, k), "valid")[0]["annual"]
                     for k in range(RANDOM_RUNS)]
             extra = {"dropped_share": share}
+        elif v in BLENDS:
+            null = [ctx.account(overlay.random_blend(s, p, k), "valid")[0]["annual"]
+                    for k in range(RANDOM_RUNS)]
+            extra = {"null": "rank pct + lambda * uniform(-0.5, 0.5)"}
         elif v in MODEL_VARIANTS:
             null = randoms["common"]
             extra = {"null": "universe random (same as random_common)"}
@@ -243,7 +253,7 @@ def valid(ctx: Ctx, variants: list[str], randoms: dict) -> dict:
             reg[name] = overlay.diff_stats(fig["returns"][sel], base["returns"][sel])
             reg[name]["days"] = int(sel.sum())
         res = {"variant": v, "stage": "valid", "window": [str(x) for x in WINDOWS["valid"]],
-               "param": p, "explore": v == "V2", **short(fig),
+               "param": p, "explore": v in EXPLORE, **short(fig),
                "index_annual": out["baseline"]["index_annual"],
                "vs_index_t": overlay.diff_stats(fig["returns"], index)["t"],
                "baseline": short(base), "diff": d, "regime_diff": reg,
@@ -256,6 +266,40 @@ def valid(ctx: Ctx, variants: list[str], randoms: dict) -> dict:
         overlay.append(res)
         out["variants"][v] = res
         log(v, "valid", round(fig["annual"], 4), "t", round(d["t"], 2))
+    return out
+
+
+def diag(ctx: Ctx, variants: list[str]) -> dict:
+    """Descriptive only (not in the corrected family): start-offset spread of the account and
+    the path-free top-10 comparison, for the baseline and validated variants, both windows."""
+    fwd = seven.forward_excess(ctx.panel, ctx.mask, overlay.IC_HORIZON)
+    out = {}
+    for window in ("train", "valid"):
+        start, end = WINDOWS[window]
+        days = ctx.panel.close.index
+        last = overlay.ic_last_day(days, end)
+        f = fwd.loc[fwd.index <= pd.Timestamp(last)]
+        base = ctx.scores(window)
+        base_pick = overlay.pick_excess(base, f)
+        res = {}
+        for v in ["baseline", *variants]:
+            p = None if v == "baseline" else selected(v)
+            s = base if v == "baseline" else build(v, p, ctx, window)
+            ann = [ctx.account(overlay.offset_scores(s, days, start, k), window)[0]["annual"]
+                   for k in range(20)]
+            pick = overlay.pick_excess(s, f)
+            row = {"offset_annual": {"min": min(ann), "median": float(np.median(ann)),
+                                     "max": max(ann), "mean": float(np.mean(ann))},
+                   "pick_mean": seven.summary(pick, 19)}
+            if v != "baseline":
+                d = (pick - base_pick).dropna()
+                row["pick_diff"] = seven.summary(d, 19)
+                row["offset_diff_mean"] = row["offset_annual"]["mean"] - res["baseline"][
+                    "offset_annual"]["mean"]
+            res[v] = row
+            log("diag", window, v, round(row["offset_annual"]["median"], 4),
+                round(row["pick_mean"]["mean"] * 100, 3))
+        out[window] = res
     return out
 
 
@@ -273,7 +317,10 @@ def main(argv: list[str]) -> None:
         res = family()
     else:
         ctx = Ctx(Path(os.environ.get("OVERLAY_CACHE", path.parent / "cache")))
-        res = train(ctx, variants) if stage == "train" else valid(ctx, variants, {})
+        if stage == "diag":
+            res = diag(ctx, variants)
+        else:
+            res = train(ctx, variants) if stage == "train" else valid(ctx, variants, {})
         res["family"] = family()
     path.write_text(json.dumps(res, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     log("written", path)

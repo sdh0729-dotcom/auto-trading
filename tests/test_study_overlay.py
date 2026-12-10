@@ -94,6 +94,19 @@ def test_rerank_keeps_order_with_no_bonus_and_lets_bonus_reorder():
     assert small.idxmax()[1] == "A"
 
 
+def test_blend_keeps_every_row_and_order_without_bonus():
+    s = _day({"A": 0.9, "B": 0.8, "C": 0.7, "D": 0.1})
+    plain = overlay.blend(s, s * 0, 1.0)
+    assert len(plain) == 4
+    assert list(plain.sort_values(ascending=False).index.get_level_values(1)) == list("ABCD")
+    moved = overlay.blend(s, _day({"D": 0.5}), 1.0)            # D: 0.25 + 0.5 beats B (0.75)?
+    assert moved.loc[(pd.Timestamp("2021-01-04"), "D")] == pytest.approx(0.75)
+    assert moved.idxmax()[1] == "A"
+    a, b = overlay.random_blend(s, 0.1, 2), overlay.random_blend(s, 0.1, 2)
+    pd.testing.assert_series_equal(a, b)
+    assert (a - plain).abs().max() <= 0.05 + 1e-12
+
+
 def test_rerank_missing_bonus_counts_zero():
     s = _day({"A": 0.9, "B": 0.8})
     out = overlay.rerank(s, _day({"B": 1.0}), 1.0, k=2)
@@ -187,6 +200,22 @@ def test_surge_flags_the_top_share_of_five_day_returns():
     flag = overlay.surge(close, mask, 0.2)
     assert list(flag.iloc[6][flag.iloc[6]].index) == ["H", "I"]
     assert not flag.iloc[:5].any().any()                      # no 5-day return yet
+
+
+def test_pick_excess_averages_the_top_rows():
+    days = pd.to_datetime(["2021-01-04", "2021-01-05"])
+    fwd = pd.DataFrame([[0.1, 0.2, 0.3], [0.0, np.nan, 0.6]], index=days, columns=list("ABC"))
+    s = pd.concat([_day({"A": 3, "B": 2, "C": 1}), _day({"A": 1, "B": 9, "C": 5}, "2021-01-05")])
+    got = overlay.pick_excess(s, fwd, n=2)
+    assert got.iloc[0] == pytest.approx(0.15)
+    assert got.iloc[1] == pytest.approx(0.6)                  # B unknown is skipped
+
+
+def test_offset_scores_starts_later():
+    s = pd.concat([_day({"A": 1}, d) for d in ("2021-01-04", "2021-01-05", "2021-01-06")])
+    dates = pd.bdate_range("2021-01-04", periods=3)
+    got = overlay.offset_scores(s, dates, dates[0].date(), 1)
+    assert list(got.index.get_level_values("date")) == list(dates[1:])
 
 
 # ---------------------------------------------------------------- statistics and the log

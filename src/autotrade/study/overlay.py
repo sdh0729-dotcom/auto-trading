@@ -144,6 +144,21 @@ def rerank(scores: pd.Series, bonus: pd.Series, lam: float, k: int = TOP_K) -> p
     return (pct + lam * b).rename("score")
 
 
+def blend(scores: pd.Series, bonus: pd.Series, lam: float) -> pd.Series:
+    """Every row kept; key = the row's daily rank percentile among all scored rows + lam*bonus
+    (a missing bonus counts 0)."""
+    s = scores.dropna()
+    pct = s.groupby(level="date").rank(pct=True)
+    return (pct + lam * bonus.reindex(s.index).fillna(0.0)).rename("score")
+
+
+def random_blend(scores: pd.Series, lam: float, seed: int) -> pd.Series:
+    """Null for blending: the same lambda on a uniform(-0.5, 0.5) bonus."""
+    s = scores.dropna()
+    rng = np.random.default_rng(seed)
+    return blend(s, pd.Series(rng.random(len(s)) - 0.5, index=s.index), lam)
+
+
 def drop(scores: pd.Series, flag: pd.Series) -> pd.Series:
     """Rows of `scores` whose flag is not True; the order of the rest is unchanged."""
     f = flag.reindex(scores.index).fillna(False).astype(bool)
@@ -161,6 +176,23 @@ def random_drop(scores: pd.Series, share: float, seed: int) -> pd.Series:
     """Null for filtering: drop the same share of rows at random."""
     rng = np.random.default_rng(seed)
     return scores[rng.random(len(scores)) >= share]
+
+
+# ---------------------------------------------------------------- path-free views
+def pick_excess(scores: pd.Series, fwd: pd.DataFrame, n: int = 10) -> pd.Series:
+    """Daily mean of `fwd` (date x symbol) over the n best-scored rows of each day: what the
+    ranking picks, without the account's slots and holding path. Days without any known fwd
+    among the picks are left out."""
+    top = top_k(scores, n)
+    vals = lookup(fwd, top.index)
+    return vals.groupby(level="date").mean().dropna()
+
+
+def offset_scores(scores: pd.Series, dates: pd.DatetimeIndex, start, k: int) -> pd.Series:
+    """Scores from the k-th trading day on or after `start` (a later first entry)."""
+    inside = dates[dates >= pd.Timestamp(start)]
+    day = scores.index.get_level_values("date")
+    return scores[day >= inside[k]]
 
 
 # ---------------------------------------------------------------- statistics

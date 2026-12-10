@@ -17,9 +17,9 @@ from decimal import Decimal
 
 from autotrade.app.paper import feed
 from autotrade.app.paper.auto import holding_due, lots, previous_session
-from autotrade.app.paper.ledger import State
+from autotrade.app.paper.ledger import State, client_order_id_for
 from autotrade.bot import account, paths
-from autotrade.bot.trader import BUY_AFTER, BUY_FOR, AiTrader, log
+from autotrade.bot.trader import BUY_AFTER, BUY_FOR, MAX_POSITIONS, AiTrader, log
 
 NAME = "ai3"
 MAX_HOLD = 30                       # sessions: sold by code on the 30th
@@ -80,7 +80,22 @@ class Ai3Trader(AiTrader):
                 continue
             out.append({"symbol": symbol, "rank": len(out) + 1, "amount": amount,
                         "reason": str(row.get("reason", ""))})
+        # The plan made room by selling: while a planned sale has not gone through and the
+        # buys would not fit without it, wait (the day is not marked, the window still ends it)
+        state = self.ledger.state()
+        pending = [s for s in self._planned_sell_symbols(plan) if state.held(s)
+                   and client_order_id_for(f"{self.name}-sell-{s}-{today:%Y%m%d}")
+                   not in state.used_tokens]
+        wanted = [r for r in out if not state.held(r["symbol"])]
+        if pending and wanted and len(state.positions) + len(wanted) > MAX_POSITIONS:
+            self._wait(today, "", "계획된 매도가 아직 끝나지 않아 자리가 날 때까지 사지 않았습니다")
+            return None
         return out
+
+    @staticmethod
+    def _planned_sell_symbols(plan: dict) -> list[str]:
+        return [str(r.get("symbol")) for r in plan["orders"]
+                if isinstance(r, dict) and r.get("action") == "sell"]
 
     # ------------------------------------------------------------ selling
     def _sell_pass(self, state: State, today: date) -> None:
@@ -122,10 +137,10 @@ class Ai3Trader(AiTrader):
         plan = self._plan(today)
         if plan is None:
             return
-        for row in plan["orders"]:
-            if not isinstance(row, dict) or row.get("action") != "sell":
-                continue
-            symbol = str(row.get("symbol"))
+        reasons = {str(r.get("symbol")): str(r.get("reason", "")) for r in plan["orders"]
+                   if isinstance(r, dict) and r.get("action") == "sell"}
+        for symbol in self._planned_sell_symbols(plan):
+            row = {"reason": reasons.get(symbol, "")}
             state = self.ledger.state()
             if not state.held(symbol):
                 continue

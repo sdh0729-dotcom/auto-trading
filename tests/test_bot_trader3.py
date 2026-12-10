@@ -197,6 +197,29 @@ def test_claude_sells_only_in_the_window_and_only_while_on(world):
     assert SYMBOLS[0] in held(bot)
 
 
+def test_a_full_account_waits_for_its_planned_sale_before_buying(world, monkeypatch):
+    monkeypatch.setattr(trader3, "MAX_POSITIONS", 3)
+    monkeypatch.setattr(trader, "MAX_POSITIONS", 3)
+    bot = bought_three(world)
+    world.score(asof=DAY)
+    plan_file([sell(SYMBOLS[0]), buy(SYMBOLS[5])], asof=DAY)
+    world.client.limits[SYMBOLS[0]] = None                  # the sale's quote fails for now
+
+    def limits(symbol, real=world.client.get_price_limits):
+        if world.client.limits[symbol] is None:
+            raise RuntimeError("down")
+        return real(symbol)
+    monkeypatch.setattr(world.client, "get_price_limits", limits)
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    assert held(bot) == SYMBOLS[:3]
+    assert DAY2.isoformat() not in account.load(NAME)[0].days      # not given up
+    world.client.limits[SYMBOLS[0]] = (7_000, 13_000)
+    world.at(9, 3, day=DAY2)
+    bot.step()
+    assert held(bot) == sorted([SYMBOLS[1], SYMBOLS[2], SYMBOLS[5]])
+
+
 def test_a_sold_name_is_not_bought_back_the_same_day(world):
     bot = bought_three(world)
     plan_file([sell(SYMBOLS[0]), buy(SYMBOLS[0])], asof=DAY)

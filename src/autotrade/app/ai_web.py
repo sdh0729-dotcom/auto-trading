@@ -89,6 +89,7 @@ def _plan() -> dict | None:
                 "inputs": dict(body.get("inputs") or {}),
                 "orders": rows(body["orders"]), "holds": rows(body["holds"]),
                 "rejected": list(body["rejected"]),
+                "reply": json.dumps(body.get("reply"), ensure_ascii=False, indent=1),
                 "note": (body.get("reply") or {}).get("note")
                 if isinstance(body.get("reply"), dict) else None}
     except (IndexError, OSError, ValueError, KeyError, TypeError):

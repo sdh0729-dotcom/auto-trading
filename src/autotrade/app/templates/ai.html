@@ -138,6 +138,7 @@
   {% if p.rejected %}<h3>코드가 거절한 제안 <span class="count">{{ p.rejected|length }}</span></h3>
   <ul>{% for r in p.rejected %}<li class="muted">{{ r }}</li>{% endfor %}</ul>{% endif %}
   {% if p.note %}<p class="muted">Claude 메모: {{ p.note }}</p>{% endif %}
+  <details><summary>Claude의 제안 원문</summary><pre>{{ p.reply }}</pre></details>
   {% endif %}
 </section>
 

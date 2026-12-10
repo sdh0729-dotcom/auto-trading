@@ -213,10 +213,13 @@ def test_ai3s_plan_and_the_rejected_proposals_are_shown(env, web):
         "orders": [{"symbol": STOCK, "action": "buy", "amount_won": 300_000,
                     "reason": "자사주 <b>매입</b>"}],
         "holds": [], "rejected": ["999999 buy: 후보 밖"],
-        "reply": {"decisions": [], "note": "조용한 날"}}), encoding="utf-8")
+        "reply": {"decisions": [{"symbol": "999999", "action": "buy", "amount_won": 300000,
+                                 "reason": "<i>환각</i> 종목"}], "note": "조용한 날"}}),
+        encoding="utf-8")
     text = web.get("/ai").split('id="aiplan"')[1].split("</section>")[0]
     for words in ("claude-sonnet-5-5", "자사주 &lt;b&gt;매입", "300,000원", "999999 buy: 후보 밖",
-                  "조용한 날", "후보 20곳", "시세 보내지 않음", "$0.041"):
+                  "조용한 날", "후보 20곳", "시세 보내지 않음", "$0.041", "제안 원문",
+                  "&lt;i&gt;환각&lt;/i&gt; 종목"):
         assert words in text
 
 

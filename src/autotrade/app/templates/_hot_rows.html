@@ -1,0 +1,22 @@
+{# rows of the most traded stocks: `hot` = {rows, at, note}; Toss values, this screen only #}
+{% if hot.rows is none %}
+<p class="error">시세를 받지 못했습니다</p>
+{% elif not hot.rows %}
+<p>표시할 종목이 없습니다</p>
+{% else %}
+<ul class="rows">
+  {% for s in hot.rows %}
+  <li>
+    <a class="line" href="/stocks/{{ s.symbol }}">
+      <strong>{{ s.rank }}. {{ s.name }}</strong>
+      <span>{{ s.price|price("KRW") }}</span>
+    </a>
+    <div class="line muted">
+      <span>{{ s.symbol }} · 거래량 {{ "{:,.0f}".format(s.volume) }}주</span>
+      {% set change = s.rate|signed_percent %}<span class="num {{ change[0] }}">{{ change[1] }}</span>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+<p class="muted">{{ hot.note }}{% if hot.at %} · 집계 {{ hot.at|kst("%m-%d %H:%M") }}{% endif %}. 시장 전체 거래량 순위(토스 제공)이며 참고 정보입니다.</p>
+{% endif %}

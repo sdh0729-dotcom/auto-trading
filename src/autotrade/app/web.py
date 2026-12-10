@@ -25,7 +25,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from autotrade.app import ai_web, basket, history, paper_web, security, stocks
+from autotrade.app import ai_web, basket, history, market, paper_web, security, stocks, tossview
 from autotrade.app.account import KST, LOADING, AccountCache
 from autotrade.app.charts import line_svg
 
@@ -197,7 +197,9 @@ class _HttpOnly:
             raise RuntimeError(f"refused ASGI scope type {scope['type']!r}")
 
 
-RANKS = {"cap": "시가총액", "up": "상승률", "down": "하락률", "value": "거래대금"}
+RANKS = {"cap": "시가총액", "volume": "거래량", "up": "상승률", "down": "하락률",
+         "value": "거래대금"}
+HOME_VOLUME_SHOWN = 6
 
 
 def real_cards(snapshot) -> dict | None:
@@ -225,10 +227,20 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     app.state.buyer = buyer                     # the opt-in buy rules
     app.state.ai = ai                           # the AI paper account
     toss_calls = stocks.TossCalls()
+    view = tossview.TossView(toss_calls)
     limiter = security.LoginLimiter(clock)
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters.update(FILTERS)
     templates.env.globals["paper_notes"] = paper_web.NOTES
+
+    def volume_card(n: int = HOME_VOLUME_SHOWN) -> dict:
+        """The home card: the most traded stocks from Toss, or rows None when Toss gave none."""
+        got = view.volume_top(app.state.client, n)
+        return {"rows": None if got is None else got["rows"],
+                "at": None if got is None else got["at"],
+                "note": market.session_note(datetime.fromtimestamp(clock(), KST))}
+
+    templates.env.globals["volume_card"] = volume_card
     # in the cache, so that a snapshot fetched in the background is kept even when no
     # page is asked for it afterwards
     cache.on_fresh = history.record
@@ -384,7 +396,9 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         board = board if board in stocks.BOARDS else stocks.BOARDS[0]
         rank = rank if rank in RANKS else "cap"
         ranked = None if q or rank != "cap" else stocks.top(client, toss_calls)
-        ready, moves = (False, None) if q or rank == "cap" else stocks.rankings()
+        local = rank in ("up", "down", "value")
+        ready, moves = stocks.rankings() if local and not q else (False, None)
+        hot = volume_card(market.VOLUME_TOP) if rank == "volume" and not q else None
         # one more than is shown, to know whether the list was cut
         results = stocks.search(q, SEARCH_SHOWN + 1)
         more = results is not None and len(results) > SEARCH_SHOWN
@@ -393,7 +407,8 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                     indices=stocks.indices(client, toss_calls),
                     max_query=stocks.MAX_QUERY, unknown=UNKNOWN, board=board,
                     boards=stocks.BOARDS, top=None if ranked is None else ranked[board],
-                    rank=rank, ranks=RANKS, ready=ready, moves=moves)
+                    rank=rank, ranks=RANKS, ready=ready, moves=moves, hot=hot,
+                    names=stocks.names())
 
     # `:path`, so that a symbol with slashes gets the same answer as any other unknown one
     @app.get("/stocks/{symbol:path}")

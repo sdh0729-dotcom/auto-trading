@@ -24,11 +24,15 @@ PRICES_PER_CALL = 200
 MAX_ORDER_PAGES = 20
 ORDERS_PER_PAGE = 100
 SYMBOL_RE = re.compile(r"[A-Za-z0-9.\-]+")
-TREND_KINDS = ("investor-trading", "short-selling", "program-trades")
+RANKING_KINDS = ("MARKET_TRADING_AMOUNT", "MARKET_TRADING_VOLUME", "TOP_GAINERS", "TOP_LOSERS",
+                 "TOSS_SECURITIES_TRADING_AMOUNT", "TOSS_SECURITIES_TRADING_VOLUME")
+RANKING_DURATIONS = ("realtime", "1d", "1w", "1mo", "3mo", "6mo", "1y")
+TREND_KINDS =("investor-trading", "short-selling", "program-trades")
 RATES = {"MARKET_DATA_CHART": 20, "MARKET_DATA": 15, "STOCK_ALL": 1, "STOCK": 5,
          "ORDER_INFO": 6, "MARKET_INFO": 3, "AUTH": 5,
          "ACCOUNT": 1, "ASSET": 3, "ORDER_HISTORY": 3, "MARKET_INDICATOR": 3,
-         "STOCK_TRADING_TREND": 8}                      # limit 10/s (X-RateLimit-Limit)
+         "STOCK_TRADING_TREND": 8,                      # limit 10/s (X-RateLimit-Limit)
+         "RANKING": 1}                    # limit not documented: the slowest, to be safe
 MAX_ATTEMPTS = 5
 CANDLE_COLS = ["timestamp", "open", "high", "low", "close", "volume"]
 
@@ -214,6 +218,17 @@ class TossClient:
             raise ValueError("unknown symbol or series")
         params = {"count": count} | ({"until": until} if until else {})
         return self._get(f"/api/v1/stocks/{symbol}/{kind}", "STOCK_TRADING_TREND", params)
+
+    def get_rankings(self, kind: str, market: str = "KR", duration: str = "realtime",
+                     count: int = 100) -> dict:
+        """One ranking (/api/v1/rankings, read only, token only): {rankedAt, rankings}, at
+        most 100 rows. `kind` e.g. MARKET_TRADING_VOLUME (see docs/toss/openapi.json)."""
+        if (kind not in RANKING_KINDS or market not in ("KR", "US")
+                or duration not in RANKING_DURATIONS or not 1 <= count <= 100):
+            raise ValueError("unknown ranking")
+        return self._get("/api/v1/rankings", "RANKING",
+                         {"type": kind, "marketCountry": market, "duration": duration,
+                          "count": count})
 
     def get_indicator_prices(self, symbols: list[str]) -> list[dict]:
         """Current values of market indicators (e.g. KOSPI, KOSDAQ), 200 per call."""

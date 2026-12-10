@@ -103,8 +103,19 @@ def search(q: str, limit: int = 30) -> list[dict] | None:
     code, name = q.upper(), q.casefold()
     found = [s for s in stocks.values()
              if s["symbol"].startswith(code) or name in s["name"].casefold()]
-    found.sort(key=lambda s: (s["delisted"], not s["symbol"].startswith(code), s["symbol"]))
+    # symbol matches first; among name matches the exact name, then names that start with
+    # the query, then the rest
+    found.sort(key=lambda s: (s["delisted"], not s["symbol"].startswith(code),
+                              s["name"].casefold() != name,
+                              not s["name"].casefold().startswith(name), s["symbol"]))
     return [dict(s) for s in found[:limit]]
+
+
+def names() -> list[tuple[str, str]]:
+    """(name, symbol) of the listed common shares, by name: what the search box offers as
+    you type (an HTML datalist: no script). [] when the stored list cannot be read."""
+    boards = _cached("boards", _read_boards)
+    return [] if not boards else sorted(((s["name"], s["symbol"]) for s in boards.values()))
 
 
 def lookup(symbol: str) -> dict | None:

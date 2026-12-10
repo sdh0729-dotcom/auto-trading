@@ -3,7 +3,7 @@
 {% block content %}
 {% if error %}<div class="notice error" role="alert"><p>{{ error }}</p></div>{% endif %}
 <section class="card" id="basket">
-  <h1>관심 종목 바구니{% if rows %} <span class="count">{{ rows|length }}</span>{% endif %}</h1>
+  <h1>자동 매수 바구니{% if rows %} <span class="count">{{ rows|length }}</span>{% endif %}</h1>
   {% if rows is none %}
   <p>확인 불가: 바구니 파일(basket.json)을 읽지 못했습니다.</p>
   {% elif not rows %}

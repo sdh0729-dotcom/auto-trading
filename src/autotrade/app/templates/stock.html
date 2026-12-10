@@ -18,6 +18,12 @@
     <input type="hidden" name="action" value="{{ "remove" if in_basket else "add" }}">
     <button type="submit" class="soft">{{ "바구니에서 빼기" if in_basket else "바구니에 담기" }}</button>
   </form>
+  <form method="post" action="/watchlist">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="symbol" value="{{ stock.symbol }}">
+    <input type="hidden" name="action" value="{{ "remove" if in_watchlist else "add" }}">
+    <button type="submit" class="soft">{{ "★ 관심 종목에서 빼기" if in_watchlist else "☆ 관심 종목에 담기" }}</button>
+  </form>
 </section>
 
 <section class="card" id="warnings">

@@ -362,7 +362,7 @@ def test_selling_protected_shares_through_the_form(env, web):
 
 POSTS = {"/orders/review", "/orders/confirm", "/orders/cancel", "/paper/stop",
          "/paper/answer", "/auto", "/auto/sell", "/auto/buy",
-         "/basket", "/ai/switch", "/stocks/{symbol}/summary"}
+         "/basket", "/ai/switch", "/stocks/{symbol}/summary", "/watchlist"}
 
 
 def test_the_state_changing_routes_are_these_and_none_releases_the_stop(web):

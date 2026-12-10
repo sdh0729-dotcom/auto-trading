@@ -26,7 +26,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from autotrade.app import (ai_web, basket, filing_ai, history, market, paper_web, pie, security,
-                           signals, stocks, tossview)
+                           signals, stocks, tossview, watchlist)
 from autotrade.app.account import KST, LOADING, AccountCache
 from autotrade.app.charts import line_svg, mini_svg
 
@@ -439,6 +439,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                     session_note=market.session_note(now),
                     chart=line_svg(stock["closes"] or [], width=CHART_WIDTH),
                     unknown=UNKNOWN, in_basket=stock["symbol"] in (basket.load() or []),
+                    in_watchlist=stock["symbol"] in (watchlist.load() or []),
                     ai=filing_ai.panel(stock["filings"], today, app.state.gemini_ask),
                     ai_notice=SUMMARY_NOTICES.get(request.query_params.get("s", "")),
                     ai_disclaimer=filing_ai.DISCLAIMER)
@@ -483,6 +484,39 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
             if refused:
                 return basket_page(request, 400, refused)
             return RedirectResponse("/basket", status_code=303)
+
+        return await run_in_threadpool(run)
+
+    def watchlist_page(request: Request, status: int = 200, error: str | None = None):
+        symbols = watchlist.load()
+        rows = None
+        if symbols is not None:
+            prices = view.prices(client, symbols) if symbols else {}
+            rows = [{"symbol": s, "name": (stocks.lookup(s) or {"name": s})["name"],
+                     "price": (prices or {}).get(s)} for s in symbols]
+        return page(request, "watchlist.html", status, tab="stocks", sub="watchlist",
+                    logged_in=True, rows=rows, error=error, limit=watchlist.MAX_ITEMS,
+                    failed=tossview.FAILED,
+                    note=market.session_note(datetime.fromtimestamp(clock(), KST)))
+
+    @app.get("/watchlist")
+    def watchlist_view(request: Request):
+        return watchlist_page(request)
+
+    @app.post("/watchlist")
+    async def watchlist_change(request: Request):
+        fields = parse_qs((await request.body()).decode("utf-8", "replace"))
+        symbol = fields.get("symbol", [""])[0]
+        change = {"add": watchlist.add,
+                  "remove": watchlist.remove}.get(fields.get("action", [""])[0])
+
+        def run():
+            if change is None:
+                return watchlist_page(request, 400, "알 수 없는 요청입니다")
+            refused = change(symbol)
+            if refused:
+                return watchlist_page(request, 400, refused)
+            return RedirectResponse("/watchlist", status_code=303)
 
         return await run_in_threadpool(run)
 

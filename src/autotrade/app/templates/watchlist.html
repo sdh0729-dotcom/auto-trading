@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}관심 종목{% endblock %}
+{% block content %}
+{% if error %}<div class="notice error" role="alert"><p>{{ error }}</p></div>{% endif %}
+<section class="card" id="watchlist">
+  <h1>관심 종목{% if rows %} <span class="count">{{ rows|length }}</span>{% endif %}</h1>
+  {% if rows is none %}
+  <p>확인 불가: 관심 종목 파일(watchlist.json)을 읽지 못했습니다.</p>
+  {% elif not rows %}
+  <p>담은 종목이 없습니다. 종목 화면의 ☆ 버튼으로 담아 주십시오.</p>
+  {% else %}
+  <ul class="rows">
+    {% for r in rows %}
+    <li>
+      <a class="line" href="/stocks/{{ r.symbol }}">
+        <strong>{{ r.name }}</strong>
+        <span>{% if r.price is none %}<span class="muted">{{ failed }}</span>{% else %}{{ r.price|price("KRW") }}{% endif %}</span>
+      </a>
+      <div class="line muted"><span>{{ r.symbol }}</span></div>
+      <div class="actions">
+        <a class="button soft" href="/stocks/{{ r.symbol }}">종목 보기</a>
+        <form method="post" action="/watchlist">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="symbol" value="{{ r.symbol }}">
+          <input type="hidden" name="action" value="remove">
+          <button type="submit" class="soft">빼기</button>
+        </form>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="muted">{{ note }}. 가격은 토스 시세이며 이 화면에서만 씁니다. 최대 {{ limit }}종목.
+    자동 매수 바구니와는 별개입니다.</p>
+  {% endif %}
+</section>
+{% endblock %}

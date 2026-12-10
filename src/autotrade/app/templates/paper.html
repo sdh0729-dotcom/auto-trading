@@ -71,6 +71,38 @@
   {% endif %}
 </section>
 
+<section class="card" id="portfolio">
+  <h2>포트폴리오 평가</h2>
+  {% if holdings is not none and not holdings %}
+  <p>보유 종목이 없습니다</p>
+  {% elif portfolio is none %}
+  <p>확인 불가</p>
+  {% else %}
+  {% set pr = portfolio %}
+  <p class="line"><span>총 평가손익 (가격 기준)</span>{% set pair = pr.total_pnl|signed_won %}<span class="num {{ pair[0] }}">{{ pair[1] }}{% if pr.total_rate is not none %} ({{ (pr.total_rate|signed_percent)[1] }}){% endif %}</span></p>
+  {% if pr.net_pnl is not none %}
+  <p class="line muted"><span>수수료·세금 반영</span>{% set pair = pr.net_pnl|signed_won %}<span class="num {{ pair[0] }}">{{ pair[1] }}</span></p>
+  {% endif %}
+  <h3>업종 비중 (보유분 기준)</h3>
+  <ul class="rows">
+    {% for s in pr.sectors %}
+    <li class="line"><strong>{{ s.name }}</strong><span class="num">{{ s.weight }}%</span></li>
+    {% endfor %}
+    <li class="line muted"><span>현금 비중 (총 자산 기준)</span><span class="num">현금 비중 {{ pr.cash_weight }}%</span></li>
+  </ul>
+  <h3>종목별 수익률</h3>
+  <ul class="rows">
+    {% for r in pr.rows %}
+    <li class="line"><span>{{ r.name }} <small class="muted">{{ r.sector }} · 비중 {{ r.weight }}%</small></span>
+      {% if r.rate is none %}<span>확인 불가</span>{% else %}{% set pair = r.rate|signed_percent %}<span class="num {{ pair[0] }}">{{ pair[1] }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% if pr.max_stock %}<p class="line"><span>최대 비중 종목</span><span>{{ pr.max_stock.name }} {{ pr.max_stock.weight }}%</span></p>{% endif %}
+  {% for w in pr.warnings %}<p class="error">{{ w }}</p>{% endfor %}
+  <p class="muted">수익률은 평균 단가(수수료·세금 제외) 대비 현재가입니다. 업종은 data/kr/sectors.json에 없으면 기타로 묶습니다.</p>
+  {% endif %}
+</section>
+
 {% include "_pending.html" %}
 
 <section class="card" id="fills">

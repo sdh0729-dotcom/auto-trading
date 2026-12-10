@@ -43,6 +43,45 @@
   {% endif %}
 </section>
 
+<section class="card" id="filing-ai">
+  <h2>공시 AI 요약</h2>
+  {% if ai_notice %}<p class="{{ 'error' if ai_notice == '요약 실패' else 'muted' }}">{{ ai_notice }}</p>{% endif %}
+  {% if ai is none %}
+  <p>{{ unknown }}</p>
+  {% elif not ai["items"] %}
+  <p>저장된 공시가 없습니다</p>
+  {% else %}
+  <ul class="rows">
+    {% for it in ai["items"] %}
+    <li>
+      <div class="line">
+        <strong>{{ it.title or unknown }}</strong>
+        {% if it.summary %}<span class="pill {{ {'호재': 'up', '악재': 'down'}.get(it.summary.label, '') }}">{{ it.summary.label }}</span>
+        {% else %}<span class="pill">요약 없음</span>{% endif %}
+      </div>
+      {% if it.summary %}<p>{{ it.summary.line }}</p>{% endif %}
+      <div class="line muted">
+        <span>{{ it.filed_date.isoformat() if it.filed_date else unknown }}</span>
+        {% if it.summary %}<span>{{ "공시 읽기 기록(Claude)" if it.summary.source == "claude" else "Gemini" }}{% if it.summary.confidence %} · 확신 {{ it.summary.confidence }}/5{% endif %}</span>{% endif %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if ai.missing %}
+  {% if ai.can_ask %}
+  <form method="post" action="/stocks/{{ stock.symbol }}/summary">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" class="soft">요약 만들기 ({{ ai.missing }}건 · 오늘 남은 호출 {{ ai.left }}회)</button>
+  </form>
+  <p class="muted">누르면 회사 이름·종목코드·공시 제목만 Gemini로 보냅니다. 가격·보유 정보는 보내지 않습니다.</p>
+  {% else %}
+  <p class="muted">요약 만들기를 쓸 수 없습니다. {{ ai.why }}</p>
+  {% endif %}
+  {% endif %}
+  {% endif %}
+  <p class="muted">{{ ai_disclaimer }}</p>
+</section>
+
 <section class="card" id="filings">
   <h2>최근 공시</h2>
   {% if stock.filings is none %}

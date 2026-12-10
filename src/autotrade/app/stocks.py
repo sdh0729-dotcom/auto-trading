@@ -148,9 +148,10 @@ def _filings(symbol: str) -> list[dict] | None:
         own = stored[stored["symbol"] == symbol]
         own = own.assign(_day=pd.to_datetime(own["filed_date"], errors="coerce"))
         own = own.sort_values(["_day", "filing_id"], ascending=False).head(FILINGS_SHOWN)
-        return [{"filed_date": None if pd.isna(day) else day.date(),
+        return [{"filed_date": None if pd.isna(day) else day.date(), "filing_id": _text(fid),
                  "title": _text(title), "filer": _text(filer)}
-                for day, title, filer in zip(own["_day"], own["title"], own["filer"])]
+                for day, fid, title, filer in zip(own["_day"], own["filing_id"], own["title"],
+                                                  own["filer"])]
     except Exception as e:
         log.warning("reading stored filings failed: %s", type(e).__name__)
         return None

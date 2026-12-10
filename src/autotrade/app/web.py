@@ -25,7 +25,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from autotrade.app import ai_web, basket, history, market, paper_web, security, stocks, tossview
+from autotrade.app import ai_web, basket, filing_ai, history, market, paper_web, security, stocks, tossview
 from autotrade.app.account import KST, LOADING, AccountCache
 from autotrade.app.charts import line_svg
 
@@ -200,6 +200,8 @@ class _HttpOnly:
 RANKS = {"cap": "시가총액", "volume": "거래량", "up": "상승률", "down": "하락률",
          "value": "거래대금"}
 HOME_VOLUME_SHOWN = 6
+SUMMARY_NOTICES = {"ok": "요약을 만들었습니다", "fail": "요약 실패",
+                   "stopped": "요약을 만들 수 없는 상태입니다"}
 
 
 def real_cards(snapshot) -> dict | None:
@@ -217,7 +219,7 @@ def real_cards(snapshot) -> dict | None:
 
 def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = time.time,
                *, engine=None, engine_note: str | None = None, auto=None, buyer=None,
-               ai=None) -> FastAPI:
+               ai=None, gemini_ask=None) -> FastAPI:
     """`engine`: the running paper engine, or None (then paper orders are refused and
     `engine_note` — e.g. `매매 엔진이 다른 곳에서 실행 중입니다` — says why)."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -226,6 +228,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     app.state.auto = auto                       # the opt-in sell rules
     app.state.buyer = buyer                     # the opt-in buy rules
     app.state.ai = ai                           # the AI paper account
+    app.state.gemini_ask = gemini_ask           # a test double for Gemini; None = the real one
     toss_calls = stocks.TossCalls()
     view = tossview.TossView(toss_calls)
     limiter = security.LoginLimiter(clock)
@@ -418,9 +421,29 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         stock = stocks.detail(symbol, client, toss_calls) if exact else None
         if stock is None:
             return message(request, "종목", "종목을 찾을 수 없습니다", 404, tab="stocks")
+        today = datetime.fromtimestamp(clock(), KST).date()
         return page(request, "stock.html", tab="stocks", logged_in=True, stock=stock,
                     chart=line_svg(stock["closes"] or [], width=CHART_WIDTH),
-                    unknown=UNKNOWN, in_basket=stock["symbol"] in (basket.load() or []))
+                    unknown=UNKNOWN, in_basket=stock["symbol"] in (basket.load() or []),
+                    ai=filing_ai.panel(stock["filings"], today, app.state.gemini_ask),
+                    ai_notice=SUMMARY_NOTICES.get(request.query_params.get("s", "")),
+                    ai_disclaimer=filing_ai.DISCLAIMER)
+
+    @app.post("/stocks/{symbol}/summary")
+    async def filing_summary(request: Request, symbol: str):
+        """The only place that may call Gemini: the button on the stock page."""
+        def run():
+            stock = stocks.detail(symbol, None)
+            if stock is None or stock["filings"] is None:
+                return message(request, "종목", "종목을 찾을 수 없습니다", 404, tab="stocks")
+            today = datetime.fromtimestamp(clock(), KST).date()
+            got = filing_ai.summarize_missing(stock["filings"], stock["name"], symbol, today,
+                                              app.state.gemini_ask)
+            result = ("stopped" if got["stopped"] and not got["done"] and not got["failed"]
+                      else "fail" if got["failed"] else "ok")
+            return RedirectResponse(f"/stocks/{symbol}?s={result}#filing-ai", status_code=303)
+
+        return await run_in_threadpool(run)
 
     def basket_page(request: Request, status: int = 200, error: str | None = None):
         symbols = basket.load()

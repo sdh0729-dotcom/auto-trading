@@ -362,8 +362,8 @@ def test_filings_newest_first_and_only_this_stock(market):
             ("4", "000020", date(2026, 4, 1), "다른 회사", "병"))
     found = stocks.detail("005930", None)["filings"]
     assert [f["title"] for f in found] == ["최신 <b>공시", "중간 공시", "오래된 공시"]
-    assert found[0] == {"filed_date": date(2026, 3, 1), "title": "최신 <b>공시",
-                        "filer": "을"}
+    assert found[0] == {"filed_date": date(2026, 3, 1), "filing_id": "3",
+                        "title": "최신 <b>공시", "filer": "을"}
     assert found[1]["filer"] == ""
     shown = section(page("/stocks/005930", Toss()), "filings")
     assert shown.index("2026-03-01") < shown.index("2026-02-01") < shown.index("2026-01-05")

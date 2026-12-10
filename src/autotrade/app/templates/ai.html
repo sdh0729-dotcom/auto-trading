@@ -15,6 +15,7 @@
   <h1>AI 모의 계좌</h1>
   <p class="muted">계좌마다 가상 {{ ai.start|won }}. 10종목, 1종목 50만 원 이하, 하루 3종목, 20거래일째에 팝니다. 손절·익절은 없고, 최고점에서 25% 내려가면 새 매수를 멈춥니다. 09:01~10:00에 삽니다. Mac과 앱이 켜져 있어야 합니다.</p>
   <p class="muted"><strong>AI-1</strong>은 모델 점수 순서대로, <strong>AI-2</strong>는 모델 상위 20곳의 공시를 읽고 Claude가 고른 곳만 삽니다. 비교하려면 두 계좌를 같은 날 켜 주십시오.</p>
+  <p class="muted"><strong>AI-3</strong>은 매수와 매도를 모두 Claude가 정하고 코드가 한도를 확인해 냅니다. 20거래일 자동 매도는 없고, 산 값보다 25% 내려가거나 30거래일째가 되면 코드가 팝니다(꺼져 있거나 비상 정지 중에도).</p>
   <p class="muted">이 모델은 과거 시험에서 낙폭 기준을 넘지 못해 <strong>불합격</strong>이었고, Claude의 선택은 과거 시험을 할 수 없었습니다. 앞으로의 기록으로 확인하는 실험이며 실제 돈은 쓰지 않습니다.</p>
 </section>
 
@@ -27,6 +28,7 @@
   {% if s.tripped %}<p class="error" role="alert">{{ s.tripped }}</p>{% endif %}
   {% if s.on and s.from_day %}<p>{{ s.from_day }}부터 삽니다.</p>{% endif %}
   {% if a.name == "ai2" %}<p class="muted">켜져 있는 동안 매일 작업이 Claude에게 후보 회사 이름·종목코드·공시 제목과 날짜, 가진 종목을 보냅니다. 시세·점수·금액은 보내지 않습니다. Claude Code가 이 요청에 계정 이메일, 날짜, 임시 폴더 경로, OS 정보를 자동으로 붙이며 끌 수 없습니다. 받는 곳은 Anthropic입니다.</p>{% endif %}
+  {% if a.name == "ai3" %}<p class="muted">켜져 있는 동안 매일 작업이 Claude(Sonnet)에게 하루 한 번 후보 회사 이름·종목코드·공시 제목과 날짜·공시 읽기 결과, 가진 종목과 보유 거래일을 보냅니다. 시세·점수·금액·평가손익은 보내지 않습니다. Claude Code가 이 요청에 계정 이메일, 날짜, 임시 폴더 경로, OS 정보를 자동으로 붙이며 끌 수 없습니다. 받는 곳은 Anthropic입니다. 하루 비용 한도는 0.2달러입니다.</p>{% endif %}
   <div class="actions">
     {% if not s.on or s.tripped %}
     <form method="post" action="/ai/switch">
@@ -118,6 +120,25 @@
   {% if p.skips %}<h3>거른 곳</h3>
   <ul>{% for r in p.skips %}<li>{{ r.name }} <small class="muted">{{ r.symbol }}</small><div class="muted">{{ r.reason }}</div></li>{% endfor %}</ul>{% endif %}
   {% if p.dropped %}<p class="muted">버린 답: {{ p.dropped|join(", ") }}</p>{% endif %}
+  {% endif %}
+</section>
+
+<section class="card" id="aiplan">
+  <h2>Claude의 계획 (AI-3)</h2>
+  {% if not ai.plan %}<p>저장된 계획이 없습니다</p>
+  {% else %}
+  {% set p = ai.plan %}
+  <p class="muted">{{ p.asof }} 자료 기준 · {{ p.planned_at }}에 {{ p.model }}이 제안{% if p.cost is not none %} · 비용 ${{ "%.3f"|format(p.cost) }}{% endif %}. 다음 거래일 09:01~10:00에 코드가 한도를 다시 확인해 냅니다. 매수 추천이 아닙니다.</p>
+  <p class="muted">받은 자료: 후보 {{ p.inputs.candidates }}곳, 가진 종목 {{ p.inputs.held }}곳, 공시 {{ p.inputs.filings }}건, 공시 읽기 {{ p.inputs.reads }}건, 시세 {{ "보냄" if p.market_data else "보내지 않음" }}.</p>
+  <h3>받아들인 주문</h3>
+  {% if not p.orders %}<p>없습니다</p>
+  {% else %}<ol>{% for r in p.orders %}<li>{{ "매수" if r.action == "buy" else "매도(전량)" }} {{ r.name }} <small class="muted">{{ r.symbol }}</small>{% if r.amount_won %} · {{ r.amount_won|won }} 이하{% endif %}<div class="muted">{{ r.reason }}</div></li>{% endfor %}</ol>{% endif %}
+  {% if p.holds %}<h3>계속 가짐</h3>
+  <ul>{% for r in p.holds %}<li>{{ r.name }} <small class="muted">{{ r.symbol }}</small><div class="muted">{{ r.reason }}</div></li>{% endfor %}</ul>{% endif %}
+  {% if p.rejected %}<h3>코드가 거절한 제안 <span class="count">{{ p.rejected|length }}</span></h3>
+  <ul>{% for r in p.rejected %}<li class="muted">{{ r }}</li>{% endfor %}</ul>{% endif %}
+  {% if p.note %}<p class="muted">Claude 메모: {{ p.note }}</p>{% endif %}
+  <details><summary>Claude의 제안 원문</summary><pre>{{ p.reply }}</pre></details>
   {% endif %}
 </section>
 

@@ -20,3 +20,10 @@ def scores_dir() -> Path:
 
 def picks_dir() -> Path:
     return bot_root() / "picks"
+
+
+PLAN_VERSION = "plan-1"              # of what AI-3 asks Claude
+
+
+def plans_dir() -> Path:
+    return bot_root() / "plans"

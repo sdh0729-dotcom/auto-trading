@@ -135,7 +135,7 @@ def test_the_app_starts_without_loading_the_model_library():
 def test_each_account_has_its_own_switch(env, web):
     switched_on(env, web, "ai2")
     assert account.load("ai2")[0].on and not account.load("ai1")[0].on
-    refused = switch(web, "on", "ai3")
+    refused = switch(web, "on", "ai4")
     assert refused.status_code == 400 and refused.text.count("알 수 없는 요청입니다") == 1
     assert web.post("/ai/switch", {"action": "on"}).status_code == 400
 
@@ -179,3 +179,62 @@ def test_the_ai2_switch_says_what_is_attached_to_the_request(env, web):
     section_text = web.get("/ai").split('id="ai2"')[1].split("</section>")[0]
     for words in ("공시 제목", "계정 이메일", "날짜", "OS", "Anthropic"):
         assert words in section_text
+
+
+# ---------------------------------------------------------------- AI-3
+
+def test_ai3_is_shown_off_with_what_it_sends_and_its_own_trader(env, web):
+    from autotrade.bot import trader3
+
+    assert isinstance(web.app.state.ai["ai3"], trader3.Ai3Trader)
+    assert not isinstance(web.app.state.ai["ai2"], trader3.Ai3Trader)
+    section_text = web.get("/ai").split('id="ai3"')[1].split("</section>")[0]
+    for words in ("AI-3", "꺼짐", "공시 읽기", "보유 거래일", "계정 이메일", "Anthropic", "0.2달러"):
+        assert words in section_text
+    assert not account.load("ai3")[0].on
+
+
+def test_ai3_switches_on_alone_and_every_stop_switches_it_off(env, web):
+    switched_on(env, web, "ai3")
+    assert account.load("ai3")[0].on and not account.load("ai1")[0].on
+    web.post("/paper/stop")
+    assert all_off()
+    assert switch(web, "on", "ai3").status_code == 409
+
+
+def test_ai3s_plan_and_the_rejected_proposals_are_shown(env, web):
+    path = paths.plans_dir() / f"{BEFORE.isoformat()}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "asof": BEFORE.isoformat(), "score_version": paths.VERSION,
+        "plan_version": paths.PLAN_VERSION, "model": "claude-sonnet-5-5",
+        "planned_at": "2026-12-02T03:00:00+09:00", "cost_usd": 0.041, "market_data": False,
+        "inputs": {"candidates": 20, "held": 1, "filings": 7, "reads": 3},
+        "orders": [{"symbol": STOCK, "action": "buy", "amount_won": 300_000,
+                    "reason": "자사주 <b>매입</b>"}],
+        "holds": [], "rejected": ["999999 buy: 후보 밖"],
+        "reply": {"decisions": [{"symbol": "999999", "action": "buy", "amount_won": 300000,
+                                 "reason": "<i>환각</i> 종목"}], "note": "조용한 날"}}),
+        encoding="utf-8")
+    text = web.get("/ai").split('id="aiplan"')[1].split("</section>")[0]
+    for words in ("claude-sonnet-5-5", "자사주 &lt;b&gt;매입", "300,000원", "999999 buy: 후보 밖",
+                  "조용한 날", "후보 20곳", "시세 보내지 않음", "$0.041", "제안 원문",
+                  "&lt;i&gt;환각&lt;/i&gt; 종목"):
+        assert words in text
+
+
+def test_the_plan_command_tells_off_and_failure_apart(env):
+    result = CliRunner().invoke(cli.app, ["bot", "plan"])
+    assert result.exit_code == 3
+    account.save(account.Settings(on=True, from_day=DAY.isoformat()), "ai3")
+    result = CliRunner().invoke(cli.app, ["bot", "plan"])       # no score: nothing is asked
+    assert result.exit_code == 1 and "점수가 없습니다" in result.output
+
+
+def test_the_app_never_imports_the_planner():
+    code = ("import sys, autotrade.cli, autotrade.app.web, autotrade.app.ai_web, "
+            "autotrade.bot.trader, autotrade.bot.trader3\n"
+            "print('autotrade.bot.plan' in sys.modules, 'autotrade.bot.pick' in sys.modules)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         check=True)
+    assert out.stdout.strip() == "False False"

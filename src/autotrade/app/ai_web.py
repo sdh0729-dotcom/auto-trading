@@ -17,7 +17,7 @@ from autotrade.app.paper import control, feed
 from autotrade.app.paper.auto import RecordLog, holding_due, lots, stored_closes
 from autotrade.app.paper.ledger import KST, LedgerError, kst_day
 from autotrade.app.paper.market import KrSession
-from autotrade.bot import account, paths, trader
+from autotrade.bot import account, paths, trader, trader3
 from autotrade.data.store import load_bars
 
 INDEX = "069500"
@@ -73,11 +73,34 @@ def _pick() -> dict | None:
         return None
 
 
+def _plan() -> dict | None:
+    """AI-3's newest stored plan (what Claude proposed, what the code kept or turned down),
+    read as a file: the app never imports the planner."""
+    try:
+        found = sorted(p for p in paths.plans_dir().glob("*.json"))
+        body = json.loads(found[-1].read_text(encoding="utf-8"))
+
+        def rows(items: list) -> list[dict]:
+            return [{**r, "name": _name(r["symbol"])} for r in items]
+
+        return {"asof": body["asof"], "model": body["model"],
+                "planned_at": body["planned_at"][:16].replace("T", " "),
+                "cost": body.get("cost_usd"), "market_data": bool(body.get("market_data")),
+                "inputs": dict(body.get("inputs") or {}),
+                "orders": rows(body["orders"]), "holds": rows(body["holds"]),
+                "rejected": list(body["rejected"]),
+                "reply": json.dumps(body.get("reply"), ensure_ascii=False, indent=1),
+                "note": (body.get("reply") or {}).get("note")
+                if isinstance(body.get("reply"), dict) else None}
+    except (IndexError, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def view(runners: dict, client, session, now) -> dict:
     return {"accounts": [{"name": name, "title": title,
                           **_account(name, runners.get(name), client, session, now)}
                          for name, title in account.ACCOUNTS.items()],
-            "ranking": _ranking(), "pick": _pick(), "start": account.START,
+            "ranking": _ranking(), "pick": _pick(), "plan": _plan(), "start": account.START,
             "judge_after": JUDGE_AFTER}
 
 
@@ -133,8 +156,8 @@ def _account(name: str, runner, client, session, now) -> dict:
         left = None
         if bought is not None:
             passed = len(_sessions(session, bought + timedelta(days=1), today))
-            left = 0 if holding_due(session, bought, today, trader.HOLD_DAYS) \
-                else trader.HOLD_DAYS - passed
+            hold = trader3.MAX_HOLD if name == trader3.NAME else trader.HOLD_DAYS
+            left = 0 if holding_due(session, bought, today, hold) else hold - passed
         quote = quotes.get(symbol)
         holdings.append({"symbol": symbol, "name": _name(symbol), "quantity": position.qty,
                          "cost": position.cost, "price": quote, "bought": bought, "left": left,

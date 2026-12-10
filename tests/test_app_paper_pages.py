@@ -862,3 +862,32 @@ def test_a_refused_sell_review_keeps_the_sell_side(web):
     assert r.status_code == 400
     assert 'name="side" value="SELL" checked' in r.text
     assert 'name="side" value="BUY" checked' not in r.text
+
+
+# ------------------------------------------------------------------ portfolio review
+def test_portfolio_section_shows_sector_weights_and_cash(env, web):
+    from autotrade.app import portfolio
+    portfolio.save_sectors({STOCK: "반도체"})
+    web.order()
+    text = section(web.get("/paper"), "portfolio")
+    assert "반도체" in text and "100.0%" in text
+    assert "현금 비중" in text
+    assert "종목 쏠림" in text and "업종 쏠림" in text      # one stock = all of the holdings
+
+
+def test_portfolio_unclassified_symbol_is_etc_and_never_a_sector_warning(env, web):
+    web.order()
+    text = section(web.get("/paper"), "portfolio")
+    assert "기타" in text and "업종 쏠림" not in text
+
+
+def test_portfolio_without_holdings_says_so(web):
+    text = section(web.get("/paper"), "portfolio")
+    assert "보유 종목이 없습니다" in text
+
+
+def test_portfolio_unknown_price_is_unknown_not_zero(env, web):
+    web.order()
+    env.client.broken.add("prices")
+    text = section(web.get("/paper"), "portfolio")
+    assert "확인 불가" in text and "%" not in text

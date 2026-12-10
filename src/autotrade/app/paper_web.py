@@ -28,7 +28,7 @@ from fastapi.responses import RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from autotrade.app import basket as basket_store
-from autotrade.app import charts, quote, stocks
+from autotrade.app import charts, portfolio, quote, stocks
 from autotrade.app.paper import auto as autosell
 from autotrade.app.paper import auto_buy, control, feed
 from autotrade.app.paper.engine import (NOT_RUNNING, STOP_ALERT_PREFIX, STOP_NOTE,
@@ -277,6 +277,19 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                 "can_sell": pos.status not in ("protected", "exiting", "stop_unfilled")})
         return out
 
+    def portfolio_view(state, holdings) -> dict | None:
+        """Sector weights and the review of the holdings; None = a price is unknown.
+        Sectors are read from the cache file only (no network on a request)."""
+        sectors = portfolio.load_sectors()
+        data = [{**h, "sector": sectors.get(h["symbol"])} for h in holdings]
+        result = portfolio.review(data, state.cash)
+        if result is not None:
+            for row in result["rows"]:
+                row["name"] = _name(row["symbol"])
+            if result["max_stock"]:
+                result["max_stock"]["name"] = _name(result["max_stock"]["symbol"])
+        return result
+
     def fills_view(state, today) -> list[dict]:
         out = []
         for order_id, quantity, price, commission, tax, at in state.fill_ids.values():
@@ -336,13 +349,15 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
     @app.get("/paper")
     def paper_home(request: Request):
         state, broken = state_or_error()
-        context = {"ledger_error": broken, "summary": None, "holdings": None,
+        context = {"ledger_error": broken, "summary": None, "holdings": None, "portfolio": None,
                    "pending": None, "fills": None, "usage": None}
         if state is not None:
             today = kst_day(now())
             quotes = prices(set(state.positions) | {o.symbol for o in state.open_orders()})
             summary = summary_view(state, quotes, today)
-            context.update(summary=summary, holdings=holdings_view(state, quotes),
+            holdings = holdings_view(state, quotes)
+            context.update(summary=summary, holdings=holdings,
+                           portfolio=portfolio_view(state, holdings),
                            pending=pending_view(state), fills=fills_view(state, today),
                            usage=usage_view(state, quotes, today, summary))
         # refreshes only while the page has nothing to press

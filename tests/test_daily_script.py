@@ -25,7 +25,7 @@ def test_daily_script_syntax():
 
 
 def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False, read_exit=0,
-              bot_done=False, plan_exit=0, sync_exit=0, v5_exit=0, sectors_exit=0):
+              bot_done=False, plan_exit=0, sync_exit=0, v5_exit=0, sectors_exit=0, weekly_exit=0):
     """Run the script twice with a fake uv and clock, the day's bars already done."""
     import os
     import shutil
@@ -48,7 +48,7 @@ def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False, r
     uv = (f'echo "$@" >>"{calls}"\ncase "$3 $4" in "bot pick") exit {pick_exit};; '
           f'"bot score") exit {score_exit};; "filings-read ") exit {read_exit};; '
           f'"bot plan") exit {plan_exit};; "sync ") exit {sync_exit};; '
-          f'"sectors ") exit {sectors_exit};; "v5-record ") exit {v5_exit};; esac')
+          f'"sectors ") exit {sectors_exit};; "weekly ") exit {weekly_exit};; "v5-record ") exit {v5_exit};; esac')
     for name, body in (("uv", uv),
                        ("date", f'case "$1" in +%F) echo 2026-12-08;; +%u) echo {dow};; +%G-W%V) echo 2026-W50;; '
                                 '*) echo now;; esac')):
@@ -58,11 +58,12 @@ def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False, r
     for _ in range(2):
         subprocess.run(["bash", str(root / "scripts" / SCRIPT.name)], env=env, check=True)
     # the rates sync is checked on its own (see the sync tests); the steps below leave it out
-    return [c for c in calls.read_text().splitlines() if c not in (SYNC, SECTORS)], logs
+    return [c for c in calls.read_text().splitlines() if c not in (SYNC, SECTORS, WEEKLY)], logs
 
 
 SYNC = "run lab sync"
 SECTORS = "run lab sectors"
+WEEKLY = "run lab weekly"
 BOT = ["run lab bot refresh", "run lab bot score", "run lab bot pick"]
 READ = "run lab filings-read"
 PLAN = "run lab bot plan"
@@ -249,3 +250,24 @@ def test_a_failing_sectors_sync_is_counted_and_blocks_nothing(tmp_path):
     assert calls == STEPS
     assert (logs / "sectors-fail-2026-12-08").read_text().strip() == "2"
     assert not (logs / "sectors-done-2026-W50").exists()
+
+
+def weekly_calls(tmp_path, **kw):
+    run_twice(tmp_path, **kw)
+    return [c for c in (tmp_path / "calls").read_text().splitlines() if c == WEEKLY]
+
+
+def test_weekly_scorecard_runs_once_a_week_on_the_first_run(tmp_path):
+    assert len(weekly_calls(tmp_path)) == 1                  # two runs, one report
+    assert (tmp_path / "repo" / "data" / "logs" / "weekly-done-2026-W50").exists()
+
+
+def test_weekly_scorecard_runs_on_monday_too(tmp_path):
+    assert len(weekly_calls(tmp_path, dow=1)) == 1
+
+
+def test_a_failing_weekly_scorecard_is_counted_and_blocks_nothing(tmp_path):
+    calls, logs = run_twice(tmp_path, weekly_exit=1)
+    assert calls == STEPS
+    assert (logs / "weekly-fail-2026-12-08").read_text().strip() == "2"
+    assert not (logs / "weekly-done-2026-W50").exists()

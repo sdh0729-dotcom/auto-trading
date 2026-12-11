@@ -74,6 +74,19 @@ if [ ! -e "$LOGDIR/sectors-done-$WEEK" ] && [ "$SECTORS_FAILS" -lt 3 ]; then
   fi
 fi
 
+# Weekly scorecard of the AI paper accounts (`lab weekly` -> data/logs/weekly-latest.txt): the
+# first run of each ISO week, so a Monday morning has it. Best effort like the syncs above:
+# weekly marker, 3 tries a day, own log; read only, it touches nothing else.
+WEEKLY_FAILS=$(cat "$LOGDIR/weekly-fail-$TODAY" 2>/dev/null || echo 0)
+if [ ! -e "$LOGDIR/weekly-done-$WEEK" ] && [ "$WEEKLY_FAILS" -lt 3 ]; then
+  if (cd "$ROOT" && "$UV" run lab weekly >>"$LOGDIR/weekly-$TODAY.log" 2>&1); then
+    touch "$LOGDIR/weekly-done-$WEEK"
+    notify "AI 계좌 주간 성적표 — data/logs/weekly-latest.txt"
+  else
+    echo $((WEEKLY_FAILS + 1)) >"$LOGDIR/weekly-fail-$TODAY"
+  fi
+fi
+
 PLAN_TRIES=4                                    # 1 try + at most 3 retries a day
 
 plan() {                                        # needs PLAN_FAILS and LOG

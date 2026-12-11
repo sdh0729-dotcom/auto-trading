@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from typing import Optional
 
 import pandas as pd
@@ -290,6 +291,17 @@ def v5_report():
     from autotrade.bot import v5shadow
 
     typer.echo(v5shadow.report())
+
+
+@app.command("weekly")
+def weekly_report():
+    """Weekly scorecard of the AI paper accounts beside KODEX200 (read only). Prints it and
+    writes data/logs/weekly-DATE.txt and weekly-latest.txt."""
+    from autotrade.bot import weekly
+
+    today = datetime.now(ZoneInfo("Asia/Seoul")).date()
+    path = weekly.write(today)
+    typer.echo(path.read_text(encoding="utf-8"))
 
 
 @app.command("filings-read")

@@ -117,6 +117,12 @@ def render(rows: list[Row], today: date) -> str:
 
 def write(today: date) -> Path:
     text = render(collect(today), today)
+    try:
+        from autotrade.bot import ladder
+
+        text += "\n" + ladder.section(today)
+    except Exception as e:                      # the scorecard itself never depends on this
+        text += f"\n구조 비교(기록)를 만들지 못했습니다 ({type(e).__name__})\n"
     out = data_root() / "logs"
     out.mkdir(parents=True, exist_ok=True)
     for name in (f"weekly-{today.isoformat()}.txt", "weekly-latest.txt"):

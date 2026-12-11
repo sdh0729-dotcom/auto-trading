@@ -75,3 +75,18 @@ def test_the_text_says_when_it_is_too_early_and_where_the_criteria_are(tmp_path)
     assert "AI-1" in text and "AI-3" in text and "아직 매수가 없습니다" in text
     assert "60거래일" in text and "real-money-criteria" in text
     assert "KODEX200" in text
+
+
+def test_write_adds_the_structure_comparison_and_survives_its_failure(monkeypatch):
+    from autotrade.bot import ladder
+
+    monkeypatch.setattr(ladder, "section", lambda today: "구조 비교(기록): 시험\n")
+    path = weekly.write(date(2026, 12, 11))
+    assert "구조 비교(기록): 시험" in path.read_text(encoding="utf-8")
+
+    def boom(today):
+        raise RuntimeError("no bars")
+
+    monkeypatch.setattr(ladder, "section", boom)
+    text = weekly.write(date(2026, 12, 11)).read_text(encoding="utf-8")
+    assert "AI-1" in text and "구조 비교(기록)를 만들지 못했습니다" in text

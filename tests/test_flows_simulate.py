@@ -132,3 +132,33 @@ def test_start_and_end_bound_the_account():
                        end=DATES[7].date())
     assert got.fills.iloc[0].exit_date == DATES[7]
     assert got.equity.index.min() == DATES[3] and got.equity.index.max() == DATES[7]
+
+
+THREE = simulate.Account(capital=3_000_000, slots=3, max_per_name=1_000_000, max_price=None)
+
+
+def test_daily_cap_default_none_keeps_old_result():
+    p = panel({"A": FLAT, "B": FLAT, "C": FLAT})
+    s = scores({(1, "A"): 3.0, (1, "B"): 2.0, (1, "C"): 1.0})
+    old = run(p, s, THREE)
+    same = run(p, s, replace(THREE, max_buys_per_day=None))
+    pd.testing.assert_frame_equal(old.fills, same.fills)
+    assert (old.fills.entry_date == DATES[2]).all() and len(old.fills) == 3
+
+
+def test_daily_cap_limits_filled_entries_and_fills_the_rest_later():
+    p = panel({"A": FLAT, "B": FLAT, "C": FLAT})
+    s = scores({(d, k): v for d in (1, 2, 3) for k, v in (("A", 3.0), ("B", 2.0), ("C", 1.0))})
+    res = run(p, s, replace(THREE, max_buys_per_day=1), horizon=8)
+    entries = res.fills.sort_values("entry_date")
+    assert list(entries.symbol) == ["A", "B", "C"]
+    assert list(entries.entry_date) == [DATES[2], DATES[3], DATES[4]]
+    capped = res.skipped[res.skipped.reason == "daily_cap"]
+    assert list(capped.symbol) == ["B", "C"]          # one row per capped day
+
+
+def test_daily_cap_counts_fills_not_attempts():
+    p = panel({"A": FLAT, "B": FLAT}, open={(2, "A"): np.nan})
+    s = scores({(1, "A"): 3.0, (1, "B"): 2.0})
+    res = run(p, s, replace(THREE, max_buys_per_day=1))
+    assert list(res.fills.symbol) == ["B"]            # A had no price: not counted

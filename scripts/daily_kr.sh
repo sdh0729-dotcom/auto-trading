@@ -47,6 +47,19 @@ pick() {                                        # needs PICK_FAILS and LOG
   esac
 }
 
+# Rates sync, once a day, before anything can exit early: Toss hands out the US commission
+# rate with a short end date, so it is refreshed daily (`lab sync` -> config/synced.yaml).
+# Best effort: own marker, 3 tries a day, own log; it never holds the lock and a failure
+# touches nothing else (a stale rate only shows the warning at the app's start).
+SYNC_FAILS=$(cat "$LOGDIR/sync-fail-$TODAY" 2>/dev/null || echo 0)
+if [ ! -e "$LOGDIR/sync-done-$TODAY" ] && [ "$SYNC_FAILS" -lt 3 ]; then
+  if (cd "$ROOT" && "$UV" run lab sync >>"$LOGDIR/sync-$TODAY.log" 2>&1); then
+    touch "$LOGDIR/sync-done-$TODAY"
+  else
+    echo $((SYNC_FAILS + 1)) >"$LOGDIR/sync-fail-$TODAY"
+  fi
+fi
+
 PLAN_TRIES=4                                    # 1 try + at most 3 retries a day
 
 plan() {                                        # needs PLAN_FAILS and LOG

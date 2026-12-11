@@ -25,7 +25,7 @@ def test_daily_script_syntax():
 
 
 def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False, read_exit=0,
-              bot_done=False, plan_exit=0):
+              bot_done=False, plan_exit=0, sync_exit=0):
     """Run the script twice with a fake uv and clock, the day's bars already done."""
     import os
     import shutil
@@ -47,7 +47,7 @@ def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False, r
     bin_dir.mkdir()
     uv = (f'echo "$@" >>"{calls}"\ncase "$3 $4" in "bot pick") exit {pick_exit};; '
           f'"bot score") exit {score_exit};; "filings-read ") exit {read_exit};; '
-          f'"bot plan") exit {plan_exit};; esac')
+          f'"bot plan") exit {plan_exit};; "sync ") exit {sync_exit};; esac')
     for name, body in (("uv", uv),
                        ("date", f'case "$1" in +%F) echo 2026-12-08;; +%u) echo {dow};; '
                                 '*) echo now;; esac')):
@@ -56,9 +56,11 @@ def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False, r
     env = {**os.environ, "UV": str(bin_dir / "uv"), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
     for _ in range(2):
         subprocess.run(["bash", str(root / "scripts" / SCRIPT.name)], env=env, check=True)
-    return calls.read_text().splitlines(), logs
+    # the rates sync is checked on its own (see the sync tests); the steps below leave it out
+    return [c for c in calls.read_text().splitlines() if c != SYNC], logs
 
 
+SYNC = "run lab sync"
 BOT = ["run lab bot refresh", "run lab bot score", "run lab bot pick"]
 READ = "run lab filings-read"
 PLAN = "run lab bot plan"
@@ -162,3 +164,24 @@ def test_a_failed_plan_is_tried_at_most_four_times_a_day(tmp_path):
 def test_no_plan_without_a_score(tmp_path):
     calls, _ = run_twice(tmp_path, score_exit=1)
     assert PLAN not in calls
+
+
+def sync_calls(tmp_path, **kw):
+    run_twice(tmp_path, **kw)
+    return [c for c in (tmp_path / "calls").read_text().splitlines() if c == SYNC]
+
+
+def test_rates_sync_runs_once_a_day(tmp_path):
+    assert len(sync_calls(tmp_path)) == 1                    # two runs, one sync
+    assert (tmp_path / "repo" / "data" / "logs" / "sync-done-2026-12-08").exists()
+
+
+def test_rates_sync_runs_on_sunday_and_monday_too(tmp_path):
+    assert len(sync_calls(tmp_path, dow=7)) == 1
+
+
+def test_a_failing_rates_sync_is_counted_and_blocks_nothing(tmp_path):
+    calls, logs = run_twice(tmp_path, sync_exit=1)
+    assert calls == STEPS                                    # the day's steps still ran
+    assert (logs / "sync-fail-2026-12-08").read_text().strip() == "2"
+    assert not (logs / "sync-done-2026-12-08").exists()

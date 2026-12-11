@@ -1,0 +1,5 @@
+{% set hot = volume_card() %}
+<section class="card" id="hot">
+  <div class="line"><h2>거래량 상위</h2><a href="/stocks?rank=volume">더보기</a></div>
+  {% include "_hot_rows.html" %}
+</section>

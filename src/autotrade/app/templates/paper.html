@@ -84,6 +84,15 @@
   <p class="line muted"><span>수수료·세금 반영</span>{% set pair = pr.net_pnl|signed_won %}<span class="num {{ pair[0] }}">{{ pair[1] }}</span></p>
   {% endif %}
   <h3>업종 비중 (보유분 기준)</h3>
+  {% set parts = pr.sectors|pie_parts %}
+  {% if parts %}
+  <div class="pie-wrap">
+    <div class="pie" role="img" aria-label="업종별 비중 파이 차트" style="background: {{ parts|pie_gradient }}"></div>
+    <ul class="pie-legend">
+      {% for p in parts %}<li><span class="dot" style="background: {{ p.color }}"></span>{{ p.name }}<span class="w">{{ pr.sectors[loop.index0].weight }}%</span></li>{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
   <ul class="rows">
     {% for s in pr.sectors %}
     <li class="line"><strong>{{ s.name }}</strong><span class="num">{{ s.weight }}%</span></li>
@@ -102,6 +111,8 @@
   <p class="muted">수익률은 평균 단가(수수료·세금 제외) 대비 현재가입니다. 업종은 data/kr/sectors.json에 없으면 기타로 묶습니다.</p>
   {% endif %}
 </section>
+
+{% include "_hot.html" %}
 
 {% include "_pending.html" %}
 

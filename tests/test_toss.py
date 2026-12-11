@@ -25,7 +25,7 @@ def client(tmp_path, respx_mock):
     auth = TossAuth("id", "sec", tmp_path / "t.json", http)
     fast = RateLimiter({g: 1e6 for g in
                         ["MARKET_DATA_CHART", "STOCK_ALL", "STOCK", "ORDER_INFO", "MARKET_INFO",
-                         "AUTH"]})
+                         "AUTH", "RANKING"]})
     return TossClient(auth, http, fast, account_seq=7)
 
 
@@ -208,7 +208,7 @@ def test_rate_table_pinned():
     assert RATES == {"MARKET_DATA_CHART": 20, "MARKET_DATA": 15, "STOCK_ALL": 1, "STOCK": 5,
                      "ORDER_INFO": 6, "MARKET_INFO": 3, "AUTH": 5,
                      "ACCOUNT": 1, "ASSET": 3, "ORDER_HISTORY": 3, "MARKET_INDICATOR": 3,
-                     "STOCK_TRADING_TREND": 8}
+                     "STOCK_TRADING_TREND": 8, "RANKING": 1}
 
 
 def test_5xx_retried_with_exponential_backoff(respx_mock, client, monkeypatch):
@@ -296,6 +296,24 @@ def test_get_stocks_batches_200_symbols_per_call(respx_mock, client):
     rows = client.get_stocks([f"S{i}" for i in range(450)])
     assert route.call_count == 3
     assert len(rows) == 450 and rows[7]["leverageFactor"] == "-3"
+
+
+def test_get_rankings_sends_the_documented_query(respx_mock, client):
+    route = respx_mock.get(f"{BASE}/api/v1/rankings").respond(
+        json={"result": {"rankedAt": None, "rankings": []}})
+    assert client.get_rankings("MARKET_TRADING_VOLUME", "KR", "realtime", 50) == {
+        "rankedAt": None, "rankings": []}
+    q = parse_qs(urlparse(str(route.calls.last.request.url)).query)
+    assert q == {"type": ["MARKET_TRADING_VOLUME"], "marketCountry": ["KR"],
+                 "duration": ["realtime"], "count": ["50"]}
+
+
+@pytest.mark.parametrize("args", [("NOPE",), ("MARKET_TRADING_VOLUME", "JP"),
+                                  ("MARKET_TRADING_VOLUME", "KR", "2d"),
+                                  ("MARKET_TRADING_VOLUME", "KR", "1d", 101)])
+def test_get_rankings_refuses_unknown_values(client, args):
+    with pytest.raises(ValueError):
+        client.get_rankings(*args)
 
 
 def test_ratelimiter_is_thread_safe(monkeypatch):

@@ -27,6 +27,7 @@ dependencies = [
 [project.optional-dependencies]
 kronos = ["torch", "huggingface_hub", "einops", "safetensors", "tqdm"]
 alloc = ["yfinance"]
+gemini = ["google-genai"]
 
 [dependency-groups]
 dev = ["pytest", "respx"]

@@ -25,9 +25,10 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from autotrade.app import ai_web, basket, history, paper_web, security, stocks
+from autotrade.app import (ai_web, basket, filing_ai, history, market, paper_web, pie, security,
+                           signals, stocks, tossview, watchlist)
 from autotrade.app.account import KST, LOADING, AccountCache
-from autotrade.app.charts import line_svg
+from autotrade.app.charts import line_svg, mini_svg
 
 HERE = Path(__file__).parent
 COOKIE = "session"
@@ -131,7 +132,11 @@ def _kst(at: datetime | None, form: str = "%Y-%m-%d %H:%M:%S") -> str:
     return (at if at.tzinfo is None else at.astimezone(KST)).strftime(form)
 
 
-FILTERS = {"won": _won, "signed_won": _signed_won, "signed_percent": _signed_percent,
+def _pie_parts(sectors) -> list[dict]:
+    return pie.slices([(s["name"], s["weight"]) for s in sectors])
+
+
+FILTERS = {"pie_parts": _pie_parts, "pie_gradient": pie.conic, "won": _won, "signed_won": _signed_won, "signed_percent": _signed_percent,
            "price": _price, "rate": _rate, "shares": _shares, "kst": _kst,
            "index_value": _index_value, "close": _close}
 
@@ -197,7 +202,11 @@ class _HttpOnly:
             raise RuntimeError(f"refused ASGI scope type {scope['type']!r}")
 
 
-RANKS = {"cap": "시가총액", "up": "상승률", "down": "하락률", "value": "거래대금"}
+RANKS = {"cap": "시가총액", "volume": "거래량", "up": "상승률", "down": "하락률",
+         "value": "거래대금"}
+HOME_VOLUME_SHOWN = 6
+SUMMARY_NOTICES = {"ok": "요약을 만들었습니다", "fail": "요약 실패",
+                   "stopped": "요약을 만들 수 없는 상태입니다"}
 
 
 def real_cards(snapshot) -> dict | None:
@@ -215,7 +224,7 @@ def real_cards(snapshot) -> dict | None:
 
 def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = time.time,
                *, engine=None, engine_note: str | None = None, auto=None, buyer=None,
-               ai=None) -> FastAPI:
+               ai=None, gemini_ask=None) -> FastAPI:
     """`engine`: the running paper engine, or None (then paper orders are refused and
     `engine_note` — e.g. `매매 엔진이 다른 곳에서 실행 중입니다` — says why)."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -224,11 +233,22 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     app.state.auto = auto                       # the opt-in sell rules
     app.state.buyer = buyer                     # the opt-in buy rules
     app.state.ai = ai                           # the AI paper account
+    app.state.gemini_ask = gemini_ask           # a test double for Gemini; None = the real one
     toss_calls = stocks.TossCalls()
+    view = tossview.TossView(toss_calls)
     limiter = security.LoginLimiter(clock)
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters.update(FILTERS)
     templates.env.globals["paper_notes"] = paper_web.NOTES
+
+    def volume_card(n: int = HOME_VOLUME_SHOWN) -> dict:
+        """The home card: the most traded stocks from Toss, or rows None when Toss gave none."""
+        got = view.volume_top(app.state.client, n)
+        return {"rows": None if got is None else got["rows"],
+                "at": None if got is None else got["at"],
+                "note": market.session_note(datetime.fromtimestamp(clock(), KST))}
+
+    templates.env.globals["volume_card"] = volume_card
     # in the cache, so that a snapshot fetched in the background is kept even when no
     # page is asked for it afterwards
     cache.on_fresh = history.record
@@ -384,7 +404,9 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         board = board if board in stocks.BOARDS else stocks.BOARDS[0]
         rank = rank if rank in RANKS else "cap"
         ranked = None if q or rank != "cap" else stocks.top(client, toss_calls)
-        ready, moves = (False, None) if q or rank == "cap" else stocks.rankings()
+        local = rank in ("up", "down", "value")
+        ready, moves = stocks.rankings() if local and not q else (False, None)
+        hot = volume_card(market.VOLUME_TOP) if rank == "volume" and not q else None
         # one more than is shown, to know whether the list was cut
         results = stocks.search(q, SEARCH_SHOWN + 1)
         more = results is not None and len(results) > SEARCH_SHOWN
@@ -393,7 +415,8 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                     indices=stocks.indices(client, toss_calls),
                     max_query=stocks.MAX_QUERY, unknown=UNKNOWN, board=board,
                     boards=stocks.BOARDS, top=None if ranked is None else ranked[board],
-                    rank=rank, ranks=RANKS, ready=ready, moves=moves)
+                    rank=rank, ranks=RANKS, ready=ready, moves=moves, hot=hot,
+                    names=stocks.names())
 
     # `:path`, so that a symbol with slashes gets the same answer as any other unknown one
     @app.get("/stocks/{symbol:path}")
@@ -403,9 +426,39 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         stock = stocks.detail(symbol, client, toss_calls) if exact else None
         if stock is None:
             return message(request, "종목", "종목을 찾을 수 없습니다", 404, tab="stocks")
+        now = datetime.fromtimestamp(clock(), KST)
+        today = now.date()
+        days = view.candles(client, stock["symbol"])      # Toss daily bars; None = failed
+        # a signal only uses days that are over; the chart may show today's running bar
+        reading = None if days is None else signals.compute(
+            market.regular_session_bars(days, now))
         return page(request, "stock.html", tab="stocks", logged_in=True, stock=stock,
+                    quote=view.change(client, stock["symbol"], stock["price"], today),
+                    mini=None if days is None else mini_svg(list(days["close"].tail(60))),
+                    signal=reading, signal_warning=signals.WARNING, toss_failed=days is None,
+                    session_note=market.session_note(now),
                     chart=line_svg(stock["closes"] or [], width=CHART_WIDTH),
-                    unknown=UNKNOWN, in_basket=stock["symbol"] in (basket.load() or []))
+                    unknown=UNKNOWN, in_basket=stock["symbol"] in (basket.load() or []),
+                    in_watchlist=stock["symbol"] in (watchlist.load() or []),
+                    ai=filing_ai.panel(stock["filings"], today, app.state.gemini_ask),
+                    ai_notice=SUMMARY_NOTICES.get(request.query_params.get("s", "")),
+                    ai_disclaimer=filing_ai.DISCLAIMER)
+
+    @app.post("/stocks/{symbol}/summary")
+    async def filing_summary(request: Request, symbol: str):
+        """The only place that may call Gemini: the button on the stock page."""
+        def run():
+            stock = stocks.detail(symbol, None)
+            if stock is None or stock["filings"] is None:
+                return message(request, "종목", "종목을 찾을 수 없습니다", 404, tab="stocks")
+            today = datetime.fromtimestamp(clock(), KST).date()
+            got = filing_ai.summarize_missing(stock["filings"], stock["name"], symbol, today,
+                                              app.state.gemini_ask)
+            result = ("stopped" if got["stopped"] and not got["done"] and not got["failed"]
+                      else "fail" if got["failed"] else "ok")
+            return RedirectResponse(f"/stocks/{symbol}?s={result}#filing-ai", status_code=303)
+
+        return await run_in_threadpool(run)
 
     def basket_page(request: Request, status: int = 200, error: str | None = None):
         symbols = basket.load()
@@ -431,6 +484,39 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
             if refused:
                 return basket_page(request, 400, refused)
             return RedirectResponse("/basket", status_code=303)
+
+        return await run_in_threadpool(run)
+
+    def watchlist_page(request: Request, status: int = 200, error: str | None = None):
+        symbols = watchlist.load()
+        rows = None
+        if symbols is not None:
+            prices = view.prices(client, symbols) if symbols else {}
+            rows = [{"symbol": s, "name": (stocks.lookup(s) or {"name": s})["name"],
+                     "price": (prices or {}).get(s)} for s in symbols]
+        return page(request, "watchlist.html", status, tab="stocks", sub="watchlist",
+                    logged_in=True, rows=rows, error=error, limit=watchlist.MAX_ITEMS,
+                    failed=tossview.FAILED,
+                    note=market.session_note(datetime.fromtimestamp(clock(), KST)))
+
+    @app.get("/watchlist")
+    def watchlist_view(request: Request):
+        return watchlist_page(request)
+
+    @app.post("/watchlist")
+    async def watchlist_change(request: Request):
+        fields = parse_qs((await request.body()).decode("utf-8", "replace"))
+        symbol = fields.get("symbol", [""])[0]
+        change = {"add": watchlist.add,
+                  "remove": watchlist.remove}.get(fields.get("action", [""])[0])
+
+        def run():
+            if change is None:
+                return watchlist_page(request, 400, "알 수 없는 요청입니다")
+            refused = change(symbol)
+            if refused:
+                return watchlist_page(request, 400, refused)
+            return RedirectResponse("/watchlist", status_code=303)
 
         return await run_in_threadpool(run)
 

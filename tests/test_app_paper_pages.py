@@ -362,7 +362,7 @@ def test_selling_protected_shares_through_the_form(env, web):
 
 POSTS = {"/orders/review", "/orders/confirm", "/orders/cancel", "/paper/stop",
          "/paper/answer", "/auto", "/auto/sell", "/auto/buy",
-         "/basket", "/ai/switch"}
+         "/basket", "/ai/switch", "/stocks/{symbol}/summary", "/watchlist"}
 
 
 def test_the_state_changing_routes_are_these_and_none_releases_the_stop(web):
@@ -873,6 +873,15 @@ def test_portfolio_section_shows_sector_weights_and_cash(env, web):
     assert "반도체" in text and "100.0%" in text
     assert "현금 비중" in text
     assert "종목 쏠림" in text and "업종 쏠림" in text      # one stock = all of the holdings
+
+
+def test_portfolio_pie_is_a_css_gradient_with_a_legend(env, web):
+    from autotrade.app import portfolio
+    portfolio.save_sectors({STOCK: "반도체"})
+    web.order()
+    text = section(web.get("/paper"), "portfolio")
+    assert 'class="pie"' in text and "conic-gradient(#3182f6 0.0deg 360.0deg)" in text
+    assert 'class="pie-legend"' in text and "<script" not in text and "<img" not in text
 
 
 def test_portfolio_unclassified_symbol_is_etc_and_never_a_sector_warning(env, web):

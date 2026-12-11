@@ -5,7 +5,8 @@
   <h1>국내 종목 검색</h1>
   <form method="get" action="/stocks" role="search">
     <label for="q">종목 이름 또는 코드</label>
-    <input type="search" id="q" name="q" value="{{ q }}" maxlength="{{ max_query }}" autocomplete="off">
+    <input type="search" id="q" name="q" value="{{ q }}" maxlength="{{ max_query }}" autocomplete="off" list="stock-names" placeholder="예: 삼성전자 또는 005930">
+    <datalist id="stock-names">{% for name, symbol in names %}<option value="{{ name }}" label="{{ symbol }}">{% endfor %}</datalist>
     <button type="submit">검색</button>
   </form>
 </section>
@@ -35,7 +36,8 @@
 </section>
 {% endif %}
 
-<a class="button soft" href="/basket">관심 종목 바구니</a>
+<a class="button soft" href="/watchlist">관심 종목</a>
+<a class="button soft" href="/basket">자동 매수 바구니</a>
 
 <section class="card" id="indices">
   <h2>시장 지수</h2>
@@ -52,7 +54,14 @@
 </p>
 {% endif %}
 
-{% if not q and rank != "cap" %}
+{% if not q and rank == "volume" %}
+<section class="card" id="volume">
+  <h2>거래량 상위 {{ hot.rows|length if hot.rows else "" }}</h2>
+  {% include "_hot_rows.html" %}
+</section>
+{% endif %}
+
+{% if not q and rank in ("up", "down", "value") %}
 <section class="card" id="rank">
   <h2>{{ ranks[rank] }} 상위</h2>
   {% if not ready %}

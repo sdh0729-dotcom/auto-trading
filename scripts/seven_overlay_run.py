@@ -86,12 +86,15 @@ def parts_of(variant: str, ctx: Ctx) -> dict[str, pd.DataFrame]:
 
 GRIDS = {"V1a": overlay.LAMBDAS, "V1b": overlay.LAMBDAS, "V2": overlay.LAMBDAS, "V1c": (1, 2),
          "V3": (None,), "V4": (0.1, 0.2), "V5": (None,),
-         "V6": (0.05, 0.1, 0.25), "V7": (0.05, 0.1, 0.25)}
+         "V6": (0.05, 0.1, 0.25), "V7": (0.05, 0.1, 0.25), "V8": (None,)}
 BLENDS = ("V6", "V7")
 EXPLORE = ("V2", "V7")
-MODEL_VARIANTS = {"V3": "seven", "V5": "short"}
+MODEL_VARIANTS = {"V3": "seven", "V5": "short", "V8": "rsweak"}
+GATED = ("V8",)             # train gate fixed in 2026-12-11-relative-strength-design.md
+GATE_T = 1.0
+PASS_T = 2.0
 FILTERS = ("V1c", "V4")
-NO_WEIGHTS = ("V1c", "V3", "V4", "V5")
+NO_WEIGHTS = ("V1c", "V3", "V4", "V5", "V8")
 
 
 def model_scores(variant: str, ctx: Ctx, window: str) -> pd.Series:
@@ -154,6 +157,36 @@ def build(variant: str, param, ctx: Ctx, window: str) -> pd.Series:
     return overlay.rerank(s, bonus, param)
 
 
+def pick_diff(ctx: Ctx, variant: str, window: str) -> dict:
+    """Path-free top-10 20-day excess, variant less the combined score (NW lag 19): the
+    pre-registered primary measure of the gated variants."""
+    start, end = WINDOWS[window]
+    days = ctx.panel.close.index
+    fwd = seven.forward_excess(ctx.panel, ctx.mask, overlay.IC_HORIZON)
+    fwd = fwd.loc[fwd.index <= pd.Timestamp(overlay.ic_last_day(days, end))]
+    base = overlay.pick_excess(ctx.scores(window), fwd)
+    mine = overlay.pick_excess(build(variant, None, ctx, window), fwd)
+    return seven.summary((mine - base).dropna(), 19)
+
+
+def quintiles(ctx: Ctx, window: str) -> dict:
+    """Descriptive only: mean next-20-day excess by rs_dn20 quintile of each day."""
+    start, end = WINDOWS[window]
+    days = ctx.panel.close.index
+    fwd = seven.forward_excess(ctx.panel, ctx.mask, overlay.IC_HORIZON)
+    fwd = fwd.loc[(fwd.index <= pd.Timestamp(overlay.ic_last_day(days, end)))
+                  & (fwd.index >= pd.Timestamp(start)) & (fwd.index <= pd.Timestamp(end))]
+    rs = overlay.rsweak_frames(ctx.panel, ctx.mask)["rs_dn20"].reindex(
+        index=fwd.index, columns=fwd.columns).where(ctx.mask.reindex(
+            index=fwd.index, columns=fwd.columns, fill_value=False))
+    rank = rs.rank(axis=1, pct=True)
+    out = {}
+    for q in range(5):
+        sel = (rank > q / 5) & (rank <= (q + 1) / 5)
+        out[q + 1] = seven.summary(fwd.where(sel).mean(axis=1).dropna(), 19)["mean"]
+    return out
+
+
 def short(fig: dict) -> dict:
     keep = ("total", "annual", "sharpe", "mdd", "n_trades", "profit_factor", "top_removed")
     return {k: fig[k] for k in keep}
@@ -183,6 +216,13 @@ def train(ctx: Ctx, variants: list[str]) -> dict:
                "explore": v in EXPLORE, "grid_size": len(grid), "selected": best["param"],
                "baseline": short(base), "grid": grid, **w,
                "beats_baseline_on_train": bool(best["sharpe"] > base["sharpe"])}
+        if v in GATED:
+            gate = pick_diff(ctx, v, "train")
+            row.update({"pick_diff": gate, "train_gate": bool(gate["mean"] > 0
+                                                              and gate["t"] >= GATE_T),
+                        "quintiles": quintiles(ctx, "train")})
+            log(v, "train gate", row["train_gate"], round(gate["mean"] * 100, 3),
+                round(gate["t"], 2))
         overlay.append(row)
         out["variants"][v] = row
     return out
@@ -229,6 +269,10 @@ def valid(ctx: Ctx, variants: list[str], randoms: dict) -> dict:
         if overlay.validated(v):
             raise SystemExit(f"{v} was already validated once")
         p = selected(v)
+        if v in GATED:
+            gated = [r for r in overlay.read_log() if r["variant"] == v and r["stage"] == "train"]
+            if not gated or gated[-1].get("train_gate") is not True:
+                raise SystemExit(f"{v}: the train gate was not passed; not validated")
         scores = build(v, p, ctx, "valid")
         fig, fills = ctx.account(scores, "valid")
         if v in FILTERS:
@@ -254,7 +298,16 @@ def valid(ctx: Ctx, variants: list[str], randoms: dict) -> dict:
             sel = (up == flag).to_numpy()
             reg[name] = overlay.diff_stats(fig["returns"][sel], base["returns"][sel])
             reg[name]["days"] = int(sel.sum())
-        res = {"variant": v, "stage": "valid", "window": [str(x) for x in WINDOWS["valid"]],
+        gated_extra = {}
+        if v in GATED:
+            pd_valid = pick_diff(ctx, v, "valid")
+            train_row = [r for r in overlay.read_log()
+                         if r["variant"] == v and r["stage"] == "train"][-1]
+            gated_extra = {"pick_diff": pd_valid, "quintiles": quintiles(ctx, "valid"),
+                           "same_sign_as_train": bool(
+                               (pd_valid["mean"] > 0) == (train_row["pick_diff"]["mean"] > 0)),
+                           "primary_pass": bool(pd_valid["mean"] > 0 and pd_valid["t"] >= PASS_T)}
+        res = {"variant": v, "stage": "valid", **gated_extra, "window": [str(x) for x in WINDOWS["valid"]],
                "param": p, "explore": v in EXPLORE, **short(fig),
                "index_annual": out["baseline"]["index_annual"],
                "vs_index_t": overlay.diff_stats(fig["returns"], index)["t"],

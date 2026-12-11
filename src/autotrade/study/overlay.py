@@ -97,6 +97,8 @@ def ic_last_day(dates: pd.DatetimeIndex, end: date, horizon: int = IC_HORIZON) -
 # ---------------------------------------------------------------- phase 2 inputs
 SEVEN_FEATURES = ("s7_rsi", "s7_pct_b", "s7_k", "s7_macd", "s7_ma5_20", "s7_ma20_60", "s7_vol")
 SHORT_FEATURES = ("ret_1", "ret_3")
+RSWEAK_FEATURES = ("rs_dn20", "rs_up20")
+RS_WINDOW = 20
 
 
 def extra_features(panel, mask: pd.DataFrame, kind: str) -> pd.DataFrame:
@@ -112,9 +114,25 @@ def extra_features(panel, mask: pd.DataFrame, kind: str) -> pd.DataFrame:
     elif kind == "short":
         c = panel.close
         wide = {"ret_1": c / c.shift(1) - 1, "ret_3": c / c.shift(3) - 1}
+    elif kind == "rsweak":
+        wide = rsweak_frames(panel, mask)
     else:
         raise KeyError(kind)
     return features._stack(wide, mask)
+
+
+def rsweak_frames(panel, mask: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """V8 (docs/superpowers/specs/2026-12-11-relative-strength-design.md): a stock's daily return
+    less the market's (the mean over that day's `mask` rows), summed over the last RS_WINDOW
+    days separately for market-down and market-up days, divided by RS_WINDOW. A day missing a
+    bar leaves the window missing. Values dated t read bars through t only."""
+    r = panel.close.pct_change(fill_method=None)
+    inside = mask.reindex(index=r.index, columns=r.columns, fill_value=False)
+    market = r.where(inside).mean(axis=1)
+    excess = r.sub(market, axis=0)
+    down = (market < 0).astype(float)
+    parts = {"rs_dn20": excess.mul(down, axis=0), "rs_up20": excess.mul(1.0 - down, axis=0)}
+    return {name: part.rolling(RS_WINDOW).sum() / RS_WINDOW for name, part in parts.items()}
 
 
 def surge(close: pd.DataFrame, mask: pd.DataFrame, q: float) -> pd.DataFrame:

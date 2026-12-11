@@ -183,7 +183,7 @@ def test_extra_features_values_and_no_lookahead():
     later = make_panel(150, ["A", "B"], seed=9)
     later.close.iloc[110:, :] *= 2
     later.volume.iloc[110:, :] *= 3
-    for kind in ("seven", "short"):
+    for kind in ("seven", "short", "rsweak"):
         a = overlay.extra_features(panel, mask, kind)
         b = overlay.extra_features(later, mask, kind)
         early = a.index.get_level_values("date") < panel.close.index[110]
@@ -244,3 +244,43 @@ def test_log_refuses_a_second_validation(tmp_path):
     with pytest.raises(pipeline.LabError):
         overlay.append({"variant": "V1a", "stage": "valid", "annual": 0.2}, path)
     assert len(overlay.read_log(path)) == 2
+
+
+def test_rsweak_splits_the_excess_over_the_market_by_down_and_up_days():
+    panel = make_panel(150, ["A", "B", "C"], seed=4)
+    mask = pd.DataFrame(True, index=panel.close.index, columns=panel.close.columns)
+    got = overlay.extra_features(panel, mask, "rsweak")
+    assert tuple(got.columns) == overlay.RSWEAK_FEATURES == ("rs_dn20", "rs_up20")
+    r = panel.close.pct_change(fill_method=None)
+    m = r.mean(axis=1)
+    ex = r.sub(m, axis=0)
+    t = 100
+    window = slice(t - 19, t + 1)
+    down = (m < 0).iloc[window]
+    for symbol in ("A", "C"):
+        e = ex[symbol].iloc[window]
+        day = panel.close.index[t]
+        assert got.loc[(day, symbol), "rs_dn20"] == pytest.approx(e[down].sum() / 20, abs=1e-6)
+        assert got.loc[(day, symbol), "rs_up20"] == pytest.approx(e[~down].sum() / 20, abs=1e-6)
+        both = got.loc[(day, symbol), "rs_dn20"] + got.loc[(day, symbol), "rs_up20"]
+        assert both == pytest.approx(e.sum() / 20, abs=1e-6)
+
+
+def test_rsweak_market_is_the_mean_of_the_masked_rows_only():
+    panel = make_panel(150, ["A", "B", "C"], seed=4)
+    full = pd.DataFrame(True, index=panel.close.index, columns=panel.close.columns)
+    part = full.copy()
+    part["C"] = False
+    a = overlay.extra_features(panel, full, "rsweak")
+    b = overlay.extra_features(panel, part, "rsweak")
+    day = panel.close.index[100]
+    assert (day, "C") not in b.index
+    assert not np.isclose(a.loc[(day, "A"), "rs_dn20"], b.loc[(day, "A"), "rs_dn20"])
+
+
+def test_rsweak_is_missing_until_twenty_days_are_in():
+    panel = make_panel(150, ["A", "B"], seed=4)
+    mask = pd.DataFrame(True, index=panel.close.index, columns=panel.close.columns)
+    got = overlay.extra_features(panel, mask, "rsweak")
+    early = got.loc[panel.close.index[10]]
+    assert early.isna().all().all()

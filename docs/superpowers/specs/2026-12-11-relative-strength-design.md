@@ -34,3 +34,8 @@
 ## 6. 코드·산출물
 - `src/autotrade/study/overlay.py`에 `extra_features(..., "rsweak")` 추가, `scripts/seven_overlay_run.py`에 V8 연결(학습 관문 포함), 테스트 `tests/test_study_overlay.py`.
 - 기록은 `research/seven-overlay-log.jsonl`(집계만), 보고서 `research/relative-strength-report-kr.md`.
+
+## 7. 보충 (결과를 보기 전, 같은 날 추가)
+- Holm 보정에 쓰는 t는 기존 `family()`와 같이 각 변형의 **계좌 일수익 차이 t**(`diff.t`)다. 주 판정(경로 없는 상위 10 차이 t ≥ 2.0)과
+  Holm 통과는 따로 계산하고, **둘 다** 통과해야 "통과"다. 문턱·정의는 이 보충으로 바뀌지 않는다.
+- 학습 관문은 `seven_overlay_run.py train`이 로그 행에 `train_gate`로 기록하고, `valid`는 그 값이 참이 아니면 V8을 거부한다.

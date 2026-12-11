@@ -19,6 +19,7 @@ BULL_AT, BEAR_AT = 2, -2
 WARNING = ("연구 결과 이 신호는 비용을 빼면 수익을 내지 못했고 점수와 이후 수익이 반대로 "
            "움직였습니다(research 보고서 참조). 매수·매도 판단에 쓰지 마세요")
 COLUMNS = ("close", "high", "low", "volume")
+COMMENT_NOTE = "규칙으로 만든 설명입니다. AI의 판단이나 투자 권유가 아닙니다"
 
 
 def indicator_series(df: pd.DataFrame) -> pd.DataFrame:
@@ -106,6 +107,29 @@ def readings(v: dict) -> tuple[list[dict], int]:
     return items, score
 
 
+def comment(items: list[dict]) -> str:
+    """Two plain sentences made by fixed rules from the seven readings (order of `readings`):
+    1. the trend (the two average lines), 2. how many of RSI / stochastic / Bollinger are
+    stretched. Nothing is sent anywhere, no AI is involved and no price or value is quoted."""
+    kinds = [it["kind"] for it in items]
+    short, long_ = kinds[0] == "bull", kinds[1] == "bull"
+    trend = {(True, True): "단기·중기 평균이 모두 위로 정렬된 상승 추세 모양입니다.",
+             (True, False): "단기 평균은 올라섰지만 중장기 흐름은 아직 하락 쪽입니다.",
+             (False, True): "중장기 흐름은 상승 쪽이지만 단기 평균이 눌려 있습니다.",
+             (False, False): "단기·중기 평균이 모두 아래로 정렬된 하락 추세 모양입니다."}
+    heat = [kinds[2], kinds[4], kinds[5]]                 # RSI, Bollinger, stochastic
+    hot, cold = heat.count("bear"), heat.count("bull")
+    if hot and not cold:
+        second = f"RSI·볼린저·스토캐스틱 중 {hot}개가 과열 구간이라 단기 조정 가능성이 있습니다."
+    elif cold and not hot:
+        second = f"RSI·볼린저·스토캐스틱 중 {cold}개가 과매도 구간이라 반등 가능성이 있습니다."
+    elif hot and cold:
+        second = "RSI·볼린저·스토캐스틱 신호가 엇갈려 방향이 뚜렷하지 않습니다."
+    else:
+        second = "RSI·볼린저·스토캐스틱에는 과열이나 과매도 신호가 없습니다."
+    return f"{trend[(short, long_)]} {second}"
+
+
 def verdict(score: int) -> str:
     return "강세" if score >= BULL_AT else "약세" if score <= BEAR_AT else "중립"
 
@@ -127,4 +151,4 @@ def compute(df: pd.DataFrame | None) -> dict | None:
         return {"status": "insufficient", "have": len(bars)}
     items, score = readings(last)
     return {"status": "ok", "score": score, "verdict": verdict(score), "items": items,
-            "date": bars.index[-1], "bars": len(bars)}
+            "comment": comment(items), "date": bars.index[-1], "bars": len(bars)}

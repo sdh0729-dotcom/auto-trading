@@ -219,6 +219,7 @@ def test_stock_page_shows_the_signal_with_the_big_warning_and_the_mini_chart():
     assert "warning-box" in section and signals.WARNING in section
     assert "일곱 지표 합산" in section and "기준일 2026-12-09" in section
     assert section.count('class="ind"') == 7
+    assert 'class="comment"' in section and signals.COMMENT_NOTE in section
     assert 'class="mini up"' in text and "최근 60거래일" in text
     assert "전일 대비" in text and "+2원" in text
     assert "마지막으로 받은 값" in text                   # 16:00 on a Thursday: closed
@@ -250,3 +251,48 @@ def test_the_signal_ignores_a_running_days_bar():
                                                   date(2026, 12, 10)]),
         datetime(2026, 12, 10, 11, 0, tzinfo=KST))
     assert list(during["close"]) == [1, 2]
+
+
+# ------------------------------------------------------------ the rule-made comment (no AI)
+BASE = {"ma5": 110.0, "ma20": 100.0, "ma60": 90.0, "rsi": 50.0, "macd_hist": 1.0,
+        "bb_pos": 0.5, "stoch_k": 50.0, "vol_ratio": 1.0}
+
+
+def comment_of(**changes):
+    items, _ = signals.readings({**BASE, **changes})
+    return signals.comment(items)
+
+
+def test_comment_is_two_sentences_and_says_it_is_not_ai_or_advice():
+    text = comment_of()
+    assert text.count(".") == 2 and "AI" not in text   # two sentences, no pretending
+    assert signals.COMMENT_NOTE == "규칙으로 만든 설명입니다. AI의 판단이나 투자 권유가 아닙니다"
+
+
+def test_comment_trend_sentence_follows_the_two_average_readings():
+    both_up = comment_of()
+    short_up_only = comment_of(ma60=120.0)
+    long_up_only = comment_of(ma5=95.0)
+    both_down = comment_of(ma5=95.0, ma60=120.0)
+    assert len({both_up, short_up_only, long_up_only, both_down}) == 4
+    assert "상승" in both_up and "하락" in both_down
+
+
+def test_comment_names_how_many_heat_readings_are_hot():
+    hot = comment_of(rsi=75.0, stoch_k=90.0, bb_pos=0.9)
+    assert "3개" in hot and "과열" in hot
+    cold = comment_of(rsi=25.0)
+    assert "과매도" in cold
+    calm = comment_of()
+    assert "과열" in calm and "없" in calm
+
+
+def test_comment_is_the_same_for_the_same_readings_and_has_no_numbers_from_prices():
+    assert comment_of() == comment_of()
+    assert not any(ch.isdigit() for ch in comment_of(rsi=75.0, ma5=123456.0)
+                   .replace("3개", "").replace("2개", "").replace("1개", ""))
+
+
+def test_compute_carries_the_comment_for_an_ok_reading():
+    got = signals.compute(rising())
+    assert got["status"] == "ok" and got["comment"] == signals.comment(got["items"])

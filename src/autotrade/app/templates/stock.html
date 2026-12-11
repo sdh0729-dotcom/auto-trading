@@ -47,6 +47,8 @@
   {% else %}
   <p class="line"><strong>일곱 지표 합산: {{ signal.verdict }}</strong>
     <span class="muted">점수 {{ "%+d"|format(signal.score) }} · 기준일 {{ signal.date.isoformat() }}</span></p>
+  <p class="comment">{{ signal.comment }}</p>
+  <p class="muted">{{ signal_comment_note }}</p>
   {% for it in signal["items"] %}
   <div class="ind"><span>{{ it.label }}<span class="detail">{{ it.detail }}</span></span>
     <span class="pill {{ {'bull': 'up', 'bear': 'down'}.get(it.kind, '') }}">{{ {'bull': '강세', 'bear': '약세', 'neu': '중립'}[it.kind] }}</span></div>

@@ -62,6 +62,18 @@ if [ ! -e "$LOGDIR/sync-done-$TODAY" ] && [ "$SYNC_FAILS" -lt 3 ]; then
   fi
 fi
 
+# Sector weights sync, once a week (sectors rarely move): `lab sectors` -> data/kr/sectors.json,
+# all-or-nothing. Best effort like the rates sync: weekly marker, 3 tries a day, own log.
+WEEK=$(TZ=Asia/Seoul date +%G-W%V)
+SECTORS_FAILS=$(cat "$LOGDIR/sectors-fail-$TODAY" 2>/dev/null || echo 0)
+if [ ! -e "$LOGDIR/sectors-done-$WEEK" ] && [ "$SECTORS_FAILS" -lt 3 ]; then
+  if (cd "$ROOT" && "$UV" run lab sectors >>"$LOGDIR/sectors-$TODAY.log" 2>&1); then
+    touch "$LOGDIR/sectors-done-$WEEK"
+  else
+    echo $((SECTORS_FAILS + 1)) >"$LOGDIR/sectors-fail-$TODAY"
+  fi
+fi
+
 PLAN_TRIES=4                                    # 1 try + at most 3 retries a day
 
 plan() {                                        # needs PLAN_FAILS and LOG

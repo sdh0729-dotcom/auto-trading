@@ -25,7 +25,7 @@ def client(tmp_path, respx_mock):
     auth = TossAuth("id", "sec", tmp_path / "t.json", http)
     fast = RateLimiter({g: 1e6 for g in
                         ["MARKET_DATA_CHART", "STOCK_ALL", "STOCK", "ORDER_INFO", "MARKET_INFO",
-                         "AUTH", "RANKING"]})
+                         "AUTH", "RANKING", "SECTOR"]})
     return TossClient(auth, http, fast, account_seq=7)
 
 
@@ -208,7 +208,7 @@ def test_rate_table_pinned():
     assert RATES == {"MARKET_DATA_CHART": 20, "MARKET_DATA": 15, "STOCK_ALL": 1, "STOCK": 5,
                      "ORDER_INFO": 6, "MARKET_INFO": 3, "AUTH": 5,
                      "ACCOUNT": 1, "ASSET": 3, "ORDER_HISTORY": 3, "MARKET_INDICATOR": 3,
-                     "STOCK_TRADING_TREND": 8, "RANKING": 1}
+                     "STOCK_TRADING_TREND": 8, "RANKING": 1, "SECTOR": 1}
 
 
 def test_5xx_retried_with_exponential_backoff(respx_mock, client, monkeypatch):

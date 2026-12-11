@@ -76,6 +76,20 @@ def sync(kr_commission: Optional[float] = typer.Option(
                f"usd_krw={out['usd_krw']}")
 
 
+@app.command()
+@_expected_errors
+def sectors():
+    """Fill data/kr/sectors.json from Toss's sector list (the portfolio page's sector weights)."""
+    from autotrade.app import portfolio, sector_sync
+
+    try:
+        n = sector_sync.run(pipeline.make_client_from_env(pipeline.token_path()))
+    except ValueError as e:                    # Toss answered nothing: the old file stays
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"sectors: {n} stocks written to {portfolio.sectors_path()}")
+
+
 @app.command("collect-minute")
 @_expected_errors
 def collect_minute(market: str = typer.Option(..., help="kr | us"),

@@ -29,6 +29,7 @@ class Account:
     slots: int
     max_per_name: float             # won spent on one position, costs included (not compounded)
     max_price: float | None         # per share; on split-adjusted prices
+    max_buys_per_day: int | None = None   # filled entries a day; None = only the slots limit
 
 
 SIGNAL = Account(5_000_000, 10, 500_000, None)
@@ -109,11 +110,18 @@ def run(scores: pd.Series, panel: Panel, costs: CostModel, account: Account, hor
             sell(symbol, i, price, reason)
             sold.add(symbol)
 
+        bought = 0
         for score, symbol in sorted(ranked.get(i, []), key=lambda x: (-x[0], x[1])):
             if len(held) >= account.slots:
                 break
             if symbol in held or symbol in sold:
                 continue
+            if account.max_buys_per_day is not None and bought >= account.max_buys_per_day:
+                # the first candidate the daily cap kept out (one row per capped day)
+                skipped.append({"symbol": symbol, "entry_date": dates[i],
+                                "entry_price": opens[i, column[symbol]], "confidence": score,
+                                "reason": "daily_cap"})
+                break
             price = opens[i, column[symbol]]
             reason = None
             qty = 0
@@ -133,6 +141,7 @@ def run(scores: pd.Series, panel: Panel, costs: CostModel, account: Account, hor
             cost = costs.fill_cash(symbol, "buy", qty, price)
             cash -= cost
             held[symbol] = {"i": i, "price": price, "qty": qty, "cost": cost, "score": score}
+            bought += 1
 
         for symbol, pos in list(held.items()):
             j = column[symbol]

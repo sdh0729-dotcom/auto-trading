@@ -296,3 +296,88 @@ def test_comment_is_the_same_for_the_same_readings_and_has_no_numbers_from_price
 def test_compute_carries_the_comment_for_an_ok_reading():
     got = signals.compute(rising())
     assert got["status"] == "ok" and got["comment"] == signals.comment(got["items"])
+
+
+# ------------------------------------------------------------ the signal board (/signals)
+from autotrade.app import basket, watchlist  # noqa: E402
+
+
+def board_page(client, in_basket=(), in_watch=(), path="/signals"):
+    names = {"000001": "가나전자", "000002": "다라화학", "000003": "마바식품"}
+    save_meta("kr", pd.DataFrame({"name": list(names.values()), "delisted": [False] * 3},
+                                 index=pd.Index(list(names), name="symbol")))
+    for code in in_basket:
+        assert basket.add(code) is None
+    for code in in_watch:
+        assert watchlist.add(code) is None
+    security.set_password(PASSWORD)
+    web = TestClient(create_app(AccountCache(type("C", (), {"get": lambda s: (None, "x")})()),
+                                client, clock=lambda: datetime(2026, 12, 10, 16, 0,
+                                                               tzinfo=KST).timestamp()),
+                     base_url=LOCAL, follow_redirects=False)
+    assert web.post("/login", content=urlencode({"password": PASSWORD}),
+                    headers=FORM).status_code == 303
+    return web.get(path)
+
+
+def test_board_lists_basket_then_watchlist_without_repeats_and_shows_the_warning():
+    text = board_page(FakeToss(), ["000001"], ["000002", "000001"]).text
+    assert signals.WARNING in text and "warning-box" in text
+    assert text.count("가나전자") == 1 and text.count("다라화학") == 1
+    assert text.index("가나전자") < text.index("다라화학")
+    assert "바구니" in text and "관심" in text
+    assert "일곱 지표 합산" in text or "합산" in text
+    assert "기준일 2026-12-09" in text
+
+
+def expected_reading():
+    """What the board must show for FakeToss's bars (the same bars, the same function)."""
+    days = FakeToss().get_candles("000001", "1d", 120).df.copy()
+    days.index = pd.DatetimeIndex(days["timestamp"].dt.tz_convert(KST)).date
+    days = days[["open", "high", "low", "close", "volume"]].astype(float)
+    return signals.compute(market.regular_session_bars(
+        days, datetime(2026, 12, 10, 16, 0, tzinfo=KST)))
+
+
+def test_board_rows_link_to_the_stock_page_and_carry_verdict_and_score():
+    want = expected_reading()
+    text = board_page(FakeToss(), ["000001"]).text
+    row = text[text.index('href="/stocks/000001"'):]
+    assert f'>{want["verdict"]}</span>' in row
+    assert f'합산 {want["score"]:+d}' in row
+    assert not any(w in text for w in ("매수 신호", "매도 신호"))   # never called buy/sell
+
+
+def test_board_counts_the_verdicts_in_one_line():
+    want = expected_reading()["verdict"]
+    text = board_page(FakeToss(), ["000001", "000002"]).text
+    counts = {v: (2 if v == want else 0) for v in ("강세", "중립", "약세")}
+    assert (f"강세 {counts['강세']} · 중립 {counts['중립']} · 약세 {counts['약세']}") in text
+
+
+def test_board_says_when_nothing_is_picked():
+    text = board_page(FakeToss()).text
+    assert "담은 종목이 없습니다" in text and "/basket" in text and "/watchlist" in text
+
+
+def test_board_shows_a_failure_per_row_without_the_reason():
+    text = board_page(FakeToss(fail=True), ["000001"]).text
+    assert "시세를 받지 못했습니다" in text and "secret detail" not in text
+
+
+def test_board_shows_too_few_bars_per_row():
+    text = board_page(FakeToss(days=30), ["000001"]).text
+    assert "데이터 부족" in text
+
+
+def test_board_is_linked_from_the_stocks_page_and_is_read_only():
+    text = board_page(FakeToss(), path="/stocks").text
+    assert 'href="/signals"' in text
+    security.set_password(PASSWORD)
+    web = TestClient(create_app(AccountCache(type("C", (), {"get": lambda s: (None, "x")})()),
+                                FakeToss(), clock=lambda: datetime(2026, 12, 10, 16, 0,
+                                                                   tzinfo=KST).timestamp()),
+                     base_url=LOCAL, follow_redirects=False)
+    assert web.post("/login", content=urlencode({"password": PASSWORD}),
+                    headers=FORM).status_code == 303
+    assert web.post("/signals", content="", headers=FORM).status_code in (403, 404, 405)

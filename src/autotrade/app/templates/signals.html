@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}참고 지표 모아보기{% endblock %}
+{% block content %}
+<section class="card" id="signal-board">
+  <h1>참고 지표 모아보기{% if rows %} <span class="count">{{ rows|length }}</span>{% endif %}</h1>
+  <div class="warning-box"><p>{{ warning }}</p></div>
+  {% if not rows %}
+  <p>담은 종목이 없습니다. <a href="/basket">자동 매수 바구니</a>나 <a href="/watchlist">관심 종목</a>에 종목을 담으면 여기에 나옵니다.</p>
+  {% else %}
+  <p class="line"><strong>강세 {{ counts["강세"] }} · 중립 {{ counts["중립"] }} · 약세 {{ counts["약세"] }}</strong></p>
+  <ul class="rows">
+    {% for r in rows %}
+    <li>
+      <a class="line" href="/stocks/{{ r.symbol }}">
+        <strong>{{ r.name }}</strong>
+        {% if r.failed %}<span class="muted">{{ failed }}</span>
+        {% elif r.reading is none or r.reading.status != "ok" %}<span class="muted">데이터 부족</span>
+        {% else %}<span class="pill {{ {'강세': 'up', '약세': 'down'}.get(r.reading.verdict, '') }}">{{ r.reading.verdict }}</span>{% endif %}
+      </a>
+      <div class="line muted">
+        <span>{{ r.symbol }} · {{ r.source }}</span>
+        {% if r.reading and r.reading.status == "ok" %}<span>합산 {{ "%+d"|format(r.reading.score) }} · 기준일 {{ r.reading.date.isoformat() }}</span>{% endif %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="muted">{{ note }}. 토스 일봉(마지막으로 끝난 거래일까지)으로 계산한 참고 정보이며 어떤 주문과도 연결되어 있지 않습니다. 최대 {{ cap }}종목.</p>
+  {% endif %}
+</section>
+{% endblock %}

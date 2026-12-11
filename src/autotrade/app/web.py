@@ -500,6 +500,34 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                     failed=tossview.FAILED,
                     note=market.session_note(datetime.fromtimestamp(clock(), KST)))
 
+    def signal_board(request: Request):
+        """The reference indicators of every basket and watchlist stock in one table."""
+        picked = [("바구니", c) for c in (basket.load() or [])]
+        picked += [("관심", c) for c in (watchlist.load() or [])]
+        seen, rows = set(), []
+        now = datetime.fromtimestamp(clock(), KST)
+        for source, symbol in picked:
+            if symbol in seen:
+                continue
+            seen.add(symbol)
+            if len(rows) >= tossview.MAX_SYMBOLS:
+                break
+            days = view.candles(client, symbol)
+            reading = None if days is None else signals.compute(
+                market.regular_session_bars(days, now))
+            rows.append({"symbol": symbol, "source": source,
+                         "name": (stocks.lookup(symbol) or {"name": symbol})["name"],
+                         "failed": days is None, "reading": reading})
+        counts = {v: sum(1 for r in rows if r["reading"] and r["reading"].get("status") == "ok"
+                         and r["reading"]["verdict"] == v) for v in ("강세", "중립", "약세")}
+        return page(request, "signals.html", tab="stocks", sub="signals", logged_in=True,
+                    rows=rows, counts=counts, warning=signals.WARNING, failed=tossview.FAILED,
+                    cap=tossview.MAX_SYMBOLS, note=market.session_note(now))
+
+    @app.get("/signals")
+    async def signal_board_view(request: Request):
+        return await run_in_threadpool(signal_board, request)
+
     @app.get("/watchlist")
     def watchlist_view(request: Request):
         return watchlist_page(request)

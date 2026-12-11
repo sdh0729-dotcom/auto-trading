@@ -25,7 +25,7 @@ def test_daily_script_syntax():
 
 
 def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False, read_exit=0,
-              bot_done=False, plan_exit=0, sync_exit=0):
+              bot_done=False, plan_exit=0, sync_exit=0, v5_exit=0):
     """Run the script twice with a fake uv and clock, the day's bars already done."""
     import os
     import shutil
@@ -47,7 +47,8 @@ def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False, r
     bin_dir.mkdir()
     uv = (f'echo "$@" >>"{calls}"\ncase "$3 $4" in "bot pick") exit {pick_exit};; '
           f'"bot score") exit {score_exit};; "filings-read ") exit {read_exit};; '
-          f'"bot plan") exit {plan_exit};; "sync ") exit {sync_exit};; esac')
+          f'"bot plan") exit {plan_exit};; "sync ") exit {sync_exit};; '
+          f'"v5-record ") exit {v5_exit};; esac')
     for name, body in (("uv", uv),
                        ("date", f'case "$1" in +%F) echo 2026-12-08;; +%u) echo {dow};; '
                                 '*) echo now;; esac')):
@@ -64,7 +65,8 @@ SYNC = "run lab sync"
 BOT = ["run lab bot refresh", "run lab bot score", "run lab bot pick"]
 READ = "run lab filings-read"
 PLAN = "run lab bot plan"
-STEPS = [*BOT, READ, PLAN]
+V5 = "run lab v5-record"
+STEPS = [*BOT, READ, PLAN, V5]
 
 
 def test_bot_steps_follow_a_finished_day_once(tmp_path):
@@ -107,7 +109,7 @@ def test_filings_that_failed_at_night_are_fetched_again_before_the_score(tmp_pat
 
 def test_the_filing_read_runs_once_a_day_before_the_plan(tmp_path):
     calls, logs = run_twice(tmp_path)
-    assert calls[-2:] == [READ, PLAN] and calls.count(READ) == 1
+    assert calls[-3:] == [READ, PLAN, V5] and calls.count(READ) == 1
     assert (logs / "reads-done-2026-12-08").exists()
 
 
@@ -135,7 +137,7 @@ def test_partial_reads_are_asked_again_but_only_three_times_a_day(tmp_path):
 
 def test_the_read_alone_still_runs_when_the_bot_steps_are_done(tmp_path):
     calls, logs = run_twice(tmp_path, bot_done=True)
-    assert calls == [READ, PLAN]
+    assert calls == [READ, PLAN, V5]
 
 
 def test_plan_while_ai3_is_off_is_neither_done_nor_failed(tmp_path):
@@ -185,3 +187,43 @@ def test_a_failing_rates_sync_is_counted_and_blocks_nothing(tmp_path):
     assert calls == STEPS                                    # the day's steps still ran
     assert (logs / "sync-fail-2026-12-08").read_text().strip() == "2"
     assert not (logs / "sync-done-2026-12-08").exists()
+
+
+def test_v5_record_comes_after_the_score_and_the_plan_and_runs_once_a_day(tmp_path):
+    calls, logs = run_twice(tmp_path)
+    assert calls.count(V5) == 1 and calls[-1] == V5
+    assert (logs / "v5-done-2026-12-08").exists()
+    assert (logs / "v5-2026-12-08.log").exists()
+
+
+def test_a_failing_v5_record_is_counted_apart_and_blocks_nothing(tmp_path):
+    calls, logs = run_twice(tmp_path, v5_exit=1)
+    assert calls == [*STEPS, V5]                         # asked again the next hour
+    assert (logs / "v5-fail-2026-12-08").read_text().strip() == "2"
+    assert not (logs / "v5-done-2026-12-08").exists()
+    for marker in ("bot-done", "pick-done", "reads-done", "plan-done"):
+        assert (logs / f"{marker}-2026-12-08").exists()
+
+
+def test_v5_record_gives_up_after_three_tries_a_day(tmp_path):
+    import os
+    import subprocess
+    run_twice(tmp_path, v5_exit=1)
+    env = {**os.environ, "UV": str(tmp_path / "bin" / "uv"),
+           "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    for _ in range(3):
+        subprocess.run(["bash", str(tmp_path / "repo" / "scripts" / SCRIPT.name)], env=env,
+                       check=True)
+    every = (tmp_path / "calls").read_text().splitlines()
+    assert every.count(V5) == 3
+
+
+def test_no_v5_record_without_a_score(tmp_path):
+    calls, _ = run_twice(tmp_path, score_exit=1)
+    assert V5 not in calls
+
+
+@pytest.mark.parametrize("dow", [7, 1])
+def test_no_v5_record_on_sunday_and_monday(tmp_path, dow):
+    calls, _ = run_twice(tmp_path, dow=dow)
+    assert V5 not in calls

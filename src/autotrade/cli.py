@@ -270,6 +270,28 @@ def collect_events(market: str = typer.Option(..., help="kr | us"),
                + (" | DART rate limit hit: rerun later" if s["rate_limited"] else ""))
 
 
+@app.command("v5-record")
+def v5_record():
+    """Record the V5 variant's top 10 beside the original score's (record only: no order, no
+    account, no AI input reads it). Once per scored day; run after `lab bot score`."""
+    from autotrade.bot import v5shadow
+    from autotrade.bot.score import NotReady
+
+    try:
+        out = v5shadow.record()
+    except NotReady as e:
+        _fail(str(e))
+    typer.echo(f"{out['asof']}: {'기록함' if out['status'] == 'recorded' else '이미 기록돼 있어 건너뜀'}")
+
+
+@app.command("v5-report")
+def v5_report():
+    """V5 vs original top 10: 20-day excess return, once 20 trading days have passed."""
+    from autotrade.bot import v5shadow
+
+    typer.echo(v5shadow.report())
+
+
 @app.command("filings-read")
 @_expected_errors
 def filings_read(limit: int = typer.Option(300, help="most filings read in one run")):

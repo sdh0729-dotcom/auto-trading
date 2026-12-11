@@ -17,6 +17,8 @@
 #                                 to data/kr/filing-reads; own marker and 3 tries a day; a
 #                                 failure never touches anything above. Exit 2 = some failed
 #                                 or left over)
+#   lab v5-record                (record only, after the plan: V5 top 10 beside the score's; own marker, 3
+#                                 tries a day, own log v5-DATE.log, never notifies or blocks)
 #   lab bot plan                 (last, after a score: AI-3's buys and sells, asked of Claude
 #                                 once a day and checked by code; uses the reads above when
 #                                 there are any. Exit 3 = AI-3 is off, asked again next hour;
@@ -103,10 +105,14 @@ PICK_DUE=0
 READ_FAILS=$(cat "$LOGDIR/reads-fail-$TODAY" 2>/dev/null || echo 0)
 READ_DUE=0
 [ ! -e "$LOGDIR/reads-done-$TODAY" ] && [ "$READ_FAILS" -lt 3 ] && READ_DUE=1
+V5_FAILS=$(cat "$LOGDIR/v5-fail-$TODAY" 2>/dev/null || echo 0)
+V5_DUE=0
+[ ! -e "$LOGDIR/v5-done-$TODAY" ] && [ "$V5_FAILS" -lt 3 ] && V5_DUE=1
 FAILS=$(cat "$LOGDIR/kr-fail-$TODAY" 2>/dev/null || echo 0)
 if [ "$DONE" = 1 ]; then
   [ "$BOT_DUE" = 1 ] || { [ "$PICK_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || { [ "$PLAN_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
+    || { [ "$V5_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || [ "$READ_DUE" = 1 ] || exit 0
 else
   [ "$FAILS" -lt 3 ] || exit 0
@@ -182,4 +188,16 @@ fi
 
 if [ "$PLAN_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
   plan
+fi
+
+# V5 forward record (record only; nothing reads it): after the score, last, so it can never
+# delay a pick or plan. Best effort: own marker, 3 tries a day, own log; a failure is not
+# notified and touches nothing above.
+if [ "$V5_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
+  echo "== $(date) v5-record" >>"$LOGDIR/v5-$TODAY.log"
+  if "$UV" run lab v5-record >>"$LOGDIR/v5-$TODAY.log" 2>&1; then
+    touch "$LOGDIR/v5-done-$TODAY"
+  else
+    echo $((V5_FAILS + 1)) >"$LOGDIR/v5-fail-$TODAY"
+  fi
 fi

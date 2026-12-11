@@ -65,7 +65,20 @@ def test_usage_counts_too_small_and_held_slots():
                                        acct)
     u = pathrisk.usage(result, acct, idx[41:71])
     assert u["buys"] == 0 and u["too_small"] == 4 and u["mean_held"] == 0
+    assert u["too_small_price"] == 4 and u["too_small_cash"] == 0
     assert math.isnan(u["fill_ratio"]) and u["days_to_full"] is None
+
+
+def test_usage_tells_cash_shortage_from_a_slot_below_one_share():
+    panel = make_panel(80, ["A", "B"], seed=4)
+    idx = panel.close.index
+    p0 = float(panel.open.loc[idx[41]].max())
+    # one share of either fits a slot, but after the first buy the cash is below one share
+    acct = simulate.Account(p0 * 1.5, 2, p0 * 1.5, None, None)
+    scores = _daily_scores(panel, idx[40:41], ["A", "B"])
+    _, result = pathrisk.run_account(scores, panel, Free(), idx[40].date(), idx[70].date(), acct)
+    u = pathrisk.usage(result, acct, idx[41:71])
+    assert u["buys"] == 1 and u["too_small_cash"] == 1 and u["too_small_price"] == 0
 
 
 def test_spread_stats():

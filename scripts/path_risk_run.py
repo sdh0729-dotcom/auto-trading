@@ -1,6 +1,7 @@
 """Path risk of the combined model's account (docs/superpowers/specs/2026-12-11-path-risk-design.md).
 
   uv run python scripts/path_risk_run.py train OUT.json   # every account on the train window
+  uv run python scripts/path_risk_run.py train_usage OUT.json  # train usage, too_small split
   uv run python scripts/path_risk_run.py valid OUT.json   # once per variant (a second run is refused)
   uv run python scripts/path_risk_run.py family OUT.json  # Holm/BH over the log
 
@@ -107,6 +108,28 @@ def train(ctx: Ctx) -> dict:
     return {"rows": rows, "pick": pick, "path_free_baseline": free}
 
 
+USAGE_KEYS = ("buys", "too_small", "too_small_price", "too_small_cash", "too_small_share",
+              "daily_cap_days", "fill_ratio", "mean_held", "days_to_full_offset0")
+
+
+def train_usage(ctx: Ctx) -> dict:
+    """The train window's usage counts with too_small split into price / cash (the first train
+    run counted both as too_small). Descriptive; the train selection does not use them."""
+    if any(r["stage"] == "train_usage" for r in pathrisk.read_log()):
+        raise SystemExit("train usage already recorded")
+    start, end = WINDOWS["train"]
+    s = ctx.scores("train")
+    out = {}
+    for k in ORDER:
+        r = pathrisk.start_spread(s, ctx.panel, ctx.costs, start, end, pathrisk.ACCOUNTS[k])
+        out[k] = {"variant": k, "stage": "train_usage", **{x: r[x] for x in USAGE_KEYS},
+                  "annual_check": r["stats"]["mean"]}
+        log("train usage", k, out[k]["too_small_price"], out[k]["too_small_cash"])
+    for k in ORDER:
+        pathrisk.append(out[k])
+    return out
+
+
 def train_selection():
     rows = [r for r in pathrisk.read_log() if r["stage"] == "train_pick"]
     if not rows:
@@ -159,7 +182,7 @@ def main(argv: list[str]) -> None:
         res = pathrisk.family()
     else:
         ctx = Ctx(Path(os.environ.get("PATHRISK_CACHE", path.parent / "cache")))
-        res = train(ctx) if stage == "train" else valid(ctx)
+        res = {"train": train, "train_usage": train_usage, "valid": valid}[stage](ctx)
     path.write_text(json.dumps(res, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     log("written", path)
 

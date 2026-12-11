@@ -53,9 +53,15 @@ def run_account(scores: pd.Series, panel, costs, start: date, end: date,
 
 
 def usage(result, account: simulate.Account, days: pd.DatetimeIndex) -> dict:
-    """Entries, skips by reason, slot fill ratio (spent / slot amount) and mean held slots."""
+    """Entries, skips by reason, slot fill ratio (spent / slot amount) and mean held slots.
+    The simulator's 'too_small' mixes two things: one share costs more than the slot amount
+    (too_small_price, the pre-registered feasibility count) and the cash left is below one
+    share (too_small_cash: then every later candidate of that day is listed)."""
     fills, skipped = result.fills, result.skipped
     reasons = skipped["reason"].value_counts() if len(skipped) else pd.Series(dtype=int)
+    small = skipped[skipped["reason"] == "too_small"] if len(skipped) else skipped
+    by_price = int((small["entry_price"].astype(float) > account.max_per_name).sum()) \
+        if len(small) else 0
     spent = (fills["qty"].astype(float) * fills["entry_price"].astype(float)
              if len(fills) else pd.Series(dtype=float))
     held = np.zeros(len(days))
@@ -64,6 +70,8 @@ def usage(result, account: simulate.Account, days: pd.DatetimeIndex) -> dict:
         held[i:j] += 1
     first_full = next((k for k, h in enumerate(held) if h >= account.slots), None)
     return {"buys": int(len(fills)), "too_small": int(reasons.get("too_small", 0)),
+            "too_small_price": by_price,
+            "too_small_cash": int(reasons.get("too_small", 0)) - by_price,
             "daily_cap_days": int(reasons.get("daily_cap", 0)),
             "fill_ratio": float((spent / account.max_per_name).mean()) if len(spent) else math.nan,
             "mean_held": float(held.mean()) if len(held) else math.nan,
@@ -96,7 +104,8 @@ def start_spread(scores: pd.Series, panel, costs, start: date, end: date,
         rets.append(fig["returns"].rename(k))
         uses.append(usage(result, account, days))
     averaged = pd.concat(rets, axis=1).mean(axis=1).rename("averaged")
-    total = {k: sum(u[k] for u in uses) for k in ("buys", "too_small", "daily_cap_days")}
+    total = {k: sum(u[k] for u in uses) for k in ("buys", "too_small", "too_small_price",
+                                                  "too_small_cash", "daily_cap_days")}
     return {"annual": [float(x) for x in annual], "stats": spread_stats(annual),
             "mdd_mean": float(np.mean(mdd)), "trades_mean": float(np.mean(trades)),
             "offset0": {"annual": float(annual[0]), "mdd": float(mdd[0]),
@@ -104,7 +113,7 @@ def start_spread(scores: pd.Series, panel, costs, start: date, end: date,
             "averaged": averaged,
             "averaged_annual": evaluate._annual(float((1 + averaged).prod() - 1), len(averaged)),
             **total,
-            "too_small_share": total["too_small"] / max(total["buys"], 1),
+            "too_small_share": total["too_small_price"] / max(total["buys"], 1),
             "fill_ratio": float(np.nanmean([u["fill_ratio"] for u in uses])),
             "mean_held": float(np.mean([u["mean_held"] for u in uses])),
             "days_to_full_offset0": uses[0]["days_to_full"]}

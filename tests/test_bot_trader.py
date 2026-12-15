@@ -502,3 +502,61 @@ def test_the_first_buy_works_with_a_clock_that_moves(world):
     bot.step()
     bot.step()
     assert held(bot) == SYMBOLS[:3] and texts(bot, "error") == []
+
+
+# ---------------------------------------------------------------- AI-4: the volume-surge ranking
+def surge_file(symbols, asof=BEFORE, version=paths.SURGE_VERSION):
+    path = paths.surge_dir() / f"{asof.isoformat()}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"asof": asof.isoformat(), "version": version, "top": [
+        {"rank": i + 1, "symbol": s, "name": f"종목{s}", "score": 1 - i / 100}
+        for i, s in enumerate(symbols)]}), encoding="utf-8")
+
+
+def fourth(world):
+    led = account.ledger("ai4", clock=world.clock)
+    broker = PaperBroker(led, world.costs, world.session, clock=world.clock)
+    bot = trader.AiTrader(broker, led, world.client, world.session, world.clock, name="ai4",
+                          closes=lambda s: None)
+    world.on(bot)
+    return bot
+
+
+def test_ai4_is_one_of_the_ai_accounts():
+    assert "ai4" in account.ACCOUNTS
+
+
+def test_ai4_buys_the_surge_ranking_not_the_model_score(world):
+    surge_file([SYMBOLS[9], SYMBOLS[4], SYMBOLS[6], SYMBOLS[1]])
+    bot = fourth(world)
+    bot.step()
+    assert held(bot) == sorted([SYMBOLS[9], SYMBOLS[4], SYMBOLS[6]])    # three a day, in order
+    assert len(texts(bot, "buy")) == 3
+
+
+def test_ai4_without_a_surge_ranking_buys_nothing_even_with_a_score(world):
+    bot = fourth(world)                       # the model score of BEFORE exists: not used
+    bot.step()
+    assert held(bot) == [] and "급증 순위" in texts(bot, "wait")[0]
+
+
+def test_ai4_ignores_another_version_of_the_ranking(world):
+    surge_file(SYMBOLS[:3], version="other")
+    bot = fourth(world)
+    bot.step()
+    assert held(bot) == []
+
+
+def test_ai4_with_an_empty_ranking_buys_nothing_and_says_so(world):
+    surge_file([])
+    bot = fourth(world)
+    bot.step()
+    assert held(bot) == [] and texts(bot, "error") == []
+
+
+def test_ai1_still_reads_the_model_score_not_the_surge_ranking(world):
+    surge_file([SYMBOLS[9]])
+    bot = world.trader()
+    world.on(bot)
+    bot.step()
+    assert held(bot) == SYMBOLS[:3]

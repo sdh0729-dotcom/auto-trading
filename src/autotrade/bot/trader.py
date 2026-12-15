@@ -39,6 +39,7 @@ BUY_FOR = timedelta(minutes=60)
 NO_TRADE_AFTER = timedelta(minutes=10)      # still no trade by then: the next name
 PERMANENT = ("stock-restricted", "insufficient-buying-power")
 PICKER = "ai2"                      # buys Claude's picks, not the ranking
+SURGER = "ai4"                      # buys the volume-surge ranking, not the model score
 NOTHING = "Claude가 살 곳을 고르지 않았습니다"
 STOPPED = "비상 정지 중에는 AI 계좌를 켤 수 없습니다. Mac에서 해제한 뒤 켜 주십시오"
 HELD = "낙폭 정지 중이라 사지 않았습니다"
@@ -324,6 +325,12 @@ class AiTrader:
 
         missing = "점수"
         try:
+            if self.name == SURGER:
+                missing = "급증 순위"
+                surged = read(paths.surge_dir())
+                if surged["version"] != paths.SURGE_VERSION:
+                    raise ValueError("another version")
+                return list(surged["top"])
             ranked = read(paths.scores_dir())
             if ranked["version"] != paths.VERSION:
                 raise ValueError("another version")

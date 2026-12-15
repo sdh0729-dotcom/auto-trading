@@ -10,6 +10,8 @@
 #   lab bot refresh              (flows of the ranked stocks, newer annual statements)
 #   lab bot score                (the day's ranking; its own marker and 3 tries a day, so a
 #                                 failure never marks the day above failed)
+#   lab bot surge                (after a score: AI-4's volume-surge ranking, no Claude; own marker and 3
+#                                 tries a day, own log surge-DATE.log, never notifies or blocks)
 #   lab bot pick                 (after a score: Claude's choice for AI-2. Exit 3 = AI-2 is
 #                                 off, asked again next hour; own marker and 3 tries a day.
 #                                 Also alone on Sunday and Monday)
@@ -130,6 +132,9 @@ PICK_DUE=0
 READ_FAILS=$(cat "$LOGDIR/reads-fail-$TODAY" 2>/dev/null || echo 0)
 READ_DUE=0
 [ ! -e "$LOGDIR/reads-done-$TODAY" ] && [ "$READ_FAILS" -lt 3 ] && READ_DUE=1
+SURGE_FAILS=$(cat "$LOGDIR/surge-fail-$TODAY" 2>/dev/null || echo 0)
+SURGE_DUE=0
+[ ! -e "$LOGDIR/surge-done-$TODAY" ] && [ "$SURGE_FAILS" -lt 3 ] && SURGE_DUE=1
 V5_FAILS=$(cat "$LOGDIR/v5-fail-$TODAY" 2>/dev/null || echo 0)
 V5_DUE=0
 [ ! -e "$LOGDIR/v5-done-$TODAY" ] && [ "$V5_FAILS" -lt 3 ] && V5_DUE=1
@@ -137,6 +142,7 @@ FAILS=$(cat "$LOGDIR/kr-fail-$TODAY" 2>/dev/null || echo 0)
 if [ "$DONE" = 1 ]; then
   [ "$BOT_DUE" = 1 ] || { [ "$PICK_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || { [ "$PLAN_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
+    || { [ "$SURGE_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || { [ "$V5_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || [ "$READ_DUE" = 1 ] || exit 0
 else
@@ -195,6 +201,17 @@ if [ "$DONE" = 1 ] && [ "$BOT_DUE" = 1 ]; then
   else
     echo $((BOT_FAILS + 1)) >"$LOGDIR/bot-fail-$TODAY"
     notify "AI 계좌 점수 실패 — $LOG 확인"
+  fi
+fi
+
+# AI-4 ranking: right after the score, before the pick, because it buys at 09:01 from this file.
+# Best effort: own marker, 3 tries a day, own log; a failure is not notified and blocks nothing.
+if [ "$SURGE_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
+  echo "== $(date) bot surge" >>"$LOGDIR/surge-$TODAY.log"
+  if "$UV" run lab bot surge >>"$LOGDIR/surge-$TODAY.log" 2>&1; then
+    touch "$LOGDIR/surge-done-$TODAY"
+  else
+    echo $((SURGE_FAILS + 1)) >"$LOGDIR/surge-fail-$TODAY"
   fi
 fi
 

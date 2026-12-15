@@ -1126,6 +1126,23 @@ def bot_score():
         typer.echo(f"{r['rank']:3d}  {r['symbol']}  {r['name']}")
 
 
+@bot_app.command("surge")
+@_expected_errors
+def bot_surge():
+    """Rank the stocks AI-4 may buy: 5-day volume at least 3x the 60 sessions before, with
+    institutions and foreigners both net buying (record only: no orders, no Claude)."""
+    from autotrade.bot import surge
+    from autotrade.data.collect import market_today
+
+    try:
+        out = surge.run(market_today("kr").date())
+    except surge.NotReady as e:
+        _fail(str(e))
+    typer.echo(f"{out['asof']} 기준, 조건에 맞는 곳 {out['candidates']}곳")
+    for r in out["top"]:
+        typer.echo(f"{r['rank']:3d}  {r['symbol']}  {r['name']}")
+
+
 @bot_app.command("pick")
 @_expected_errors
 def bot_pick(force: bool = typer.Option(False, "--force", help="AI-2가 꺼져 있어도 묻습니다")):

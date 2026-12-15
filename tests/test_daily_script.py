@@ -25,7 +25,7 @@ def test_daily_script_syntax():
 
 
 def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False, read_exit=0,
-              bot_done=False, plan_exit=0, sync_exit=0, v5_exit=0, sectors_exit=0, weekly_exit=0):
+              bot_done=False, plan_exit=0, sync_exit=0, v5_exit=0, sectors_exit=0, weekly_exit=0, surge_exit=0):
     """Run the script twice with a fake uv and clock, the day's bars already done."""
     import os
     import shutil
@@ -38,7 +38,7 @@ def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False, r
     logs.mkdir(parents=True)
     (logs / "kr-done-2026-12-08").touch()
     if bot_done:
-        for marker in ("bot-done", "pick-done"):
+        for marker in ("bot-done", "pick-done", "surge-done"):
             (logs / f"{marker}-2026-12-08").touch()
     if events_failed:
         (logs / "events-fail-2026-12-08").touch()
@@ -46,7 +46,7 @@ def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False, r
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     uv = (f'echo "$@" >>"{calls}"\ncase "$3 $4" in "bot pick") exit {pick_exit};; '
-          f'"bot score") exit {score_exit};; "filings-read ") exit {read_exit};; '
+          f'"bot score") exit {score_exit};; "bot surge") exit {surge_exit};; "filings-read ") exit {read_exit};; '
           f'"bot plan") exit {plan_exit};; "sync ") exit {sync_exit};; '
           f'"sectors ") exit {sectors_exit};; "weekly ") exit {weekly_exit};; "v5-record ") exit {v5_exit};; esac')
     for name, body in (("uv", uv),
@@ -64,7 +64,8 @@ def run_twice(tmp_path, pick_exit=0, score_exit=0, dow=2, events_failed=False, r
 SYNC = "run lab sync"
 SECTORS = "run lab sectors"
 WEEKLY = "run lab weekly"
-BOT = ["run lab bot refresh", "run lab bot score", "run lab bot pick"]
+SURGE = "run lab bot surge"
+BOT = ["run lab bot refresh", "run lab bot score", SURGE, "run lab bot pick"]
 READ = "run lab filings-read"
 PLAN = "run lab bot plan"
 V5 = "run lab v5-record"
@@ -271,3 +272,30 @@ def test_a_failing_weekly_scorecard_is_counted_and_blocks_nothing(tmp_path):
     assert calls == STEPS
     assert (logs / "weekly-fail-2026-12-08").read_text().strip() == "2"
     assert not (logs / "weekly-done-2026-W50").exists()
+
+
+def test_the_surge_ranking_follows_the_score_and_comes_before_the_pick_once_a_day(tmp_path):
+    calls, logs = run_twice(tmp_path)
+    assert calls.count(SURGE) == 1
+    assert calls.index("run lab bot score") < calls.index(SURGE) < calls.index("run lab bot pick")
+    assert (logs / "surge-done-2026-12-08").exists() and (logs / "surge-2026-12-08.log").exists()
+
+
+def test_a_failing_surge_ranking_is_counted_apart_and_blocks_nothing(tmp_path):
+    calls, logs = run_twice(tmp_path, surge_exit=1)
+    assert calls == [*BOT, READ, PLAN, V5, SURGE]        # asked again the next hour, the rest ran
+    assert (logs / "surge-fail-2026-12-08").read_text().strip() == "2"
+    assert not (logs / "surge-done-2026-12-08").exists()
+    for marker in ("bot-done", "pick-done", "reads-done", "plan-done", "v5-done"):
+        assert (logs / f"{marker}-2026-12-08").exists()
+
+
+def test_no_surge_ranking_without_a_score(tmp_path):
+    calls, _ = run_twice(tmp_path, score_exit=1)
+    assert SURGE not in calls
+
+
+@pytest.mark.parametrize("dow", [7, 1])
+def test_no_surge_ranking_on_sunday_and_monday(tmp_path, dow):
+    calls, _ = run_twice(tmp_path, dow=dow)
+    assert SURGE not in calls

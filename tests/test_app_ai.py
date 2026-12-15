@@ -135,7 +135,7 @@ def test_the_app_starts_without_loading_the_model_library():
 def test_each_account_has_its_own_switch(env, web):
     switched_on(env, web, "ai2")
     assert account.load("ai2")[0].on and not account.load("ai1")[0].on
-    refused = switch(web, "on", "ai4")
+    refused = switch(web, "on", "ai5")
     assert refused.status_code == 400 and refused.text.count("알 수 없는 요청입니다") == 1
     assert web.post("/ai/switch", {"action": "on"}).status_code == 400
 
@@ -238,3 +238,19 @@ def test_the_app_never_imports_the_planner():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          check=True)
     assert out.stdout.strip() == "False False"
+
+
+def test_ai4_is_shown_off_with_no_claude_and_its_own_ordinary_trader(env, web):
+    from autotrade.bot import trader3
+
+    assert not isinstance(web.app.state.ai["ai4"], trader3.Ai3Trader)
+    section_text = web.get("/ai").split('id="ai4"')[1].split("</section>")[0]
+    assert "AI-4" in section_text and "꺼짐" in section_text
+    assert "Anthropic" not in section_text and not account.load("ai4")[0].on
+
+
+def test_ai4_switches_on_alone_and_every_stop_switches_it_off(env, web):
+    switched_on(env, web, "ai4")
+    assert account.load("ai4")[0].on and not account.load("ai1")[0].on
+    web.post("/paper/stop")
+    assert all_off()

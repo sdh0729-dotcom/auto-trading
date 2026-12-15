@@ -7,6 +7,7 @@ from pathlib import Path
 from autotrade.data.store import data_root
 
 VERSION = "combined-1"
+SURGE_VERSION = "surge-1"            # of the volume-surge ranking AI-4 buys
 PROMPT_VERSION = "pick-1"            # of what AI-2 asks Claude
 
 
@@ -20,6 +21,10 @@ def scores_dir() -> Path:
 
 def picks_dir() -> Path:
     return bot_root() / "picks"
+
+
+def surge_dir() -> Path:
+    return bot_root() / "surge"
 
 
 PLAN_VERSION = "plan-1"              # of what AI-3 asks Claude

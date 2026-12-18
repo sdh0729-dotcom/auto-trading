@@ -5,6 +5,7 @@ import { getSession } from './api'
 import { NAV, isCurrent } from './nav'
 import BottomTabs from './BottomTabs'
 import Dashboard from './pages/Dashboard'
+import AiAccounts from './pages/AiAccounts'
 
 export default function App() {
   const path = window.location.pathname
@@ -41,7 +42,7 @@ export default function App() {
   return (
     <AppShell sideNav={side} mobileNav={false} contentPadding={0}>
       <div className="page-pad-bottom">
-        <Dashboard state={state} />
+        {path.startsWith('/app/ai') ? <AiAccounts state={state} /> : <Dashboard state={state} />}
       </div>
       <BottomTabs path={path} />
     </AppShell>

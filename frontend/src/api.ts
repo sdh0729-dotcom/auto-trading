@@ -32,3 +32,53 @@ export async function getDashboard(): Promise<Dashboard | null> {
   if (!res.ok) throw new Error(`dashboard ${res.status}`)
   return (await res.json()) as Dashboard
 }
+
+export type AiSummary = {
+  value: number | null; cash: number; rate: number | null; index_rate: number | null
+  drawdown: number | null; sessions: number
+} | null
+export type AiAccount = {
+  name: string; title: string; on: boolean; from_day: string | null; tripped: string | null
+  error: string | null; broken: string | null; ready: boolean; summary: AiSummary
+  holdings: Holding[] | null
+  fills: { name: string; side: 'BUY' | 'SELL'; quantity: number; price: number; at: string }[] | null
+  records: { at: string; name: string; text: string }[]
+  missed: [string, string][]
+}
+type Picked = { symbol: string; name: string; reason: string }
+export type AiData = {
+  ok: true; judge_after: number; start: number; stop: { reason: string } | null
+  accounts: AiAccount[]
+  ranking: { asof: string; top: { symbol: string; name: string }[] } | null
+  pick: { asof: string; model: string; picked_at: string; buys: Picked[]; skips: Picked[] } | null
+  plan: {
+    asof: string; model: string; planned_at: string; cost: number | null
+    orders: (Picked & { action: string; amount_won?: number })[]
+    holds: Picked[]; rejected: string[]
+  } | null
+}
+
+export async function getAi(): Promise<AiData | null> {
+  const res = await fetch('/api/ai', { credentials: 'same-origin' })
+  if (res.status === 401) return null
+  if (!res.ok) throw new Error(`ai ${res.status}`)
+  return (await res.json()) as AiData
+}
+
+/** Flip an AI account. The body is a form (what the server's guard requires) with the
+ *  session's csrf token. Returns null when done, else the reason. */
+export async function switchAi(account: string, action: 'on' | 'off'): Promise<string | null> {
+  const session = await getSession()
+  if (session === null) { window.location.assign('/login'); return '로그인이 끝났습니다' }
+  const res = await fetch('/api/ai/switch', {
+    method: 'POST', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ account, action, csrf: session.csrf }),
+  })
+  try {
+    const body = await res.json()
+    return body.ok ? null : String(body.error ?? '바꾸지 못했습니다')
+  } catch {
+    return '바꾸지 못했습니다'
+  }
+}

@@ -4,7 +4,31 @@
 @import '@astryxdesign/theme-neutral/theme.css';
 
 html, body, #root { height: 100%; }
-body { margin: 0; }
+body { margin: 0; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+
+/* brand: navy ink on a cool light ground, white flat cards (no borders) */
+:root {
+  --color-background-body: #f2f4f8;
+  --color-background-card: #ffffff;
+  --radius-container: 16px;
+  --brand: #14213d;
+}
+.page-pad-bottom { background: var(--color-background-body); min-height: 100%; }
+.page { max-width: 1240px; margin: 0 auto; }
+.hero {
+  background: var(--brand); color: #fff; border-radius: 20px; padding: 28px 32px;
+  display: flex; flex-wrap: wrap; gap: 24px 48px; align-items: flex-end; justify-content: space-between;
+}
+.hero .label { font-size: 14px; opacity: .72; }
+.hero .big { font-size: clamp(34px, 6vw, 56px); font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; margin-top: 6px; }
+.hero .delta { font-size: 18px; font-weight: 600; margin-top: 6px; }
+.hero .side { display: flex; gap: 32px; flex-wrap: wrap; }
+.hero .side b { display: block; font-size: 22px; font-weight: 650; margin-top: 4px; }
+.hero .up { color: #ff8a8d; } .hero .down { color: #8fb1ff; }
+.kpi-label { font-size: 13px; color: #6b7280; }
+.kpi-value { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
+.section-title { font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+@media (max-width: 767px) { .hero { padding: 22px 20px; border-radius: 16px; } }
 
 /* phone: bottom tabs instead of a side rail */
 .bottom-tabs { display: none; }

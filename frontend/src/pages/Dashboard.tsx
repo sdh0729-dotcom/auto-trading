@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Card } from '@astryxdesign/core/Card'
-import { Grid } from '@astryxdesign/core/Grid'
 import { Heading } from '@astryxdesign/core/Heading'
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { Stack } from '@astryxdesign/core/Stack'
@@ -13,18 +12,6 @@ import LineChart from './LineChart'
 
 const COLORS = ['#2563eb', '#16a34a', '#d97706', '#7c3aed', '#0891b2']
 const PERIODS = [['7', '1주'], ['30', '1개월'], ['0', '전체']] as const
-
-function Kpi({ label, value, sub, color }: { label: string; value: string; sub?: string; color?: string }) {
-  return (
-    <Card>
-      <Stack gap={1}>
-        <Text type="supporting" color="secondary">{label}</Text>
-        <Text size="2xl" weight="bold"><span style={{ color }}>{value}</span></Text>
-        {sub && <Text type="supporting" color="secondary">{sub}</Text>}
-      </Stack>
-    </Card>
-  )
-}
 
 export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'error' }) {
   const [data, setData] = useState<Data | null>(null)
@@ -68,13 +55,12 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
   const ranked = [...accounts].sort((a, b) => (b.rate ?? -9) - (a.rate ?? -9))
   const current: Account = accounts.find((a) => a.name === tab) ?? accounts[0]
   const problems = accounts.filter((a) => a.broken).length
-  const missed = accounts.reduce((s, a) => s + a.missed.length, 0)
   const trades = accounts.flatMap((a) => a.trades.map((t) => ({ ...t, acct: a.title.split(' ')[0] })))
     .sort((a, b) => b.at.localeCompare(a.at)).slice(0, 12)
   const judged = Math.max(0, ...accounts.map((a) => a.sessions))
 
   return (
-    <Stack padding={6} gap={6}>
+    <Stack padding={6} gap={6} className="page">
       <Stack gap={1}>
         <Heading level={1}>성적</Heading>
         <Text type="supporting" color="secondary">
@@ -82,18 +68,23 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
         </Text>
       </Stack>
 
-      <Grid columns={{ minWidth: 150, max: 4 }} gap={4}>
-        <Kpi label="AI 총자산" value={priced ? won(total) : '–'}
-             sub={priced ? `시작 ${won(startTotal)} · ${pct(total / startTotal - 1)}` : '현재가를 받지 못해 합계를 내지 않았습니다'}
-             color={priced ? tone(total - startTotal) : undefined} />
-        <Kpi label="오늘 손익(전일 대비)" value={priced && started.length ? signedWon(todayPnl) : '–'}
-             color={priced ? tone(todayPnl) : undefined} />
-        <Kpi label="최고 수익률 계좌" value={data.best ? data.best.title.split(' ')[0] : '–'}
-             sub={data.best ? pct(data.best.rate) : '아직 거래 없음'} color={tone(data.best?.rate)} />
-        <Kpi label="시스템 상태" value={problems ? `점검 필요 ${problems}` : '정상'}
-             sub={`켜진 계좌 ${accounts.filter((a) => a.on).length}개 · 놓친 날 ${missed}회`}
-             color={problems ? '#e5484d' : undefined} />
-      </Grid>
+      <div className="hero">
+        <div>
+          <div className="label">AI 모의 계좌 총자산</div>
+          <div className="big">{priced ? won(total) : '–'}</div>
+          <div className={`delta ${priced ? (total === startTotal ? '' : total > startTotal ? 'up' : 'down') : ''}`}>
+            {priced ? `${signedWon(total - startTotal)} (${pct(total / startTotal - 1)})` : '현재가를 받지 못해 합계를 내지 않았습니다'}
+          </div>
+        </div>
+        <div className="side">
+          <div><span className="label">오늘 손익</span>
+            <b className={priced ? (todayPnl === 0 ? '' : todayPnl > 0 ? 'up' : 'down') : ''}>{priced && started.length ? signedWon(todayPnl) : '–'}</b></div>
+          <div><span className="label">최고 계좌</span>
+            <b>{data.best ? `${data.best.title.split(' ')[0]} ${pct(data.best.rate)}` : '–'}</b></div>
+          <div><span className="label">상태</span>
+            <b>{problems ? `점검 ${problems}` : '정상'} · 켜짐 {accounts.filter((a) => a.on).length}</b></div>
+        </div>
+      </div>
 
       <Card>
         <Stack gap={3}>

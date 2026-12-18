@@ -132,3 +132,45 @@ export async function changeList(list: 'watchlist' | 'basket', symbol: string, a
     return body.ok ? null : String(body.error ?? '바꾸지 못했습니다')
   } catch { return '바꾸지 못했습니다' }
 }
+
+// ---- paper account (view) + emergency stop --------------------------------------
+export type PaperData = {
+  ok: true; live: boolean; note: string | null; alerts: string[]; buying: boolean
+  stop: { reason: string } | null; ledger_error: string | null
+  questions: { symbol: string; name: string; text: string }[]
+  summary: { value: number | null; cash: number; realized: number; bought: number
+    open_pnl: number | null; open_rate: number | null; pnl: number | null } | null
+  holdings: { symbol: string; name: string; quantity: number; sellable: number; avg_price: number
+    price: number | null; value: number | null; pnl: number | null; pnl_rate: number | null
+    status: string; label: string | null; take: number | null; stop: number | null
+    auto: boolean; can_sell: boolean }[] | null
+  portfolio: { total_pnl: number; total_rate: number | null; cash_weight: number
+    sectors: { name: string; weight: number }[]
+    rows: { symbol: string; name: string; sector: string; weight: number; rate: number | null }[]
+    warnings: string[] } | null
+  pending: { id: string; name: string; side: 'BUY' | 'SELL'; remaining: number; quantity: number
+    price: number | null; protective: boolean }[] | null
+  fills: { name: string; side: 'BUY' | 'SELL'; at: string; quantity: number; price: number; costs: number }[] | null
+  usage: { error: string | null
+    limits?: { total_invested: number; daily_buys: number; max_positions: number; daily_loss: number; per_order: number }
+    invested?: number | null; bought?: number | null; positions?: number; loss?: number | null } | null
+}
+
+export async function getPaper(): Promise<PaperData | null> {
+  const res = await fetch('/api/paper', { credentials: 'same-origin' })
+  if (res.status === 401) return null
+  if (!res.ok) throw new Error(`paper ${res.status}`)
+  return (await res.json()) as PaperData
+}
+
+/** The emergency stop: same server function as the old button. Returns the server's message. */
+export async function emergencyStop(): Promise<{ ok: boolean; message: string }> {
+  const session = await getSession()
+  if (session === null) { window.location.assign('/login'); return { ok: false, message: '로그인이 끝났습니다' } }
+  const res = await fetch('/api/paper/stop', {
+    method: 'POST', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ csrf: session.csrf }),
+  })
+  try { return await res.json() } catch { return { ok: false, message: '처리 결과를 읽지 못했습니다. 모의 계좌 화면에서 비상 정지 상태를 확인해 주십시오' } }
+}

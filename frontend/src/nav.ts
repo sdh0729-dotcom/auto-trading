@@ -15,7 +15,7 @@ export const NAV: NavItem[] = [
   { label: '성적', href: '/app', Icon: ChartBarIcon, migrated: true },
   { label: 'AI 계좌', href: '/app/ai', Icon: CpuChipIcon, migrated: true },
   { label: '종목', href: '/app/stocks', Icon: MagnifyingGlassIcon, migrated: true },
-  { label: '주문', href: '/orders', Icon: ArrowsRightLeftIcon, migrated: false },
+  { label: '모의 계좌', href: '/app/paper', Icon: ArrowsRightLeftIcon, migrated: true },
   { label: '자동', href: '/auto', Icon: Cog6ToothIcon, migrated: false },
 ]
 

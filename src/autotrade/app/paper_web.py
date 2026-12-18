@@ -24,9 +24,10 @@ from typing import Callable
 from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
+from autotrade.app.ai_web import _plain
 from autotrade.app import basket as basket_store
 from autotrade.app import charts, portfolio, quote, stocks
 from autotrade.app.paper import auto as autosell
@@ -346,8 +347,8 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                 "loss": None if pnl is None else max(Decimal(0), -pnl)}
 
     # ------------------------------------------------------------ 모의 홈
-    @app.get("/paper")
-    def paper_home(request: Request):
+    def ledger_context() -> dict:
+        """What the paper home shows from the ledger (None = could not be read)."""
         state, broken = state_or_error()
         context = {"ledger_error": broken, "summary": None, "holdings": None, "portfolio": None,
                    "pending": None, "fills": None, "usage": None}
@@ -360,6 +361,11 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                            portfolio=portfolio_view(state, holdings),
                            pending=pending_view(state), fills=fills_view(state, today),
                            usage=usage_view(state, quotes, today, summary))
+        return context
+
+    @app.get("/paper")
+    def paper_home(request: Request):
+        context = ledger_context()
         # refreshes only while the page has nothing to press
         engine, _ = live()
         acting = engine is not None and bool(
@@ -367,6 +373,31 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
             or (report() or {}).get("questions"))
         return render(request, "paper.html", tab="home", refresh=not acting,
                       buying=buy_on(), **context)
+
+    @app.get("/api/paper")
+    async def api_paper():
+        """The paper home as JSON for the React app: the same numbers, view only. Orders,
+        cancels and the auto rules are not here; they stay on their own pages."""
+        def run():
+            context = ledger_context()
+            engine, note = live()
+            alerts, questions = [], []
+            if app.state.engine is not None:
+                status_now = report()
+                if status_now is None:
+                    alerts = [STATUS_UNREADABLE]
+                else:
+                    alerts = [a for a in status_now["alerts"]
+                              if not a.startswith(STOP_ALERT_PREFIX)]
+                    questions = status_now["questions"] if engine is not None else []
+            questions = [{**q, "name": _name(q["symbol"])} for q in questions]
+            return JSONResponse(_plain({"ok": True, "live": engine is not None, "note": note,
+                                        "alerts": alerts, "questions": questions,
+                                        "stop": control.stop_info(), "buying": buy_on(),
+                                        **context}),
+                                headers={"Cache-Control": "no-store"})
+
+        return await run_in_threadpool(run)
 
     # ------------------------------------------------------------ emergency stop
     @app.get("/paper/stop")
@@ -398,6 +429,13 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
     @app.post("/paper/stop")
     async def stop(request: Request):
         return finished(await run_in_threadpool(engage))
+
+    @app.post("/api/paper/stop")
+    async def api_stop(request: Request):
+        """The same stop as the button on the old page (the guard checked the csrf token)."""
+        result = await run_in_threadpool(engage)
+        return JSONResponse({"ok": result.ok, "message": result.message},
+                            status_code=200 if result.ok else 500)
 
     # ------------------------------------------------------------ "지금 팔까요?" — keep
     @app.post("/paper/answer")

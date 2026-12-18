@@ -477,7 +477,9 @@ def test_the_only_routes_that_change_anything(web):
     assert posts == {"/login", "/logout", "/orders/review", "/orders/confirm",
                      "/orders/cancel", "/paper/stop", "/paper/answer", "/auto", "/auto/sell",
                      "/auto/buy", "/basket", "/ai/switch", "/stocks/{symbol}/summary",
-                     "/watchlist"}
+                     "/watchlist",
+                     # the React app's JSON twins of the lists, the AI switch and the stop
+                     "/api/ai/switch", "/api/watchlist", "/api/basket", "/api/paper/stop"}
 
 
 def test_unexpected_error_page_shows_nothing_about_it(web, caplog):

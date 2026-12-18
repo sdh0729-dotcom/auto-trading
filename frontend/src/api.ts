@@ -82,3 +82,53 @@ export async function switchAi(account: string, action: 'on' | 'off'): Promise<s
     return '바꾸지 못했습니다'
   }
 }
+
+// ---- stock screens -------------------------------------------------------------
+export type Row = { symbol: string; name: string }
+export type StocksData = {
+  q: string; board: string; boards: string[]; rank: string; ranks: Record<string, string>
+  indices: { name: string; value: number | string | null }[]
+  results: (Row & { delisted?: boolean })[] | null; more: boolean
+  top: (Row & { price: number | null; cap: number })[] | null
+  hot: { rows: (Row & { rank: number; price: number; volume: number; rate: number })[] | null; note: string; at: string | null } | null
+  ready: boolean | null
+  moves: { date: string; rows: (Row & { close: number; change: number; value: number })[] } | null
+}
+export type Reading = {
+  status: string; verdict?: string; score?: number; date?: string; comment?: string; have?: number
+  items?: { label: string; detail: string; kind: 'bull' | 'bear' | 'neu' }[]
+}
+export type StockData = {
+  stock: Row & { delisted: boolean; currency: string; price_at: string | null; warnings: string[] | null
+    filings: { title: string | null; filed_date: string | null; filer: string }[] | null }
+  price: number | null; quote: { change: number; rate: number } | null
+  closes: [string, number][] | null; toss_failed: boolean; session_note: string
+  signal: Reading | null; signal_warning: string; in_basket: boolean; in_watchlist: boolean
+  summaries: { title: string | null; filed_date: string | null; summary: { label: string; line: string } | null }[] | null
+  disclaimer: string
+}
+export type ListRow = Row & { price: number | null; change?: number | null }
+
+/** GET json; null on 401 (then go to login), undefined on 404. */
+export async function getJson<T>(url: string): Promise<T | null | undefined> {
+  const res = await fetch(url, { credentials: 'same-origin' })
+  if (res.status === 401) return null
+  if (res.status === 404) return undefined
+  if (!res.ok) throw new Error(`${url} ${res.status}`)
+  return (await res.json()) as T
+}
+
+/** Add to / remove from the watchlist or the basket. null = done, else the reason. */
+export async function changeList(list: 'watchlist' | 'basket', symbol: string, action: 'add' | 'remove'): Promise<string | null> {
+  const session = await getSession()
+  if (session === null) { window.location.assign('/login'); return '로그인이 끝났습니다' }
+  const res = await fetch(`/api/${list}`, {
+    method: 'POST', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ symbol, action, csrf: session.csrf }),
+  })
+  try {
+    const body = await res.json()
+    return body.ok ? null : String(body.error ?? '바꾸지 못했습니다')
+  } catch { return '바꾸지 못했습니다' }
+}

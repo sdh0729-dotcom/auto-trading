@@ -6,6 +6,8 @@ import { NAV, isCurrent } from './nav'
 import BottomTabs from './BottomTabs'
 import Dashboard from './pages/Dashboard'
 import AiAccounts from './pages/AiAccounts'
+import Stocks from './pages/Stocks'
+import StockDetail from './pages/StockDetail'
 
 export default function App() {
   const path = window.location.pathname
@@ -19,6 +21,13 @@ export default function App() {
       })
       .catch(() => setState('error'))
   }, [])
+
+  const detail = path.match(/^\/app\/stocks\/([^/]+)\/?$/)
+  const tab = path.match(/^\/app\/(stocks|watchlist|basket|signals)\/?$/)?.[1]
+  const body = path.startsWith('/app/ai') ? <AiAccounts state={state} />
+    : detail && state === 'ready' ? <StockDetail symbol={decodeURIComponent(detail[1])} />
+    : tab ? <Stocks state={state} tab={tab} />
+    : <Dashboard state={state} />
 
   const side = (
     <SideNav
@@ -42,7 +51,7 @@ export default function App() {
   return (
     <AppShell sideNav={side} mobileNav={false} contentPadding={0}>
       <div className="page-pad-bottom">
-        {path.startsWith('/app/ai') ? <AiAccounts state={state} /> : <Dashboard state={state} />}
+        {body}
       </div>
       <BottomTabs path={path} />
     </AppShell>

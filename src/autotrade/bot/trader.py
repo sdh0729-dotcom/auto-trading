@@ -2,7 +2,7 @@
 
 AI-1 buys the day's ranking from the top; AI-2 buys only what Claude chose from that ranking's
 candidates (the stored pick; Claude is not called here, and a name it chose that cannot be
-bought is not replaced). Up to three new names a morning; sold on the 20th session. No stop or take: the emergency stop and the drawdown stop only end the buying. It
+bought is not replaced). Up to three new names a morning; sold on the 20th session. No stop or take (AI-5 alone has a stop loss of 15%, spec 2026-12-18-ai5-stop-design.md): the emergency stop and the drawdown stop only end the buying. It
 only ever places market orders on the paper broker of its own ledger; the user's paper
 account is never touched. The paper engine is not used: it would add protective sells.
 
@@ -40,6 +40,8 @@ NO_TRADE_AFTER = timedelta(minutes=10)      # still no trade by then: the next n
 PERMANENT = ("stock-restricted", "insufficient-buying-power")
 PICKER = "ai2"                      # buys Claude's picks, not the ranking
 SURGER = "ai4"                      # buys the volume-surge ranking, not the model score
+STOPPER = "ai5"                     # AI-1's buys, and a stop loss on top
+STOP_LOSS = Decimal("0.15")         # AI-5 sells a holding worth this much less than it cost
 NOTHING = "Claude가 살 곳을 고르지 않았습니다"
 STOPPED = "비상 정지 중에는 AI 계좌를 켤 수 없습니다. Mac에서 해제한 뒤 켜 주십시오"
 HELD = "낙폭 정지 중이라 사지 않았습니다"
@@ -256,6 +258,27 @@ class AiTrader:
                                HOLD_DAYS)
             self._sell_one(state, symbol, today, "만기 매도",
                            " (만기일이 지나 처음 기회에 팔았습니다)" if late else "")
+        if self.name == STOPPER:
+            self._stop_sells(self.ledger.state(), today)
+
+    def _stop_sells(self, state: State, today: date) -> None:
+        """AI-5: sell what is worth STOP_LOSS less than it cost. No price: nothing is sold on
+        a guess, and the next step looks again."""
+        held = sorted(state.positions)
+        if not held:
+            return
+        try:
+            quotes = feed.prices(self.client.get_prices(held), held)
+        except Exception as e:
+            log.info("AI-5 prices unavailable: %s", type(e).__name__)
+            return
+        for symbol in held:
+            position, price = state.positions[symbol], quotes.get(symbol)
+            if price is None or position.cost <= 0:
+                continue
+            if Decimal(price) * position.qty <= position.cost * (1 - STOP_LOSS):
+                self._sell_one(self.ledger.state(), symbol, today,
+                               f"원가 대비 {STOP_LOSS:.0%} 하락 손절(코드)")
 
     def _sell_one(self, state: State, symbol: str, today: date, label: str,
                   note: str = "") -> bool:

@@ -560,3 +560,79 @@ def test_ai1_still_reads_the_model_score_not_the_surge_ranking(world):
     world.on(bot)
     bot.step()
     assert held(bot) == SYMBOLS[:3]
+
+
+# ---------------------------------------------------------------- AI-5: AI-1's ranking + a stop loss
+def fifth(world):
+    led = account.ledger("ai5", clock=world.clock)
+    broker = PaperBroker(led, world.costs, world.session, clock=world.clock)
+    bot = trader.AiTrader(broker, led, world.client, world.session, world.clock, name="ai5",
+                          closes=lambda s: None)
+    world.on(bot)
+    bot.step()
+    assert held(bot) == SYMBOLS[:3]
+    return bot
+
+
+def test_ai5_is_one_of_the_ai_accounts():
+    assert "ai5" in account.ACCOUNTS
+
+
+def test_ai5_buys_the_model_score_like_ai1(world):
+    bot = fifth(world)
+    assert len(texts(bot, "buy")) == 3 and account.load("ai5")[0].days[DAY.isoformat()]
+
+
+def test_ai5_sells_what_fell_15_percent_and_only_that(world):
+    bot = fifth(world)
+    world.client.price[SYMBOLS[0]] = 8_400          # -16%: sold
+    world.client.price[SYMBOLS[1]] = 8_800          # -12%: kept
+    world.at(10, 30)
+    bot.step()
+    assert held(bot) == SYMBOLS[1:3]
+    assert any("손절" in x for x in texts(bot, "sell"))
+
+
+def test_ai5_keeps_what_fell_less_than_15_percent(world):
+    bot = fifth(world)
+    for s in SYMBOLS[:3]:
+        world.client.price[s] = 8_600               # -14%
+    world.at(10, 30)
+    bot.step()
+    assert held(bot) == SYMBOLS[:3] and texts(bot, "sell") == []
+
+
+def test_ai5_stop_sale_goes_on_when_switched_off(world):
+    bot = fifth(world)
+    bot.switch(False)
+    world.client.price[SYMBOLS[2]] = 8_000
+    world.at(10, 30)
+    bot.step()
+    assert SYMBOLS[2] not in held(bot)
+
+
+def test_ai5_without_a_price_does_not_sell_and_does_not_fail(world):
+    bot = fifth(world)
+    world.client.price[SYMBOLS[0]] = 8_000
+    del world.client.price[SYMBOLS[0]]
+    world.at(10, 30)
+    bot.step()
+    assert held(bot) == SYMBOLS[:3] and texts(bot, "error") == []
+
+
+def test_ai5_does_not_buy_back_a_stopped_name_the_same_day(world):
+    bot = fifth(world)
+    world.client.price[SYMBOLS[0]] = 8_000
+    world.at(10, 30)
+    bot.step()
+    bot.step()
+    assert SYMBOLS[0] not in held(bot)
+
+
+def test_ai1_never_sells_on_a_fall(world):
+    bot = bought(world)
+    for s in SYMBOLS[:3]:
+        world.client.price[s] = 7_100               # -29%
+    world.at(10, 30)
+    bot.step()
+    assert held(bot) == SYMBOLS[:3] and texts(bot, "sell") == []

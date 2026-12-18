@@ -70,6 +70,7 @@ def test_review_confirm_result_goes_the_whole_way_and_sends_once(env, web):
     assert len(orders(env, "BUY")) == 1 and env.state.held(STOCK) == 2
     result = get(web, f"/api/orders/result/{handle}").json()
     assert result["kind"] == "result" and result["ok"] is True and result["done"]["quantity"] == 2
+    assert result["done_average"]
 
 
 def test_a_bad_review_is_a_400_with_the_reason_and_what_was_entered(env, web):

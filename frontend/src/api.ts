@@ -174,3 +174,39 @@ export async function emergencyStop(): Promise<{ ok: boolean; message: string }>
   })
   try { return await res.json() } catch { return { ok: false, message: '처리 결과를 읽지 못했습니다. 모의 계좌 화면에서 비상 정지 상태를 확인해 주십시오' } }
 }
+
+// ---- orders and auto rules (same server handlers as the old pages; answers as data) -----
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type V = any
+
+export type ApiAnswer = { status: number; body: V }
+
+/** GET an /api path. 401 sends the browser to the login page. */
+export async function apiGet(path: string): Promise<ApiAnswer> {
+  const res = await fetch(path, { credentials: 'same-origin' })
+  if (res.status === 401) { window.location.assign('/login'); return { status: 401, body: {} } }
+  return { status: res.status, body: await res.json().catch(() => ({})) }
+}
+
+/** POST a form body with the session's csrf token. `fields` may repeat nothing; booleans are
+ *  sent as the key alone (a checked box), the way a browser form sends them. */
+export async function apiPost(path: string, fields: Record<string, string | true | undefined>): Promise<ApiAnswer> {
+  const session = await getSession()
+  if (session === null) { window.location.assign('/login'); return { status: 401, body: {} } }
+  const body = new URLSearchParams({ csrf: session.csrf })
+  for (const [k, v] of Object.entries(fields)) {
+    if (v === undefined) continue
+    body.set(k, v === true ? 'on' : v)
+  }
+  const res = await fetch(path, {
+    method: 'POST', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body,
+  })
+  const text = await res.text()
+  let parsed: V = {}
+  try { parsed = JSON.parse(text) } catch { parsed = { ok: false, error: '서버가 요청을 받지 않았습니다. 화면을 새로 고친 뒤 다시 해 주십시오' } }
+  return { status: res.status, body: parsed }
+}
+
+/** An old-page address ("/orders/result/x", "/auto?saved=1") as the new screen's address. */
+export const toApp = (location: string) => `/app${location}`

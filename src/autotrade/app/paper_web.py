@@ -161,6 +161,9 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
             # would have been given, without the form token and the chart pictures)
             data = {k: v for k, v in context.items()
                     if k not in ("csrf", "chart_day", "chart_min")}
+            done = data.get("done")
+            if done is not None:                  # a property, so not in the plain copy
+                data["done_average"] = done.average_filled_price
             return JSONResponse(
                 _plain({"ok": status < 400, "view": name, "live": engine is not None,
                         "note": note, "alerts": alerts, "questions": questions,

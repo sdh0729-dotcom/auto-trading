@@ -7,7 +7,8 @@ import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
 import { Text } from '@astryxdesign/core/Text'
-import { emergencyStop, getPaper, type PaperData } from '../api'
+import { apiPost, emergencyStop, getPaper, toApp, type PaperData, type V } from '../api'
+import Confirm from './Confirm'
 import { DOWN, UP, pct, signedWon, tone, won } from '../format'
 
 const SIDE = { BUY: ['매수', UP], SELL: ['매도', DOWN] } as const
@@ -34,6 +35,8 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState<{ ok: boolean; message: string } | null>(null)
+  const [review, setReview] = useState<V>(null)
+  const [actionErr, setActionErr] = useState<string | null>(null)
 
   const load = () => getPaper()
     .then((x) => { if (x === null) window.location.assign('/login'); else { setD(x); setFailed(false) } })
@@ -51,6 +54,26 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
     setBusy(false); setConfirming(false); load()
   }
 
+  // a one-time review of a sale (kept on the server until confirmed); nothing is sent here
+  const askSell = async (kind: 'sell_now' | 'answer', symbol: string) => {
+    setActionErr(null)
+    const r = await apiPost('/api/orders/review', { kind, symbol })
+    if (r.body?.kind === 'order') setReview(r.body); else setActionErr(r.body?.error ?? '확인 화면을 만들지 못했습니다')
+  }
+  const keep = async (symbol: string) => {
+    setActionErr(null)
+    const r = await apiPost('/api/paper/answer', { symbol })
+    if (r.body?.redirect) window.location.assign(toApp(r.body.redirect)); else setActionErr('처리하지 못했습니다')
+  }
+  const cancelOrder = async (id: string) => {
+    setActionErr(null)
+    const r = await apiPost('/api/orders/cancel', { order_id: id })
+    if (r.body?.redirect) window.location.assign(toApp(r.body.redirect))
+    else if (r.body?.kind === 'cancel') setReview(r.body)
+    else setActionErr(r.body?.error ?? '취소하지 못했습니다')
+  }
+
+  if (review) return <Stack padding={6} gap={4}><Heading level={1}>모의 계좌</Heading><Confirm view={review} onBack={() => setReview(null)} /></Stack>
   if (state === 'error' || failed) return <Stack padding={6}><Heading level={1}>모의 계좌</Heading><Text color="secondary">서버에 연결하지 못했습니다. 잠시 뒤 다시 열어 주십시오.</Text></Stack>
   if (!d) return <Stack padding={6}><Heading level={1}>모의 계좌</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
   const s = d.summary
@@ -81,8 +104,12 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
       {d.alerts.length > 0 && <Banner status="warning" title="확인이 필요합니다" description={d.alerts.join(' / ')} />}
       {d.questions.map((q) => (
         <Banner key={q.symbol} status="warning" title={`지금 팔까요? ${q.name}`} description={q.text}
-          endContent={<Button label="이전 화면에서 답하기" onClick={() => window.location.assign('/paper')} />} />
+          endContent={<Stack direction="horizontal" gap={2}>
+            <Button label="지금 팔기" variant="destructive" onClick={() => askSell('answer', q.symbol)} />
+            <Button label="팔지 않기" onClick={() => keep(q.symbol)} />
+          </Stack>} />
       ))}
+      {actionErr && <Banner status="error" title={actionErr} isDismissable onDismiss={() => setActionErr(null)} />}
       {d.buying && <Text type="supporting" color="secondary">자동 매수 켜짐</Text>}
 
       {s && (
@@ -104,8 +131,12 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
             { key: 'v', header: '평가금액', align: 'end', renderCell: (h) => <Text>{won(h.value)}</Text> },
             { key: 'p', header: '평가손익', align: 'end', renderCell: (h) => <span style={{ color: tone(h.pnl) }}>{signedWon(h.pnl)} {h.pnl_rate != null && `(${pct(h.pnl_rate)})`}</span> },
             { key: 's', header: '상태', renderCell: (h) => <Text color={h.status === 'protected' ? 'secondary' : 'primary'}>{stateText(h)}{h.auto ? ' · 자동 매도 켜짐' : ''}</Text> },
+            { key: 'a', header: '', align: 'end', renderCell: (h) => !d.live ? null : <Stack direction="horizontal" gap={1} justify="end">
+              {h.sellable > 0 && !['stop_unfilled', 'exiting'].includes(h.status) && <Button label="매도" size="sm" variant="ghost" onClick={() => window.location.assign(`/app/orders?symbol=${h.symbol}&side=SELL`)} />}
+              {h.can_sell && <Button label="지금 팔기" size="sm" variant="destructive" onClick={() => askSell('sell_now', h.symbol)} />}
+            </Stack> },
           ]} />
-        <Text type="supporting" color="secondary">팔기·취소 등 주문은 아래 "주문과 자동 매매" 화면에서 합니다(확인 절차는 그대로입니다).</Text>
+        <Text type="supporting" color="secondary">팔기·취소는 먼저 확인 화면이 나오고, 한 번 더 눌러야 보내집니다.</Text>
       </Stack>
 
       <Stack gap={2}>
@@ -117,6 +148,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
             { key: 'd', header: '구분', renderCell: (o) => <span style={{ color: SIDE[o.side][1] }}>{SIDE[o.side][0]}</span> },
             { key: 'q', header: '남은 수량', align: 'end', renderCell: (o) => <Text>{o.remaining}/{o.quantity}</Text> },
             { key: 'p', header: '가격', align: 'end', renderCell: (o) => <Text>{o.price == null ? '시장가' : won(o.price)}</Text> },
+            { key: 'a', header: '', align: 'end', renderCell: (o) => d.live ? <Button label="주문 취소" size="sm" onClick={() => cancelOrder(o.id)} /> : null },
           ]} />
       </Stack>
 
@@ -166,11 +198,10 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
       <Card>
         <Stack gap={2}>
           <Heading level={3}>주문과 자동 매매</Heading>
-          <Text color="secondary">주문하기, 지금 팔기, 미체결 취소, 자동 매수·매도 설정은 확인 절차(검토 → 확인 → 결과)와 한도가 그대로인 이전 화면에서 합니다.</Text>
+          <Text color="secondary">주문은 확인 화면(수수료·예상 금액·한도 확인)을 거쳐 한 번 더 눌러야 보내집니다.</Text>
           <Stack direction="horizontal" gap={2} wrap="wrap">
-            <Button label="주문하기" variant="primary" onClick={() => window.location.assign('/orders')} />
-            <Button label="자동 매매 설정" onClick={() => window.location.assign('/auto')} />
-            <Button label="이전 모의 화면" variant="ghost" onClick={() => window.location.assign('/paper')} />
+            <Button label="주문하기" variant="primary" onClick={() => window.location.assign('/app/orders')} />
+            <Button label="자동 매매 설정" onClick={() => window.location.assign('/app/auto')} />
           </Stack>
         </Stack>
       </Card>

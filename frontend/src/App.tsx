@@ -8,6 +8,8 @@ import Dashboard from './pages/Dashboard'
 import AiAccounts from './pages/AiAccounts'
 import Stocks from './pages/Stocks'
 import Paper from './pages/Paper'
+import Orders from './pages/Orders'
+import Auto from './pages/Auto'
 import StockDetail from './pages/StockDetail'
 
 export default function App() {
@@ -27,6 +29,8 @@ export default function App() {
   const tab = path.match(/^\/app\/(stocks|watchlist|basket|signals)\/?$/)?.[1]
   const body = path.startsWith('/app/ai') ? <AiAccounts state={state} />
     : path.startsWith('/app/paper') ? <Paper state={state} />
+    : path.startsWith('/app/orders') ? <Orders state={state} />
+    : path.startsWith('/app/auto') ? <Auto state={state} />
     : detail && state === 'ready' ? <StockDetail symbol={decodeURIComponent(detail[1])} />
     : tab ? <Stocks state={state} tab={tab} />
     : <Dashboard state={state} />

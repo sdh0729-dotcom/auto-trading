@@ -16,12 +16,13 @@ export const NAV: NavItem[] = [
   { label: 'AI 계좌', href: '/app/ai', Icon: CpuChipIcon, migrated: true },
   { label: '종목', href: '/app/stocks', Icon: MagnifyingGlassIcon, migrated: true },
   { label: '모의 계좌', href: '/app/paper', Icon: ArrowsRightLeftIcon, migrated: true },
-  { label: '자동', href: '/auto', Icon: Cog6ToothIcon, migrated: false },
+  { label: '자동', href: '/app/auto', Icon: Cog6ToothIcon, migrated: true },
 ]
 
 const STOCK_PAGES = ['/app/stocks', '/app/watchlist', '/app/basket', '/app/signals']
 
 export const isCurrent = (item: NavItem, path: string) =>
   item.href === '/app' ? path === '/app' || path === '/app/'
+  : item.href === '/app/paper' ? path.startsWith('/app/paper') || path.startsWith('/app/orders')
   : item.href === '/app/stocks' ? STOCK_PAGES.some((p) => path.startsWith(p))
   : path.startsWith(item.href)

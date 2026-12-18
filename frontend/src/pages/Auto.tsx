@@ -1,0 +1,253 @@
+import { useEffect, useState } from 'react'
+import { Banner } from '@astryxdesign/core/Banner'
+import { Button } from '@astryxdesign/core/Button'
+import { Card } from '@astryxdesign/core/Card'
+import { Heading } from '@astryxdesign/core/Heading'
+import { Stack } from '@astryxdesign/core/Stack'
+import { Table } from '@astryxdesign/core/Table'
+import { Text } from '@astryxdesign/core/Text'
+import { apiGet, apiPost, type V } from '../api'
+import { won } from '../format'
+
+const field: React.CSSProperties = { padding: '10px 12px', fontSize: 16, width: '100%', boxSizing: 'border-box',
+  border: '1px solid var(--color-border-secondary, #d1d5db)', borderRadius: 8 }
+const kst = (iso: string) => iso.slice(5, 19).replace('T', ' ')
+
+function Check({ checked, onChange, children, disabled }: { checked: boolean; onChange: (b: boolean) => void; children: React.ReactNode; disabled?: boolean }) {
+  return <label style={{ display: 'block' }}><input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} /> {children}</label>
+}
+const Note = ({ children }: { children: React.ReactNode }) => <Text type="supporting" color="secondary">{children}</Text>
+
+function Log({ title, rows, empty }: { title: string; rows: V[]; empty: string }) {
+  return (
+    <Stack gap={2}>
+      <Heading level={3}>{title}</Heading>
+      <Table data={rows.map((r, i) => ({ ...r, id: String(i) }))} idKey="id" density="compact"
+        emptyState={<Text color="secondary">{empty}</Text>}
+        columns={[{ key: 't', header: '시각', renderCell: (r: V) => <Text>{kst(r.at)}</Text> },
+                  { key: 'n', header: '종목', renderCell: (r: V) => <Text>{r.name}</Text> },
+                  { key: 'x', header: '내용', renderCell: (r: V) => <Text color="secondary">{r.label} · {r.text}</Text> }]} />
+    </Stack>
+  )
+}
+
+function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; flash?: string; reload: () => void; askConfirm: (c: V) => void }) {
+  const s = v.autosell.settings
+  const [f, setF] = useState({ master: !!s.master, trailing: !!s.trailing, dead_cross: !!s.dead_cross, holding: !!s.holding,
+    trail_percent: String(s.trail_percent), hold_days: String(s.hold_days) })
+  const [syms, setSyms] = useState<Record<string, boolean>>(Object.fromEntries((v.autosell.holdings ?? []).map((h: V) => [h.symbol, h.on])))
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const save = async () => {
+    setBusy(true); setErr(null)
+    const fields: Record<string, string | true | undefined> = { trail_percent: f.trail_percent, hold_days: f.hold_days }
+    for (const k of ['master', 'trailing', 'dead_cross', 'holding'] as const) if (f[k]) fields[k] = true
+    for (const [sym, on] of Object.entries(syms)) if (on) fields[`symbol_${sym}`] = true
+    const r = await apiPost('/api/auto/sell', fields)
+    setBusy(false)
+    if (r.body?.redirect) reload()
+    else if (r.body?.view === 'auto_confirm.html') askConfirm(r.body)
+    else setErr(r.body?.sell_error ?? r.body?.error ?? '저장하지 못했습니다')
+  }
+  return (
+    <Card><Stack gap={3}>
+      <Heading level={2}>자동 매도</Heading>
+      <Note>처음에는 모두 꺼져 있습니다. 전체, 규칙, 종목을 모두 켜야 동작합니다. 손절·익절은 지금처럼 항상 따로 걸립니다. Mac과 앱이 켜져 있을 때만 동작하며 정규장에서 시장가로 팝니다.</Note>
+      {flash === 'sell' && <Banner status="success" title="자동 매도 설정을 저장했습니다." />}
+      {err && <Banner status="error" title={err} />}
+      {v.autosell.error && <Banner status="error" title={v.autosell.error} />}
+      {off && <Banner status="warning" title="매매 엔진이 없어 지금은 바꿀 수 없습니다." />}
+      <Check disabled={off} checked={f.master} onChange={(b) => setF({ ...f, master: b })}><b>자동 매도 전체 켜기</b></Check>
+      <Check disabled={off} checked={f.trailing} onChange={(b) => setF({ ...f, trailing: b })}>트레일링 스탑</Check>
+      <Note>켠 뒤 본 최고가에서 몇 % 내리면 팔까요 (2~15). 익절 비율은 계속 적용되므로 익절가에 닿기 전까지만 의미가 있습니다.</Note>
+      <input style={field} inputMode="decimal" disabled={off} value={f.trail_percent} onChange={(e) => setF({ ...f, trail_percent: e.target.value })} aria-label="트레일링 %" />
+      <Check disabled={off} checked={f.dead_cross} onChange={(b) => setF({ ...f, dead_cross: b })}>데드크로스</Check>
+      <Note>저장된 일봉의 5일선이 20일선 아래로 지나면 다음 거래일에 팝니다. 검증 안 됨.</Note>
+      <Check disabled={off} checked={f.holding} onChange={(b) => setF({ ...f, holding: b })}>보유 기간</Check>
+      <Note>산 날부터 몇 거래일 뒤에 팔까요 (1~60)</Note>
+      <input style={field} inputMode="numeric" disabled={off} value={f.hold_days} onChange={(e) => setF({ ...f, hold_days: e.target.value })} aria-label="보유 거래일" />
+      <Heading level={3}>적용할 종목</Heading>
+      {v.autosell.holdings === null ? <Text color="secondary">확인 불가</Text> : v.autosell.holdings.length === 0 ? <Text color="secondary">보유 종목이 없습니다</Text> : (
+        <>
+          {v.autosell.holdings.map((h: V) => (
+            <Check key={h.symbol} disabled={off} checked={!!syms[h.symbol]} onChange={(b) => setSyms({ ...syms, [h.symbol]: b })}>{h.name} <Text color="secondary">{h.symbol}</Text></Check>
+          ))}
+          <Note>켠 종목은 추가로 산 주식도 함께 팝니다(보유 기간은 처음 산 날부터 셉니다). 모두 팔았다가 다시 산 종목은 꺼진 상태가 됩니다.</Note>
+        </>
+      )}
+      <Button label="자동 매도 저장" variant="primary" isDisabled={off} isLoading={busy} onClick={save} />
+    </Stack></Card>
+  )
+}
+
+function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: string; reload: () => void }) {
+  const b = v.autobuy.settings
+  const [f, setF] = useState({ master: !!b.master, reserve: !!b.reserve, golden: !!b.golden, amount: String(b.amount) })
+  const [sym, setSym] = useState<string>(v.autobuy.basket[0]?.symbol ?? '')
+  const [qty, setQty] = useState('')
+  const [err, setErr] = useState<string | null>(null)
+  const act = async (fields: Record<string, string | true | undefined>) => {
+    setErr(null)
+    const r = await apiPost('/api/auto/buy', fields)
+    if (r.body?.redirect) reload(); else setErr(r.body?.buy_error ?? r.body?.error ?? '저장하지 못했습니다')
+  }
+  const save = () => act({ action: 'save', amount: f.amount, ...(f.master ? { master: true as const } : {}),
+    ...(f.reserve ? { reserve: true as const } : {}), ...(f.golden ? { golden: true as const } : {}) })
+  return (
+    <Card><Stack gap={3}>
+      <Heading level={2}>자동 매수</Heading>
+      <Note>처음에는 모두 꺼져 있습니다. 전체와 규칙을 모두 켜야 동작합니다. Mac과 앱이 켜져 있을 때만, 정규장에서 시장가로 삽니다. 산 것에는 손절·익절이 걸리고, 매수 한도·유의 종목 확인·비상 정지는 직접 살 때와 같습니다. 그날 하루만 시도하고 다음 날로 넘기지 않습니다.</Note>
+      {flash === 'buy' && <Banner status="success" title="자동 매수 설정을 저장했습니다." />}
+      {err && <Banner status="error" title={err} />}
+      {v.autobuy.error && <Banner status="error" title={v.autobuy.error} />}
+      {off && <Banner status="warning" title="매매 엔진이 없어 지금은 바꿀 수 없습니다." />}
+      <Check disabled={off} checked={f.master} onChange={(x) => setF({ ...f, master: x })}><b>자동 매수 전체 켜기</b></Check>
+      <Note>비상 정지를 켜면 꺼집니다. 정지를 해제해도 직접 다시 켜야 합니다.</Note>
+      <Check disabled={off} checked={f.reserve} onChange={(x) => setF({ ...f, reserve: x })}>예약 매수</Check>
+      <Note>아래에 예약한 종목을 예약일 장중에 한 번 삽니다.</Note>
+      <Check disabled={off} checked={f.golden} onChange={(x) => setF({ ...f, golden: x })}>골든크로스 <b>(검증 안 됨)</b></Check>
+      <Note>바구니 종목의 5일선이 20일선 위로 지나면 다음 거래일에 삽니다. 켠 뒤 처음 열리는 장부터, 이미 가진 종목은 빼고 삽니다.</Note>
+      <Banner status="warning" title="과거 시험이 나빴습니다."
+        description="2020-07~2022-07 국내 거래대금 상위 200종목, 500만 원 10종목: 손절 −6%·익절 +12%로 팔면 -40.4%, 데드크로스로 팔면 -31.7%, 같은 기간 KODEX200 보유는 +14.4%. 켜지 않기를 권합니다." />
+      <Note>골든크로스 1회 매수 금액(원)</Note>
+      <input style={field} inputMode="numeric" disabled={off} value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} aria-label="1회 매수 금액" />
+      <Button label="자동 매수 저장" variant="primary" isDisabled={off} onClick={save} />
+
+      <Heading level={3}>예약 매수</Heading>
+      {v.autobuy.reservations.length === 0 ? <Text color="secondary">예약이 없습니다</Text> : (
+        <>
+          {!(b.master && b.reserve) && <Banner status="warning" title="전체 켜기나 예약 매수가 꺼져 있어 지금 설정으로는 사지 않습니다." />}
+          {v.autobuy.reservations.map((r: V) => (
+            <Stack key={r.id} direction="horizontal" justify="between" align="center">
+              <Text>{r.name} {r.qty}주 <Text color="secondary">예약일 {r.day}</Text></Text>
+              <Button label="예약 취소" size="sm" isDisabled={off} onClick={() => act({ action: 'cancel', id: r.id })} />
+            </Stack>
+          ))}
+        </>
+      )}
+      {v.autobuy.basket.length === 0 ? <Note>바구니가 비어 있습니다. <a href="/app/basket">바구니</a>에 담은 종목만 예약할 수 있습니다.</Note> : (
+        <Stack gap={2}>
+          <select style={field} disabled={off} value={sym} onChange={(e) => setSym(e.target.value)} aria-label="예약할 종목">
+            {v.autobuy.basket.map((s: V) => <option key={s.symbol} value={s.symbol}>{s.name} ({s.symbol})</option>)}
+          </select>
+          <input style={field} inputMode="numeric" disabled={off} value={qty} onChange={(e) => setQty(e.target.value)} placeholder="수량(주)" aria-label="예약 수량" />
+          <Button label="다음 장에 예약" isDisabled={off} onClick={() => act({ action: 'reserve', symbol: sym, quantity: qty })} />
+        </Stack>
+      )}
+    </Stack></Card>
+  )
+}
+
+function Ratios({ v, flash, reload }: { v: V; flash?: string; reload: () => void }) {
+  const [stop, setStop] = useState<string>(v.stop_percent)
+  const [take, setTake] = useState<string>(v.take_percent)
+  const [err, setErr] = useState<string | null>(null)
+  const save = async () => {
+    setErr(null)
+    const r = await apiPost('/api/auto', { stop, take })
+    if (r.body?.redirect) reload(); else setErr(r.body?.error ?? '저장하지 못했습니다')
+  }
+  return (
+    <Card><Stack gap={3}>
+      <Heading level={2}>손절·익절 비율</Heading>
+      {v.unusable && <Banner status="error" title={v.unusable} />}
+      {flash === '1' && <Banner status="success" title="저장했습니다. 새로 사는 것부터 적용합니다." />}
+      {err && <Banner status="error" title={err} />}
+      <Note>새로 사는 것에만 적용합니다. 손절 1~10%, 익절 2~30%.</Note>
+      {v.live ? (
+        <>
+          <Note>손절(%)</Note><input style={field} inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} aria-label="손절 %" />
+          <Note>익절(%)</Note><input style={field} inputMode="decimal" value={take} onChange={(e) => setTake(e.target.value)} aria-label="익절 %" />
+          <Button label="저장" variant="primary" onClick={save} />
+        </>
+      ) : <Text>손절 <b>{v.stop_percent}%</b> · 익절 <b>{v.take_percent}%</b></Text>}
+    </Stack></Card>
+  )
+}
+
+export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }) {
+  const [v, setV] = useState<V>(null)
+  const [confirm, setConfirm] = useState<V>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const flash = new URLSearchParams(window.location.search).get('saved') ?? undefined
+  const load = () => apiGet('/api/auto').then((r) => setV(r.body))
+  useEffect(() => { if (state === 'ready') load() }, [state])
+
+  if (state !== 'ready') return <Stack padding={6}><Text color="secondary">{state === 'error' ? '서버에 연결하지 못했습니다.' : '확인하는 중입니다'}</Text></Stack>
+  if (!v) return <Stack padding={6}><Heading level={1}>자동 매매</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
+
+  if (confirm) {
+    const go = async () => {
+      setBusy(true); setErr(null)
+      const fields: Record<string, string | true | undefined> = { ...confirm.hidden, agreed: confirm.agreed }
+      const r = await apiPost('/api/auto/sell', fields)
+      setBusy(false)
+      if (r.body?.redirect) window.location.assign(`/app${r.body.redirect}`)
+      else setErr(r.body?.sell_error ?? r.body?.error ?? '저장하지 못했습니다')
+    }
+    return (
+      <Stack padding={6} gap={4}>
+        <Heading level={1}>자동 매도 확인</Heading>
+        <Card><Stack gap={3}>
+          <Heading level={2}>켜면 바로 팔립니다</Heading>
+          <Text>아래는 지금 이미 조건에 걸려 있어, 저장하면 정규장에서 곧바로 시장가로 팝니다(장이 닫혀 있으면 다음 정규장).</Text>
+          {confirm.rows.map((r: V, i: number) => <Text key={i} weight="semibold">{r.name} <Text color="secondary">{r.label}</Text></Text>)}
+          {err && <Banner status="error" title={err} />}
+          <Stack direction="horizontal" gap={2}>
+            <Button label="알겠습니다. 켜고 팝니다" variant="destructive" isLoading={busy} onClick={go} />
+            <Button label="취소" variant="ghost" onClick={() => setConfirm(null)} />
+          </Stack>
+        </Stack></Card>
+      </Stack>
+    )
+  }
+
+  const off = (key: 'autosell' | 'autobuy') => !(v.live && v[key].ready)
+  const reloadWith = (kind: string) => () => window.location.assign(`/app/auto?saved=${kind}`)
+  return (
+    <Stack padding={6} gap={5}>
+      <Heading level={1}>자동 매매</Heading>
+      {v.stop && <Banner status="error" title={`비상 정지 중: ${v.stop.reason}`} description="새 매수를 막았습니다. 해제는 Mac에서 uv run lab app resume 로만 합니다." />}
+      {v.note && <Banner status="error" title={v.note} />}
+      {v.ledger_error && <Banner status="error" title={v.ledger_error} />}
+      <SellRules v={v} off={off('autosell')} flash={flash} reload={reloadWith('sell')} askConfirm={setConfirm} />
+      <Log title="자동 매도 기록" rows={v.autosell.records} empty="자동 매도 기록이 없습니다" />
+      <BuyRules v={v} off={off('autobuy')} flash={flash} reload={reloadWith('buy')} />
+      <Log title="자동 매수 기록" rows={v.autobuy.records} empty="자동 매수 기록이 없습니다" />
+      <Ratios v={v} flash={flash} reload={reloadWith('1')} />
+      <Stack gap={2}>
+        <Heading level={3}>매수 한도(보기만)</Heading>
+        {v.limits.error ? <Banner status="error" title={v.limits.error} /> : (
+          <Text>총 투입 {won(v.limits.total_invested)} · 하루 매수 {won(v.limits.daily_buys)} · 보유 {v.limits.max_positions}종목 · 하루 손실 {won(v.limits.daily_loss)} · 1회 매수 {won(v.limits.per_order)}</Text>
+        )}
+        <Note>바꾸려면 Mac의 data/app/limits.json 파일을 고칩니다.</Note>
+      </Stack>
+      <Stack gap={2}>
+        <Heading level={3}>걸려 있는 보호 매도</Heading>
+        <Table data={(v.protections ?? []).map((p: V, i: number) => ({ ...p, id: String(i) }))} idKey="id" density="compact"
+          emptyState={<Text color="secondary">{v.protections === null ? '확인 불가' : '걸려 있는 보호 매도가 없습니다'}</Text>}
+          columns={[{ key: 'n', header: '종목', renderCell: (p: V) => <Text>{p.name} {p.record.quantity}주</Text> },
+                    { key: 't', header: '익절 감시', align: 'end', renderCell: (p: V) => <Text>{won(p.record.first.trigger_price)}</Text> },
+                    { key: 's', header: '손절 감시', align: 'end', renderCell: (p: V) => <Text>{won(p.record.second.trigger_price)}</Text> },
+                    { key: 'x', header: '상태', renderCell: (p: V) => <Text color="secondary">{p.record.status === 'ORDERED' ? '발동됨' : '감시 중'} · 만료 {p.record.expire_date}</Text> }]} />
+      </Stack>
+      <Stack gap={2}>
+        <Heading level={3}>사고 기록</Heading>
+        <Table data={(v.incidents ?? []).map((p: V, i: number) => ({ ...p, id: String(i) }))} idKey="id" density="compact"
+          emptyState={<Text color="secondary">{v.incidents === null ? '확인 불가' : '기록된 사고가 없습니다'}</Text>}
+          columns={[{ key: 't', header: '시각', renderCell: (i: V) => <Text>{kst(i.at)}</Text> },
+                    { key: 'l', header: '종류', renderCell: (i: V) => <Text>{i.label}</Text> },
+                    { key: 'd', header: '내용', renderCell: (i: V) => <Text color="secondary">{i.detail}</Text> }]} />
+      </Stack>
+      <Stack gap={2}>
+        <Heading level={3}>모든 동작 기록(최근 100건)</Heading>
+        <Table data={(v.events ?? []).map((p: V, i: number) => ({ ...p, id: String(i) }))} idKey="id" density="compact"
+          emptyState={<Text color="secondary">{v.events === null ? '확인 불가' : '기록이 없습니다'}</Text>}
+          columns={[{ key: 't', header: '시각', renderCell: (e: V) => <Text>{kst(e.at)}</Text> },
+                    { key: 'l', header: '동작', renderCell: (e: V) => <Text>{e.title}</Text> },
+                    { key: 'd', header: '내용', renderCell: (e: V) => <Text color="secondary">{e.name ?? ''}{e.name && e.text ? ' · ' : ''}{e.text}</Text> }]} />
+      </Stack>
+    </Stack>
+  )
+}

@@ -119,7 +119,7 @@ def test_an_amount_over_the_limit_in_a_changed_file_is_still_capped(world):
     bot = world.trader()
     on(world, bot)
     bot.step()
-    assert float(bot.ledger.state().positions[SYMBOLS[0]].cost) <= 500_000
+    assert float(bot.ledger.state().positions[SYMBOLS[0]].cost) <= 2_000_000
 
 
 def test_never_more_than_three_buys_a_day_even_from_a_changed_file(world):
@@ -289,7 +289,7 @@ def test_a_fake_claude_answer_goes_through_the_check_to_the_paper_broker(world, 
     answer = {"decisions": [
         {"symbol": SYMBOLS[2], "action": "buy", "amount_won": 300_000, "reason": "좋은 공시"},
         {"symbol": "999999", "action": "buy", "amount_won": 300_000, "reason": "환각"},
-        {"symbol": SYMBOLS[3], "action": "buy", "amount_won": 900_000, "reason": "과다"},
+        {"symbol": SYMBOLS[3], "action": "buy", "amount_won": 2_100_000, "reason": "과다"},
         {"symbol": SYMBOLS[4], "action": "sell", "reason": "공매도"},
         {"symbol": SYMBOLS[5], "action": "buy", "amount_won": 150_000, "reason": "둘째"}]}
 
@@ -309,7 +309,7 @@ def test_a_fake_claude_answer_goes_through_the_check_to_the_paper_broker(world, 
     assert float(state.positions[SYMBOLS[2]].cost) <= 300_000
     assert float(state.positions[SYMBOLS[5]].cost) <= 150_000
     log = " ".join(texts(bot))
-    assert "후보 밖" in log and "50만 원 초과" in log and "공매도" in log
+    assert "후보 밖" in log and "200만 원 초과" in log and "공매도" in log
 
 
 def test_a_failed_fake_claude_leaves_no_orders(world, monkeypatch):

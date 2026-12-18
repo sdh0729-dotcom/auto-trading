@@ -111,7 +111,7 @@ def test_buys_the_top_three_in_order_without_protection(world):
     state = bot.ledger.state()
     assert not state.protections
     for position in state.positions.values():
-        assert 489_000 < float(position.cost) <= 500_000
+        assert 489_000 < float(position.cost) <= 2_000_000
     assert account.load()[0].days[DAY.isoformat()] == "3종목 매수"
     assert len(texts(bot, "buy")) == 3
 
@@ -143,8 +143,8 @@ def test_permanent_reasons_move_down_the_ranking(world):
     a, b, c, d, e, f, g = SYMBOLS[:7]
     world.client.warnings[a] = ["INVESTMENT_WARNING"]
     world.restricted.add(b)
-    world.client.price[c] = 600_000
-    world.client.limits[c] = (400_000, 700_000)
+    world.client.price[c] = 2_500_000
+    world.client.limits[c] = (2_000_000, 3_000_000)
     world.client.price[d] = 13_000                          # at the upper limit
     bot = world.trader()
     world.on(bot)
@@ -193,6 +193,7 @@ def test_after_the_window_the_day_is_missed_and_not_made_up(world):
 
 def test_never_more_than_ten_names(world, monkeypatch):
     monkeypatch.setattr(trader, "DAILY_BUYS", 12)
+    monkeypatch.setattr(trader, "PER_NAME", 500_000)
     bot = world.trader()
     world.on(bot)
     bot.step()

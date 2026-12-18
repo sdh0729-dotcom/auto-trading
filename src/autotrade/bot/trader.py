@@ -30,7 +30,7 @@ from autotrade.app.paper.types import OrderRequest
 from autotrade.bot import account, paths
 
 MAX_POSITIONS = 10
-PER_NAME = 500_000                  # won spent on one position, commission included
+PER_NAME = 2_000_000                  # won spent on one position, commission included
 DAILY_BUYS = 3
 HOLD_DAYS = 20
 DRAWDOWN = 0.25

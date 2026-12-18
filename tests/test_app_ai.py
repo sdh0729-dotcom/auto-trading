@@ -154,7 +154,7 @@ def test_switched_on_it_buys_and_shows_it_without_touching_mine(env, web):
     web.app.state.ai["ai1"].step()
     one = ai(web)
     assert one["on"] is True and one["summary"]["sessions"] == 1
-    assert [(h["name"], h["quantity"]) for h in one["holdings"]] == [("삼성전자", 49)]
+    assert [(h["name"], h["quantity"]) for h in one["holdings"]] == [("삼성전자", 199)]
     assert not env.led.state().positions
     assert switch(web, "off").status_code == 200
     assert not account.load()[0].on

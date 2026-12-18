@@ -2,7 +2,7 @@
 
 It reads the plan `lab bot plan` stored for the previous session (Claude is not called here),
 and in the buying window sells what the plan sells, then buys what it buys, in its order, for
-at most the plan's amount and never more than 500,000 won, three names a day, ten held. Every
+at most the plan's amount and never more than 2,000,000 won, three names a day, ten held. Every
 limit is checked again here: the plan file is only a proposal that passed a first check.
 
 Two sales are the code's own and run in every step, switched on or not, after an emergency

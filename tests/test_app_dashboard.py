@@ -38,7 +38,7 @@ def test_a_bought_account_shows_value_holdings_and_trades(env, web, meta):
     assert ai1["on"] is True and ai1["sessions"] >= 1
     assert isinstance(ai1["value"], (int, float)) and ai1["rate"] is not None
     assert [h["name"] for h in ai1["holdings"]] == ["삼성전자"]
-    assert ai1["holdings"][0]["quantity"] == 49
+    assert ai1["holdings"][0]["quantity"] == 199
     assert ai1["trades"][0]["side"] == "BUY" and ai1["trades"][0]["name"] == "삼성전자"
     assert ai1["curve"] and ai1["curve"][-1]["v"] == ai1["value"]
     assert body["best"]["name"] == "ai1"

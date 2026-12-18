@@ -156,6 +156,16 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                           if not a.startswith(STOP_ALERT_PREFIX)]
                 questions = status_now["questions"] if engine is not None else []
         questions = [{**q, "name": _name(q["symbol"])} for q in questions]
+        if request.scope["path"].startswith("/api/"):
+            # the React app: the same handler and the same context, as data (what the template
+            # would have been given, without the form token and the chart pictures)
+            data = {k: v for k, v in context.items()
+                    if k not in ("csrf", "chart_day", "chart_min")}
+            return JSONResponse(
+                _plain({"ok": status < 400, "view": name, "live": engine is not None,
+                        "note": note, "alerts": alerts, "questions": questions,
+                        "stop": control.stop_info(), **data}),
+                status_code=status, headers={"Cache-Control": "no-store"})
         return page(request, name, status, tab=tab, logged_in=True, live=engine is not None,
                     note=note, alerts=alerts, questions=questions, stop=control.stop_info(),
                     side_labels=SIDE_LABELS, **context)
@@ -438,6 +448,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                             status_code=200 if result.ok else 500)
 
     # ------------------------------------------------------------ "지금 팔까요?" — keep
+    @app.post("/api/paper/answer")
     @app.post("/paper/answer")
     async def keep(request: Request):
         symbol = (await _fields(request)).get("symbol", "")
@@ -562,6 +573,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                                  for s in (basket_store.load() or [])]
         return render(request, "order.html", status, **context)
 
+    @app.get("/api/orders")
     @app.get("/orders")
     def orders(request: Request, symbol: str = "", side: str = "", q: str = ""):
         return order_page(request, symbol.strip().upper(), side=side, q=q.strip())
@@ -663,6 +675,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                           "수량을 줄이거나 수량을 비우고 금액만 넣어 주십시오")
         return order, estimate, quote
 
+    @app.post("/api/orders/review")
     @app.post("/orders/review")
     async def review(request: Request):
         fields = await _fields(request)
@@ -730,6 +743,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         with lock:
             results[handle] = outcome
 
+    @app.post("/api/orders/confirm")
     @app.post("/orders/confirm")
     async def confirm(request: Request):
         token = (await _fields(request)).get("token", "")
@@ -739,6 +753,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         await run_in_threadpool(confirm_once, token, handle)
         return result_redirect(handle)
 
+    @app.get("/api/orders/result/{handle}")
     @app.get("/orders/result/{handle}")
     def result(request: Request, handle: str):
         with lock:
@@ -763,6 +778,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                       refresh=running, done=order, ledger_error=broken,
                       stock_name=_name(order.symbol) if order is not None else None)
 
+    @app.post("/api/orders/cancel")
     @app.post("/orders/cancel")
     async def cancel(request: Request):
         order_id = (await _fields(request)).get("order_id", "")
@@ -865,11 +881,13 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                       sell_error=sell_error, sell_saved=sell_saved,
                       autobuy=autobuy_view(), buy_error=buy_error, buy_saved=buy_saved)
 
+    @app.get("/api/auto")
     @app.get("/auto")
     def auto(request: Request, saved: str = ""):
         return auto_page(request, saved=saved == "1", sell_saved=saved == "sell",
                          buy_saved=saved == "buy")
 
+    @app.post("/api/auto")
     @app.post("/auto")
     async def save_ratios(request: Request):
         fields = await _fields(request)
@@ -890,6 +908,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
 
         return await run_in_threadpool(run)
 
+    @app.post("/api/auto/sell")
     @app.post("/auto/sell")
     async def save_sell_rules(request: Request):
         fields = await _fields(request)
@@ -928,6 +947,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
 
         return await run_in_threadpool(run)
 
+    @app.post("/api/auto/buy")
     @app.post("/auto/buy")
     async def save_buy_rules(request: Request):
         fields = await _fields(request)

@@ -318,6 +318,11 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                 response = await without_token(request)
             if response is None:
                 response = await call_next(request)
+                if (request.scope["path"].startswith("/api/") and response.status_code == 303
+                        and "location" in response.headers):
+                    # the React app follows a redirect itself: say where, as data
+                    response = JSONResponse({"ok": True, "redirect": response.headers["location"]},
+                                            headers={"Cache-Control": "no-store"})
         except Exception as e:
             # only the type: a message or traceback could carry account data
             log.error("request failed: %s", type(e).__name__)

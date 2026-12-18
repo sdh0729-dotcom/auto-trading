@@ -364,7 +364,9 @@ POSTS = {"/orders/review", "/orders/confirm", "/orders/cancel", "/paper/stop",
          "/paper/answer", "/auto", "/auto/sell", "/auto/buy",
          "/basket", "/ai/switch", "/stocks/{symbol}/summary", "/watchlist",
          # the React app's JSON twins: same guard (form body + csrf), same functions behind
-         "/api/ai/switch", "/api/watchlist", "/api/basket", "/api/paper/stop"}
+         "/api/ai/switch", "/api/watchlist", "/api/basket", "/api/paper/stop",
+         "/api/orders/review", "/api/orders/confirm", "/api/orders/cancel", "/api/paper/answer",
+         "/api/auto", "/api/auto/sell", "/api/auto/buy"}
 
 
 def test_the_state_changing_routes_are_these_and_none_releases_the_stop(web):

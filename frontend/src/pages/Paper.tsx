@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
-import { Card } from '@astryxdesign/core/Card'
-import { Grid } from '@astryxdesign/core/Grid'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
@@ -21,11 +19,11 @@ const stateText = (h: NonNullable<PaperData['holdings']>[number]) =>
 
 function Kpi({ label, value, color, sub }: { label: string; value: string; color?: string; sub?: string }) {
   return (
-    <Card><Stack gap={1}>
-      <Text type="supporting" color="secondary">{label}</Text>
-      <Text size="2xl" weight="bold"><span style={{ color }}>{value}</span></Text>
-      {sub && <Text type="supporting" color="secondary">{sub}</Text>}
-    </Stack></Card>
+    <div className="kpi">
+      <div className="kpi-label">{label}</div>
+      <div className="kpi-value" style={{ color }}>{value}</div>
+      {sub && <div className="kpi-sub" style={{ color }}>{sub}</div>}
+    </div>
   )
 }
 
@@ -73,13 +71,13 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
     else setActionErr(r.body?.error ?? '취소하지 못했습니다')
   }
 
-  if (review) return <Stack padding={6} gap={4}><Heading level={1}>모의 계좌</Heading><Confirm view={review} onBack={() => setReview(null)} /></Stack>
-  if (state === 'error' || failed) return <Stack padding={6}><Heading level={1}>모의 계좌</Heading><Text color="secondary">서버에 연결하지 못했습니다. 잠시 뒤 다시 열어 주십시오.</Text></Stack>
-  if (!d) return <Stack padding={6}><Heading level={1}>모의 계좌</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
+  if (review) return <Stack className="pg" gap={4}><Heading level={1}>모의 계좌</Heading><Confirm view={review} onBack={() => setReview(null)} /></Stack>
+  if (state === 'error' || failed) return <Stack className="pg"><Heading level={1}>모의 계좌</Heading><Text color="secondary">서버에 연결하지 못했습니다. 잠시 뒤 다시 열어 주십시오.</Text></Stack>
+  if (!d) return <Stack className="pg"><Heading level={1}>모의 계좌</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
   const s = d.summary
 
   return (
-    <Stack padding={6} gap={5}>
+    <Stack className="pg" gap={5}>
       <Stack direction="horizontal" justify="between" align="center" gap={3}>
         <Stack gap={1}>
           <Heading level={1}>모의 계좌</Heading>
@@ -113,15 +111,15 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
       {d.buying && <Text type="supporting" color="secondary">자동 매수 켜짐</Text>}
 
       {s && (
-        <Grid columns={{ minWidth: 150, max: 4 }} gap={4}>
+        <div className="kpis">
           <Kpi label="평가금액" value={won(s.value)} />
           <Kpi label="예수금" value={won(s.cash)} />
           <Kpi label="평가손익" value={signedWon(s.open_pnl)} color={tone(s.open_pnl)} sub={pct(s.open_rate)} />
           <Kpi label="오늘 손익" value={signedWon(s.pnl)} color={tone(s.pnl)} />
-        </Grid>
+        </div>
       )}
 
-      <Stack gap={2}>
+      <Stack gap={2} className="panel">
         <Heading level={2}>보유 종목{d.holdings ? ` (${d.holdings.length})` : ''}</Heading>
         <Table data={d.holdings ?? []} idKey="symbol" density="compact"
           emptyState={<Text color="secondary">{d.holdings === null ? '확인 불가' : '보유 종목이 없습니다'}</Text>}
@@ -139,7 +137,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
         <Text type="supporting" color="secondary">팔기·취소는 먼저 확인 화면이 나오고, 한 번 더 눌러야 보내집니다.</Text>
       </Stack>
 
-      <Stack gap={2}>
+      <Stack gap={2} className="panel">
         <Heading level={2}>미체결 주문{d.pending ? ` (${d.pending.length})` : ''}</Heading>
         <Table data={d.pending ?? []} idKey="id" density="compact"
           emptyState={<Text color="secondary">미체결 주문이 없습니다</Text>}
@@ -153,7 +151,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
       </Stack>
 
       {d.portfolio && d.holdings && d.holdings.length > 0 && (
-        <Stack gap={2}>
+        <Stack gap={2} className="panel">
           <Heading level={2}>포트폴리오 평가</Heading>
           <Text>총 평가손익(가격 기준) <span style={{ color: tone(d.portfolio.total_pnl) }}>{signedWon(d.portfolio.total_pnl)} {d.portfolio.total_rate != null && `(${pct(d.portfolio.total_rate)})`}</span></Text>
           <Text color="secondary">업종 비중: {d.portfolio.sectors.map((x) => `${x.name} ${x.weight}%`).join(' · ')} · 현금 {d.portfolio.cash_weight}%</Text>
@@ -161,7 +159,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
         </Stack>
       )}
 
-      <Stack gap={2}>
+      <Stack gap={2} className="panel">
         <Heading level={2}>오늘 모의 체결</Heading>
         <Table data={(d.fills ?? []).map((f, i) => ({ ...f, id: String(i) }))} idKey="id" density="compact"
           emptyState={<Text color="secondary">오늘 체결된 내역이 없습니다</Text>}
@@ -176,7 +174,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
       </Stack>
 
       {d.usage && (
-        <Stack gap={2}>
+        <Stack gap={2} className="panel">
           <Heading level={2}>한도 사용</Heading>
           {d.usage.error ? <Banner status="error" title={d.usage.error} /> : d.usage.limits && (
             <Table data={[
@@ -195,8 +193,8 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
         </Stack>
       )}
 
-      <Card>
-        <Stack gap={2}>
+      <div className="panel">
+        <Stack gap={2} className="panel">
           <Heading level={3}>주문과 자동 매매</Heading>
           <Text color="secondary">주문은 확인 화면(수수료·예상 금액·한도 확인)을 거쳐 한 번 더 눌러야 보내집니다.</Text>
           <Stack direction="horizontal" gap={2} wrap="wrap">
@@ -204,7 +202,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
             <Button label="자동 매매 설정" onClick={() => window.location.assign('/app/auto')} />
           </Stack>
         </Stack>
-      </Card>
+      </div>
     </Stack>
   )
 }

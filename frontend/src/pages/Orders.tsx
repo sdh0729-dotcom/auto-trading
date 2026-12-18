@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
-import { Card } from '@astryxdesign/core/Card'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
@@ -35,7 +34,7 @@ function Result({ handle }: { handle: string }) {
   if (!v) return <Text color="secondary">불러오는 중입니다</Text>
   const d = v.done
   return (
-    <Card><Stack gap={3}>
+    <div className="panel"><Stack gap={3}>
       <Heading level={2}>주문 결과</Heading>
       <Banner status={v.ok ? 'success' : 'error'} title={v.text} />
       {d && (
@@ -50,14 +49,14 @@ function Result({ handle }: { handle: string }) {
         <Button label="모의 계좌" variant="primary" onClick={() => window.location.assign('/app/paper')} />
         <Button label="주문 화면" onClick={() => window.location.assign('/app/orders')} />
       </Stack>
-    </Stack></Card>
+    </Stack></div>
   )
 }
 
 function Picker({ v, q, setQ }: { v: V; q: string; setQ: (s: string) => void }) {
   const [text, setText] = useState(q)
   return (
-    <Stack gap={4}>
+    <Stack gap={4} className="panel">
       <Heading level={2}>어떤 종목을 살까요?</Heading>
       {v.unknown_symbol && <Banner status="error" title="종목을 찾을 수 없습니다. 이름이나 코드로 다시 찾아 주십시오" />}
       {v.stock?.delisted && <Banner status="error" title="상장폐지된 종목은 주문할 수 없습니다" />}
@@ -115,7 +114,7 @@ function Form({ v, onReview }: { v: V; onReview: (r: V) => void }) {
   const radio = (name: string, val: string, cur: string, set: (s: string) => void, label: string) =>
     <label style={{ marginRight: 16 }}><input type="radio" name={name} checked={cur === val} onChange={() => set(val)} /> {label}</label>
   return (
-    <Card>
+    <div className="panel">
       <form onSubmit={submit}><Stack gap={3}>
         <Heading level={2}>모의 주문</Heading>
         <div>{radio('side', 'BUY', side, setSide, '매수')}{radio('side', 'SELL', side, setSide, '매도')}</div>
@@ -149,14 +148,14 @@ function Form({ v, onReview }: { v: V; onReview: (r: V) => void }) {
         <Button label="주문 확인" type="submit" variant="primary" isLoading={busy} />
         <Text type="supporting" color="secondary">확인 화면에서 수수료와 예상 금액을 한 번 더 보고 주문합니다.</Text>
       </Stack></form>
-    </Card>
+    </div>
   )
 }
 
 function Quote({ v }: { v: V }) {
   const m = v.market
   return (
-    <Card><Stack gap={2}>
+    <div className="panel"><Stack gap={2}>
       <Text weight="semibold" size="lg">{v.stock.name} <Text color="secondary">{v.stock.symbol}</Text></Text>
       <Text size="3xl" weight="bold">{m.price == null ? '현재가 확인 불가' : won(m.price)}</Text>
       <span style={{ color: tone(m.change) }}>전일 대비 {signedWon(m.change)} ({pct(m.rate)})</span>
@@ -170,7 +169,7 @@ function Quote({ v }: { v: V }) {
       {v.holding && <>
         <Fig label={`내 보유 ${v.holding.qty}주`}>평균 {won(v.holding.avg)}</Fig>
         <Fig label="평가 손익(비용 반영)" color={tone(v.holding.pnl)}>{signedWon(v.holding.pnl)}</Fig></>}
-    </Stack></Card>
+    </Stack></div>
   )
 }
 
@@ -196,9 +195,9 @@ export default function Orders({ state }: { state: 'loading' | 'ready' | 'error'
     else setCancelErr(r.body?.error ?? '취소하지 못했습니다')
   }
 
-  if (state !== 'ready') return <Stack padding={6}><Text color="secondary">{state === 'error' ? '서버에 연결하지 못했습니다.' : '확인하는 중입니다'}</Text></Stack>
+  if (state !== 'ready') return <Stack className="pg"><Text color="secondary">{state === 'error' ? '서버에 연결하지 못했습니다.' : '확인하는 중입니다'}</Text></Stack>
   return (
-    <Stack padding={6} gap={5}>
+    <Stack className="pg" gap={5}>
       <Heading level={1}>모의 주문</Heading>
       {handle ? <Result handle={handle} /> : !v ? <Text color="secondary">불러오는 중입니다</Text> : (
         <>
@@ -215,7 +214,7 @@ export default function Orders({ state }: { state: 'loading' | 'ready' | 'error'
             </>
           )}
           {!review && (
-            <Stack gap={2}>
+            <Stack gap={2} className="panel">
               <Heading level={3}>미체결 주문</Heading>
               <Table data={v.pending ?? []} idKey="id" density="compact"
                 emptyState={<Text color="secondary">{v.pending === null ? '확인 불가' : '미체결 주문이 없습니다'}</Text>}

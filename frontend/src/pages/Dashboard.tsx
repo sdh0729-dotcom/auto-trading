@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Badge } from '@astryxdesign/core/Badge'
-import { Card } from '@astryxdesign/core/Card'
 import { Heading } from '@astryxdesign/core/Heading'
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { Stack } from '@astryxdesign/core/Stack'
@@ -37,11 +36,11 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
   }).filter((s) => s.points.length > 0), [accounts, period])
 
   if (state === 'error' || failed) {
-    return <Stack padding={6}><Heading level={1}>성적</Heading>
+    return <Stack className="pg"><Heading level={1}>성적</Heading>
       <Text color="secondary">서버에 연결하지 못했습니다. 잠시 뒤 다시 열어 주십시오.</Text></Stack>
   }
   if (!data) {
-    return <Stack padding={6}><Heading level={1}>성적</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
+    return <Stack className="pg"><Heading level={1}>성적</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
   }
 
   const started = accounts.filter((a) => a.curve.length > 0)
@@ -60,7 +59,7 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
   const judged = Math.max(0, ...accounts.map((a) => a.sessions))
 
   return (
-    <Stack padding={6} gap={6} className="page">
+    <Stack gap={6} className="pg">
       <Stack gap={1}>
         <Heading level={1}>성적</Heading>
         <Text type="supporting" color="secondary">
@@ -86,9 +85,9 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
         </div>
       </div>
 
-      <Card>
+      <div className="panel">
         <Stack gap={3}>
-          <Stack direction="horizontal" justify="between" align="center">
+          <Stack direction="horizontal" justify="between" align="center" wrap="wrap" gap={2}>
             <Heading level={2}>수익률 추이</Heading>
             <SegmentedControl label="기간" value={period} onChange={setPeriod} size="sm">
               {PERIODS.map(([v, l]) => <SegmentedControlItem key={v} value={v} label={l} />)}
@@ -96,9 +95,9 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
           </Stack>
           <LineChart series={series} />
         </Stack>
-      </Card>
+      </div>
 
-      <Stack gap={3}>
+      <Stack gap={3} className="panel">
         <Heading level={2}>계좌 순위</Heading>
         <Table
           data={ranked} idKey="name" density="compact"
@@ -117,7 +116,7 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
         </Text>
       </Stack>
 
-      <Stack gap={3}>
+      <Stack gap={3} className="panel">
         <Heading level={2}>보유 종목</Heading>
         <SegmentedControl label="계좌 선택" value={current.name} onChange={setTab} size="sm">
           {accounts.map((a) => <SegmentedControlItem key={a.name} value={a.name} label={a.title.split(' ')[0]} />)}
@@ -136,7 +135,7 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
         />
       </Stack>
 
-      <Stack gap={3}>
+      <Stack gap={3} className="panel">
         <Heading level={2}>최근 체결</Heading>
         <Table
           data={trades.map((t, i) => ({ ...t, id: `${i}` }))} idKey="id" density="compact"

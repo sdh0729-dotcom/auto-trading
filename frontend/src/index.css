@@ -16,6 +16,14 @@ body { margin: 0; font-variant-numeric: tabular-nums; -webkit-font-smoothing: an
 }
 .page-pad-bottom { background: var(--color-background-body); min-height: 100%; }
 .page { max-width: 1240px; margin: 0 auto; }
+.pg { max-width: 1240px; margin: 0 auto; padding: 32px 32px 48px; box-sizing: border-box; }
+.panel { background: #fff; border-radius: 16px; padding: 20px 22px; min-width: 0; }
+.panel table { width: 100%; }
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.kpi { background: #fff; border-radius: 16px; padding: 16px 18px; min-width: 0; }
+.kpi .kpi-label { font-size: 13.5px; color: #6b7280; }
+.kpi .kpi-value { font-size: clamp(20px, 2.4vw, 28px); font-weight: 700; letter-spacing: -0.02em; margin-top: 4px; overflow-wrap: anywhere; }
+.kpi .kpi-sub { font-size: 14px; font-weight: 600; margin-top: 2px; }
 .hero {
   background: var(--brand); color: #fff; border-radius: 20px; padding: 28px 32px;
   display: flex; flex-wrap: wrap; gap: 24px 48px; align-items: flex-end; justify-content: space-between;
@@ -56,6 +64,20 @@ body { margin: 0; font-variant-numeric: tabular-nums; -webkit-font-smoothing: an
 .paper-notes p { margin: 4px 0; }
 
 @media (max-width: 767px) {
+  .pg { padding: 18px 12px 28px; }
+  .panel { padding: 16px 14px; border-radius: 14px; }
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .kpi { padding: 14px; border-radius: 14px; }
   table th, table td { white-space: nowrap; }
-  .page table { display: block; overflow-x: auto; max-width: 100%; }
+  .panel { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .panel table { min-width: max-content; }
+  .pg h1 { font-size: 26px; }
+  .pg input, .pg select, .pg textarea { max-width: 100%; box-sizing: border-box; }
 }
+/* long Korean sentences never push the page wider than the screen */
+.pg { word-break: keep-all; overflow-wrap: break-word; }
+.pg > * { min-width: 0; }
+
+.pg input[type='checkbox'] { width: 20px; height: 20px; accent-color: #14213d; vertical-align: middle; }
+
+.panel th, .panel td { overflow: visible !important; text-overflow: clip !important; }

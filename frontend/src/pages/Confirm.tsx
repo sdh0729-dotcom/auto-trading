@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
-import { Card } from '@astryxdesign/core/Card'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Text } from '@astryxdesign/core/Text'
@@ -33,7 +32,7 @@ export default function Confirm({ view, onBack }: { view: V; onBack: () => void 
   if (view.kind === 'cancel') {
     const c = view.cancelled
     return (
-      <Card><Stack gap={3}>
+      <div className="panel"><Stack gap={3}>
         <Heading level={2}>보호 매도 취소 확인</Heading>
         <Text weight="semibold">{view.stock_name} <Text color="secondary">{c.symbol}</Text></Text>
         <Text>매도 {c.remaining}주 · 지정가 {won(c.price)}</Text>
@@ -44,14 +43,14 @@ export default function Confirm({ view, onBack }: { view: V; onBack: () => void 
           <Button label="보호 매도 주문 취소하기" variant="destructive" isLoading={busy} onClick={send} />
           <Button label="돌아가기" variant="ghost" onClick={onBack} />
         </Stack>
-      </Stack></Card>
+      </Stack></div>
     )
   }
 
   const o = view.order, e = view.estimate
   const buy = o.side === 'BUY'
   return (
-    <Card><Stack gap={3}>
+    <div className="panel"><Stack gap={3}>
       <Heading level={2}>모의 {SIDE[o.side]} 확인</Heading>
       <Text weight="semibold">{view.stock_name} <Text color="secondary">{o.symbol}</Text></Text>
       <Line label="주문 방식">{o.order_type === 'LIMIT' ? '지정가' : '시장가'}</Line>
@@ -81,6 +80,6 @@ export default function Confirm({ view, onBack }: { view: V; onBack: () => void 
         <Button label={`모의 ${SIDE[o.side]} 보내기`} variant={buy ? 'primary' : 'destructive'} isLoading={busy} onClick={send} />
         <Button label="돌아가기" variant="ghost" onClick={onBack} />
       </Stack>
-    </Stack></Card>
+    </Stack></div>
   )
 }

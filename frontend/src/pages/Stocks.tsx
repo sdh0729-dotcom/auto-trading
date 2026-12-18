@@ -43,7 +43,7 @@ function Search({ rank, board, q }: { rank: string; board: string; q: string }) 
       <form onSubmit={(e) => { e.preventDefault(); go({ q: text.trim() }) }}>
         <Stack direction="horizontal" gap={2}>
           <input value={text} onChange={(e) => setText(e.target.value)} maxLength={40} aria-label="종목 이름 또는 코드"
-            placeholder="종목 이름 또는 코드 (예: 삼성전자, 005930)" autoComplete="off"
+            placeholder="종목 이름 또는 코드" autoComplete="off"
             style={{ flex: 1, padding: '10px 12px', fontSize: 16, border: '1px solid var(--color-border-secondary, #d1d5db)', borderRadius: 8 }} />
           <Button label="검색" type="submit" variant="primary" />
         </Stack>
@@ -159,17 +159,19 @@ function Board() {
 
 export default function Stocks({ state, tab }: { state: 'loading' | 'ready' | 'error'; tab: string }) {
   const params = new URLSearchParams(window.location.search)
-  if (state === 'error') return <Stack padding={6}><Text color="secondary">서버에 연결하지 못했습니다.</Text></Stack>
-  if (state === 'loading') return <Stack padding={6}><Text color="secondary">확인하는 중입니다</Text></Stack>
+  if (state === 'error') return <Stack className="pg"><Text color="secondary">서버에 연결하지 못했습니다.</Text></Stack>
+  if (state === 'loading') return <Stack className="pg"><Text color="secondary">확인하는 중입니다</Text></Stack>
   return (
-    <Stack padding={6} gap={5}>
+    <Stack className="pg" gap={5}>
       <Heading level={1}>종목</Heading>
       <SegmentedControl label="종목 메뉴" value={tab} onChange={(v) => window.location.assign(v === 'stocks' ? '/app/stocks' : `/app/${v}`)}>
         {TABS.map(([v, l]) => <SegmentedControlItem key={v} value={v} label={l} />)}
       </SegmentedControl>
+      <div className="panel">
       {tab === 'stocks' && <Search rank={params.get('rank') ?? 'cap'} board={params.get('board') ?? ''} q={params.get('q') ?? ''} />}
       {(tab === 'watchlist' || tab === 'basket') && <Lists list={tab} />}
       {tab === 'signals' && <Board />}
+      </div>
     </Stack>
   )
 }

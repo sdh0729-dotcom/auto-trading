@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
-import { Card } from '@astryxdesign/core/Card'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
@@ -20,7 +19,7 @@ const Note = ({ children }: { children: React.ReactNode }) => <Text type="suppor
 
 function Log({ title, rows, empty }: { title: string; rows: V[]; empty: string }) {
   return (
-    <Stack gap={2}>
+    <Stack gap={2} className="panel">
       <Heading level={3}>{title}</Heading>
       <Table data={rows.map((r, i) => ({ ...r, id: String(i) }))} idKey="id" density="compact"
         emptyState={<Text color="secondary">{empty}</Text>}
@@ -50,7 +49,7 @@ function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; 
     else setErr(r.body?.sell_error ?? r.body?.error ?? '저장하지 못했습니다')
   }
   return (
-    <Card><Stack gap={3}>
+    <div className="panel"><Stack gap={3}>
       <Heading level={2}>자동 매도</Heading>
       <Note>처음에는 모두 꺼져 있습니다. 전체, 규칙, 종목을 모두 켜야 동작합니다. 손절·익절은 지금처럼 항상 따로 걸립니다. Mac과 앱이 켜져 있을 때만 동작하며 정규장에서 시장가로 팝니다.</Note>
       {flash === 'sell' && <Banner status="success" title="자동 매도 설정을 저장했습니다." />}
@@ -76,7 +75,7 @@ function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; 
         </>
       )}
       <Button label="자동 매도 저장" variant="primary" isDisabled={off} isLoading={busy} onClick={save} />
-    </Stack></Card>
+    </Stack></div>
   )
 }
 
@@ -94,7 +93,7 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
   const save = () => act({ action: 'save', amount: f.amount, ...(f.master ? { master: true as const } : {}),
     ...(f.reserve ? { reserve: true as const } : {}), ...(f.golden ? { golden: true as const } : {}) })
   return (
-    <Card><Stack gap={3}>
+    <div className="panel"><Stack gap={3}>
       <Heading level={2}>자동 매수</Heading>
       <Note>처음에는 모두 꺼져 있습니다. 전체와 규칙을 모두 켜야 동작합니다. Mac과 앱이 켜져 있을 때만, 정규장에서 시장가로 삽니다. 산 것에는 손절·익절이 걸리고, 매수 한도·유의 종목 확인·비상 정지는 직접 살 때와 같습니다. 그날 하루만 시도하고 다음 날로 넘기지 않습니다.</Note>
       {flash === 'buy' && <Banner status="success" title="자동 매수 설정을 저장했습니다." />}
@@ -134,7 +133,7 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
           <Button label="다음 장에 예약" isDisabled={off} onClick={() => act({ action: 'reserve', symbol: sym, quantity: qty })} />
         </Stack>
       )}
-    </Stack></Card>
+    </Stack></div>
   )
 }
 
@@ -148,7 +147,7 @@ function Ratios({ v, flash, reload }: { v: V; flash?: string; reload: () => void
     if (r.body?.redirect) reload(); else setErr(r.body?.error ?? '저장하지 못했습니다')
   }
   return (
-    <Card><Stack gap={3}>
+    <div className="panel"><Stack gap={3}>
       <Heading level={2}>손절·익절 비율</Heading>
       {v.unusable && <Banner status="error" title={v.unusable} />}
       {flash === '1' && <Banner status="success" title="저장했습니다. 새로 사는 것부터 적용합니다." />}
@@ -161,7 +160,7 @@ function Ratios({ v, flash, reload }: { v: V; flash?: string; reload: () => void
           <Button label="저장" variant="primary" onClick={save} />
         </>
       ) : <Text>손절 <b>{v.stop_percent}%</b> · 익절 <b>{v.take_percent}%</b></Text>}
-    </Stack></Card>
+    </Stack></div>
   )
 }
 
@@ -174,8 +173,8 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
   const load = () => apiGet('/api/auto').then((r) => setV(r.body))
   useEffect(() => { if (state === 'ready') load() }, [state])
 
-  if (state !== 'ready') return <Stack padding={6}><Text color="secondary">{state === 'error' ? '서버에 연결하지 못했습니다.' : '확인하는 중입니다'}</Text></Stack>
-  if (!v) return <Stack padding={6}><Heading level={1}>자동 매매</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
+  if (state !== 'ready') return <Stack className="pg"><Text color="secondary">{state === 'error' ? '서버에 연결하지 못했습니다.' : '확인하는 중입니다'}</Text></Stack>
+  if (!v) return <Stack className="pg"><Heading level={1}>자동 매매</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
 
   if (confirm) {
     const go = async () => {
@@ -187,9 +186,9 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
       else setErr(r.body?.sell_error ?? r.body?.error ?? '저장하지 못했습니다')
     }
     return (
-      <Stack padding={6} gap={4}>
+      <Stack className="pg" gap={4}>
         <Heading level={1}>자동 매도 확인</Heading>
-        <Card><Stack gap={3}>
+        <div className="panel"><Stack gap={3}>
           <Heading level={2}>켜면 바로 팔립니다</Heading>
           <Text>아래는 지금 이미 조건에 걸려 있어, 저장하면 정규장에서 곧바로 시장가로 팝니다(장이 닫혀 있으면 다음 정규장).</Text>
           {confirm.rows.map((r: V, i: number) => <Text key={i} weight="semibold">{r.name} <Text color="secondary">{r.label}</Text></Text>)}
@@ -198,7 +197,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
             <Button label="알겠습니다. 켜고 팝니다" variant="destructive" isLoading={busy} onClick={go} />
             <Button label="취소" variant="ghost" onClick={() => setConfirm(null)} />
           </Stack>
-        </Stack></Card>
+        </Stack></div>
       </Stack>
     )
   }
@@ -206,7 +205,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
   const off = (key: 'autosell' | 'autobuy') => !(v.live && v[key].ready)
   const reloadWith = (kind: string) => () => window.location.assign(`/app/auto?saved=${kind}`)
   return (
-    <Stack padding={6} gap={5}>
+    <Stack className="pg" gap={5}>
       <Heading level={1}>자동 매매</Heading>
       {v.stop && <Banner status="error" title={`비상 정지 중: ${v.stop.reason}`} description="새 매수를 막았습니다. 해제는 Mac에서 uv run lab app resume 로만 합니다." />}
       {v.note && <Banner status="error" title={v.note} />}
@@ -216,14 +215,14 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
       <BuyRules v={v} off={off('autobuy')} flash={flash} reload={reloadWith('buy')} />
       <Log title="자동 매수 기록" rows={v.autobuy.records} empty="자동 매수 기록이 없습니다" />
       <Ratios v={v} flash={flash} reload={reloadWith('1')} />
-      <Stack gap={2}>
+      <Stack gap={2} className="panel">
         <Heading level={3}>매수 한도(보기만)</Heading>
         {v.limits.error ? <Banner status="error" title={v.limits.error} /> : (
           <Text>총 투입 {won(v.limits.total_invested)} · 하루 매수 {won(v.limits.daily_buys)} · 보유 {v.limits.max_positions}종목 · 하루 손실 {won(v.limits.daily_loss)} · 1회 매수 {won(v.limits.per_order)}</Text>
         )}
         <Note>바꾸려면 Mac의 data/app/limits.json 파일을 고칩니다.</Note>
       </Stack>
-      <Stack gap={2}>
+      <Stack gap={2} className="panel">
         <Heading level={3}>걸려 있는 보호 매도</Heading>
         <Table data={(v.protections ?? []).map((p: V, i: number) => ({ ...p, id: String(i) }))} idKey="id" density="compact"
           emptyState={<Text color="secondary">{v.protections === null ? '확인 불가' : '걸려 있는 보호 매도가 없습니다'}</Text>}
@@ -232,7 +231,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
                     { key: 's', header: '손절 감시', align: 'end', renderCell: (p: V) => <Text>{won(p.record.second.trigger_price)}</Text> },
                     { key: 'x', header: '상태', renderCell: (p: V) => <Text color="secondary">{p.record.status === 'ORDERED' ? '발동됨' : '감시 중'} · 만료 {p.record.expire_date}</Text> }]} />
       </Stack>
-      <Stack gap={2}>
+      <Stack gap={2} className="panel">
         <Heading level={3}>사고 기록</Heading>
         <Table data={(v.incidents ?? []).map((p: V, i: number) => ({ ...p, id: String(i) }))} idKey="id" density="compact"
           emptyState={<Text color="secondary">{v.incidents === null ? '확인 불가' : '기록된 사고가 없습니다'}</Text>}
@@ -240,7 +239,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
                     { key: 'l', header: '종류', renderCell: (i: V) => <Text>{i.label}</Text> },
                     { key: 'd', header: '내용', renderCell: (i: V) => <Text color="secondary">{i.detail}</Text> }]} />
       </Stack>
-      <Stack gap={2}>
+      <Stack gap={2} className="panel">
         <Heading level={3}>모든 동작 기록(최근 100건)</Heading>
         <Table data={(v.events ?? []).map((p: V, i: number) => ({ ...p, id: String(i) }))} idKey="id" density="compact"
           emptyState={<Text color="secondary">{v.events === null ? '확인 불가' : '기록이 없습니다'}</Text>}

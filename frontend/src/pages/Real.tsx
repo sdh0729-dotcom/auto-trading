@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
-import { Card } from '@astryxdesign/core/Card'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
@@ -29,13 +28,13 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
     return () => window.clearInterval(t)
   }, [state])
 
-  if (state === 'error' || failed) return <Stack padding={6} className="page"><Heading level={1}>내 계좌</Heading><Banner status="error" title="서버에 연결하지 못했습니다" /></Stack>
-  if (!d) return <Stack padding={6} className="page"><Heading level={1}>내 계좌</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
+  if (state === 'error' || failed) return <Stack className="pg"><Heading level={1}>내 계좌</Heading><Banner status="error" title="서버에 연결하지 못했습니다" /></Stack>
+  if (!d) return <Stack className="pg"><Heading level={1}>내 계좌</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
 
   const s = d.snapshot, c = d.cards
   const up = (n: number | null | undefined) => (n == null || n === 0 ? '' : n > 0 ? 'up' : 'down')
   return (
-    <Stack padding={6} gap={6} className="page">
+    <Stack gap={6} className="pg">
       <Stack gap={1}>
         <Heading level={1}>내 계좌</Heading>
         <Text type="supporting" color="secondary">토스증권 실계좌 · 보기만 합니다(주문은 모의 계좌에서만 합니다)</Text>
@@ -60,7 +59,7 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
         </div>
       </div>
 
-      <Stack gap={3}>
+      <Stack gap={3} className="panel">
         <Heading level={2}>보유 종목{s?.holdings.length ? ` ${s.holdings.length}` : ''}</Heading>
         <Table data={s?.holdings ?? []} idKey="symbol" density="compact"
           emptyState={<Text color="secondary">{s ? '보유 종목이 없습니다' : '확인 불가'}</Text>}
@@ -75,7 +74,7 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
         {s?.usd_krw != null && <Text type="supporting" color="secondary">달러 금액은 1달러당 {s.usd_krw.toLocaleString('ko-KR', { minimumFractionDigits: 2 })}원으로 환산했습니다.</Text>}
       </Stack>
 
-      <Stack gap={3}>
+      <Stack gap={3} className="panel">
         <Heading level={2}>오늘 체결</Heading>
         {s === null || s.fills === null ? <Text color="secondary">확인 불가</Text> : (
           <Table data={s.fills.map((f: V, i: number) => ({ ...f, id: String(i) }))} idKey="id" density="compact"
@@ -90,14 +89,14 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
         )}
       </Stack>
 
-      <Card>
-        <Stack gap={3}>
+      <div className="panel">
+        <Stack gap={3} className="panel">
           <Heading level={2}>평가금액 추이 (입출금 포함)</Heading>
           {d.history.length >= 2
             ? <LineChart series={[{ key: 'real', label: '내 계좌', color: '#14213d', points: d.history }]} />
             : <Text color="secondary">기록이 이틀 이상 쌓이면 그래프가 표시됩니다.</Text>}
         </Stack>
-      </Card>
+      </div>
       <Text type="supporting" color="secondary">
         갱신 {s ? kst(s.taken_at).slice(11) : '–'} · 60초마다 자동으로 갱신합니다 · 수익을 보장하지 않는 도구입니다
       </Text>

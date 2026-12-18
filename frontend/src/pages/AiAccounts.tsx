@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
-import { Card } from '@astryxdesign/core/Card'
 import { Heading } from '@astryxdesign/core/Heading'
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { Stack } from '@astryxdesign/core/Stack'
@@ -49,7 +48,7 @@ function Detail({ a, stop, judgeAfter, reload }: {
   const canOn = a.ready && !stop
   return (
     <Stack gap={5}>
-      <Card>
+      <div className="panel">
         <Stack gap={3}>
           <Stack direction="horizontal" gap={3} align="center">
             <Heading level={2}>{a.title}</Heading>
@@ -77,11 +76,11 @@ function Detail({ a, stop, judgeAfter, reload }: {
             {a.on && <Button label="끄기" isDisabled={!a.ready || busy} isLoading={busy} onClick={() => flip('off')} />}
           </Stack>
         </Stack>
-      </Card>
+      </div>
 
       {m && (
-        <Card>
-          <Stack gap={2}>
+        <div className="panel">
+          <Stack gap={2} className="panel">
             <Heading level={3}>성과</Heading>
             <Line label="평가금액">{won(m.value)}</Line>
             <Line label="수익률"><span style={{ color: tone(m.rate) }}>{pct(m.rate)}</span></Line>
@@ -91,10 +90,10 @@ function Detail({ a, stop, judgeAfter, reload }: {
             <Line label="첫 매수 뒤">{m.sessions}거래일</Line>
             {m.sessions < judgeAfter && <Text type="supporting" color="secondary">{judgeAfter}거래일 전에는 성과를 판단하지 않습니다.</Text>}
           </Stack>
-        </Card>
+        </div>
       )}
 
-      <Stack gap={2}>
+      <Stack gap={2} className="panel">
         <Heading level={3}>보유 종목</Heading>
         <Table data={a.holdings ?? []} idKey="symbol" density="compact"
           emptyState={<Text color="secondary">보유 종목이 없습니다</Text>}
@@ -106,7 +105,7 @@ function Detail({ a, stop, judgeAfter, reload }: {
           ]} />
       </Stack>
 
-      <Stack gap={2}>
+      <Stack gap={2} className="panel">
         <Heading level={3}>판단 기록</Heading>
         <Table data={a.records.map((r, i) => ({ ...r, id: String(i) }))} idKey="id" density="compact"
           emptyState={<Text color="secondary">기록이 없습니다</Text>}
@@ -118,13 +117,13 @@ function Detail({ a, stop, judgeAfter, reload }: {
       </Stack>
 
       {a.missed.length > 0 && (
-        <Stack gap={2}>
+        <Stack gap={2} className="panel">
           <Heading level={3}>못 돈 날 ({a.missed.length})</Heading>
           {a.missed.map(([d, t]) => <Text key={d}>{d} <Text color="secondary">{t}</Text></Text>)}
         </Stack>
       )}
 
-      <Stack gap={2}>
+      <Stack gap={2} className="panel">
         <Heading level={3}>최근 거래</Heading>
         <Table data={(a.fills ?? []).map((f, i) => ({ ...f, id: String(i) }))} idKey="id" density="compact"
           emptyState={<Text color="secondary">아직 체결이 없습니다</Text>}
@@ -144,7 +143,7 @@ function Notes({ d }: { d: AiData }) {
   return (
     <Stack gap={5}>
       {d.pick && (
-        <Stack gap={2}>
+        <Stack gap={2} className="panel">
           <Heading level={3}>Claude의 선택 (AI-2)</Heading>
           <Text type="supporting" color="secondary">{d.pick.asof} 자료 기준 · {d.pick.picked_at}에 {d.pick.model}이 고름. 매수 추천이 아닙니다.</Text>
           {d.pick.buys.map((r) => <Text key={r.symbol}>{r.name} <Text color="secondary">{r.reason}</Text></Text>)}
@@ -152,7 +151,7 @@ function Notes({ d }: { d: AiData }) {
         </Stack>
       )}
       {d.plan && (
-        <Stack gap={2}>
+        <Stack gap={2} className="panel">
           <Heading level={3}>Claude의 계획 (AI-3)</Heading>
           <Text type="supporting" color="secondary">{d.plan.asof} 자료 기준 · {d.plan.planned_at}에 {d.plan.model}이 제안. 다음 거래일에 코드가 한도를 다시 확인해 냅니다. 매수 추천이 아닙니다.</Text>
           {d.plan.orders.map((r) => <Text key={r.symbol}>{r.action === 'buy' ? '매수' : '매도(전량)'} {r.name} <Text color="secondary">{r.reason}</Text></Text>)}
@@ -160,7 +159,7 @@ function Notes({ d }: { d: AiData }) {
         </Stack>
       )}
       {d.ranking && (
-        <Stack gap={2}>
+        <Stack gap={2} className="panel">
           <Heading level={3}>모델 상위 20</Heading>
           <Text type="supporting" color="secondary">{d.ranking.asof} 자료 기준. 매수 추천이 아닙니다.</Text>
           <Text>{d.ranking.top.map((r, i) => `${i + 1}. ${r.name}`).join('  ·  ')}</Text>
@@ -186,13 +185,13 @@ export default function AiAccounts({ state }: { state: 'loading' | 'ready' | 'er
   }, [state])
 
   if (state === 'error' || failed) {
-    return <Stack padding={6}><Heading level={1}>AI 계좌</Heading><Text color="secondary">서버에 연결하지 못했습니다. 잠시 뒤 다시 열어 주십시오.</Text></Stack>
+    return <Stack className="pg"><Heading level={1}>AI 계좌</Heading><Text color="secondary">서버에 연결하지 못했습니다. 잠시 뒤 다시 열어 주십시오.</Text></Stack>
   }
-  if (!data) return <Stack padding={6}><Heading level={1}>AI 계좌</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
+  if (!data) return <Stack className="pg"><Heading level={1}>AI 계좌</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
   const current = data.accounts.find((a) => a.name === tab) ?? data.accounts[0]
 
   return (
-    <Stack padding={6} gap={5}>
+    <Stack className="pg" gap={5}>
       <Stack gap={1}>
         <Heading level={1}>AI 계좌</Heading>
         <Text type="supporting" color="secondary">

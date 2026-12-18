@@ -9,7 +9,12 @@ body { margin: 0; font-variant-numeric: tabular-nums; -webkit-font-smoothing: an
 
 /* brand: navy ink on a cool light ground, white flat cards (no borders) */
 :root {
-  --color-background-body: #f2f4f8;
+  --color-background-body: #e9eef8;
+  --color-accent: #0f8f86;
+  --color-accent-muted: #d5f0ed;
+  --color-text-accent: #0b6f68;
+  --color-on-accent: #ffffff;
+  --color-background-inverted: #0f8f86;
   --color-background-card: #ffffff;
   --radius-container: 16px;
   --brand: #14213d;
@@ -81,3 +86,30 @@ body { margin: 0; font-variant-numeric: tabular-nums; -webkit-font-smoothing: an
 .pg input[type='checkbox'] { width: 20px; height: 20px; accent-color: #14213d; vertical-align: middle; }
 
 .panel th, .panel td { overflow: visible !important; text-overflow: clip !important; }
+
+/* ---- colour pass ---- */
+.page-pad-bottom { background: linear-gradient(180deg, #dfe8fa 0, #e9eef8 280px, #eef1f8 100%); }
+.pg h1 { color: #14213d; letter-spacing: -0.02em; }
+.panel { box-shadow: 0 1px 2px rgba(20,33,61,.05), 0 6px 18px rgba(30,60,120,.06); border-top: 3px solid var(--accent, #0f8f86); }
+.panel:nth-of-type(4n+2) { --accent: #4f7cff; }
+.panel:nth-of-type(4n+3) { --accent: #f2a03d; }
+.panel:nth-of-type(4n+4) { --accent: #8b6cf0; }
+.panel h2, .panel h3 { color: #14213d; }
+.panel thead th, .panel table th { background: #eef3fb; color: #3d4b69; font-weight: 600; }
+.panel thead th:first-child { border-radius: 10px 0 0 10px; }
+.panel thead th:last-child { border-radius: 0 10px 10px 0; }
+.panel tbody tr:nth-child(even) td { background: #f8faff; }
+.panel tbody tr:hover td { background: #eaf6f5; }
+.panel a { color: #0b6f68; font-weight: 600; text-decoration: none; }
+.panel a:hover { text-decoration: underline; }
+.kpi { border-left: 5px solid #4f7cff; background: linear-gradient(180deg, #f3f7ff, #fff 70%); box-shadow: 0 6px 18px rgba(30,60,120,.07); }
+.kpi:nth-child(2) { border-left-color: #0f8f86; background: linear-gradient(180deg, #eefaf8, #fff 70%); }
+.kpi:nth-child(3) { border-left-color: #f2a03d; background: linear-gradient(180deg, #fff6ea, #fff 70%); }
+.kpi:nth-child(4) { border-left-color: #8b6cf0; background: linear-gradient(180deg, #f5f1ff, #fff 70%); }
+.kpi .kpi-label { color: #4b5875; font-weight: 600; }
+.bottom-tabs a[aria-current='page'] { color: #0b6f68; }
+@media (max-width: 767px) { .panel { border-top-width: 3px; } }
+.hero { background: linear-gradient(135deg, #14213d 0%, #234a8f 60%, #0f8f86 135%); box-shadow: 0 10px 28px rgba(20,33,61,.22); }
+[aria-label='주요 메뉴'] { background: #f7f9fe; }
+[aria-label='주요 메뉴'] [aria-current='page'] { background: #d5f0ed !important; color: #0b6f68 !important; font-weight: 700; }
+[aria-label='주요 메뉴'] [aria-current='page'] svg { color: #0f8f86; }

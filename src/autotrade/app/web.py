@@ -25,7 +25,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from autotrade.app import (ai_web, basket, dashboard, stocks_api, filing_ai, history, market, paper_web, pie, security,
+from autotrade.app import (ai_web, basket, dashboard, stocks_api, filing_ai, history, home_api, market, paper_web, pie, security,
                            signals, stocks, tossview, watchlist)
 from autotrade.app.account import KST, LOADING, AccountCache
 from autotrade.app.charts import line_svg, mini_svg
@@ -559,6 +559,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     paper_web.register(app, page, clock)
     ai_web.register(app, page)
     dashboard.register(app)
+    home_api.register(app, clock=clock, real_cards=real_cards)
     stocks_api.register(app, view=view, toss_calls=toss_calls, clock=clock, ranks=RANKS,
                         volume_card=volume_card)
 

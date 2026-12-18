@@ -105,6 +105,7 @@ export type StockData = {
   closes: [string, number][] | null; toss_failed: boolean; session_note: string
   signal: Reading | null; signal_warning: string; in_basket: boolean; in_watchlist: boolean
   summaries: { title: string | null; filed_date: string | null; summary: { label: string; line: string } | null }[] | null
+  ai: { missing: number; can_ask: boolean; why: string; left: number } | null
   disclaimer: string
 }
 export type ListRow = Row & { price: number | null; change?: number | null }

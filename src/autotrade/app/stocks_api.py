@@ -91,7 +91,26 @@ def register(app: FastAPI, *, view, toss_calls, clock: Callable[[], float], rank
                 "summaries": None if filings is None else [
                     {"title": it.get("title"), "filed_date": it.get("filed_date"),
                      "summary": it.get("summary")} for it in filings["items"]],
+                "ai": None if filings is None else {k: filings[k] for k in
+                                                    ("missing", "can_ask", "why", "left")},
                 "disclaimer": filing_ai.DISCLAIMER})
+
+        return await run_in_threadpool(run)
+
+    @app.post("/api/stocks/{symbol}/summary")
+    async def api_summary(request: Request, symbol: str):
+        """The only place that may call Gemini: the button on the stock screen."""
+        def run():
+            exact = request.scope["path"] == f"/api/stocks/{symbol}/summary"
+            stock = stocks.detail(symbol, None) if exact else None
+            if stock is None or stock["filings"] is None:
+                return _json({"ok": False, "error": "종목을 찾을 수 없습니다"}, 404)
+            got = filing_ai.summarize_missing(stock["filings"], stock["name"], symbol,
+                                              now().date(), app.state.gemini_ask)
+            result = ("stopped" if got["stopped"] and not got["done"] and not got["failed"]
+                      else "fail" if got["failed"] else "ok")
+            return _json({"ok": True, "result": result, "done": got["done"],
+                          "failed": got["failed"]})
 
         return await run_in_threadpool(run)
 

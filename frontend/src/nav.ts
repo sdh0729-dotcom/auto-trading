@@ -1,5 +1,5 @@
 import {
-  ChartBarIcon, CpuChipIcon, MagnifyingGlassIcon, ArrowsRightLeftIcon, Cog6ToothIcon,
+  ChartBarIcon, BanknotesIcon, CpuChipIcon, MagnifyingGlassIcon, ArrowsRightLeftIcon, Cog6ToothIcon,
 } from '@heroicons/react/24/outline'
 
 export type NavItem = {
@@ -13,6 +13,7 @@ export type NavItem = {
 // The old pages keep their addresses until each one is moved (spec 2026-12-18-ui-redesign-design.md).
 export const NAV: NavItem[] = [
   { label: '성적', href: '/app', Icon: ChartBarIcon, migrated: true },
+  { label: '내 계좌', href: '/app/real', Icon: BanknotesIcon, migrated: true },
   { label: 'AI 계좌', href: '/app/ai', Icon: CpuChipIcon, migrated: true },
   { label: '종목', href: '/app/stocks', Icon: MagnifyingGlassIcon, migrated: true },
   { label: '모의 계좌', href: '/app/paper', Icon: ArrowsRightLeftIcon, migrated: true },

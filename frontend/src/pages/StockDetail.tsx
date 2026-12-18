@@ -7,7 +7,7 @@ import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
 import { Text } from '@astryxdesign/core/Text'
-import { changeList, getJson, type StockData } from '../api'
+import { apiPost, changeList, getJson, type StockData } from '../api'
 import { DOWN, UP, pct, signedWon, tone, won } from '../format'
 
 function PriceChart({ closes }: { closes: [string, number][] }) {
@@ -36,12 +36,21 @@ export default function StockDetail({ symbol }: { symbol: string }) {
   const [missing, setMissing] = useState(false)
   const [failed, setFailed] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [asking, setAsking] = useState(false)
+  const [askNote, setAskNote] = useState<string | null>(null)
   const load = () => getJson<StockData>(`/api/stocks/${encodeURIComponent(symbol)}`)
     .then((x) => { if (x === null) window.location.assign('/login'); else if (x === undefined) setMissing(true); else setD(x) })
     .catch(() => setFailed(true))
   useEffect(() => { load() }, [symbol])
   const toggle = async (list: 'watchlist' | 'basket', on: boolean) => {
     setErr(null); const why = await changeList(list, symbol, on ? 'remove' : 'add'); if (why) setErr(why); else load()
+  }
+  const ask = async () => {
+    setAsking(true); setAskNote(null)
+    const r = await apiPost(`/api/stocks/${encodeURIComponent(symbol)}/summary`, {})
+    setAsking(false)
+    setAskNote(r.body.result === 'ok' ? '요약을 만들었습니다' : r.body.result === 'stopped' ? '요약을 만들 수 없는 상태입니다' : '요약 실패')
+    load()
   }
   const back = <a href="/app/stocks">← 종목 목록</a>
   if (missing) return <Stack padding={6} gap={3}>{back}<Text>종목을 찾을 수 없습니다</Text></Stack>
@@ -99,7 +108,11 @@ export default function StockDetail({ symbol }: { symbol: string }) {
             columns={[{ key: 'd', header: '날짜', renderCell: (x) => <Text>{x.filed_date ?? '–'}</Text> },
                       { key: 't', header: '제목', renderCell: (x) => <Text>{x.title}{x.summary ? <Text color="secondary"> — {x.summary.label}: {x.summary.line}</Text> : null}</Text> }]} />
         )}
-        <Text type="supporting" color="secondary">{d.disclaimer} 공시 요약 만들기(Gemini)는 <a href={`/stocks/${s.symbol}#filing-ai`}>이전 화면</a>에서 합니다.</Text>
+        {d.ai && (d.ai.can_ask
+          ? <Button label={`요약 만들기 (${d.ai.missing}건, 오늘 ${d.ai.left}건 남음)`} isLoading={asking} onClick={ask} />
+          : <Text color="secondary">요약 없음: {d.ai.why}</Text>)}
+        {askNote && <Banner status={askNote === '요약을 만들었습니다' ? 'success' : 'warning'} title={askNote} />}
+        <Text type="supporting" color="secondary">{d.disclaimer}</Text>
       </Stack>
     </Stack>
   )

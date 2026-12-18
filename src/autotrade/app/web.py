@@ -25,7 +25,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from autotrade.app import (ai_web, basket, filing_ai, history, market, paper_web, pie, security,
+from autotrade.app import (ai_web, basket, dashboard, filing_ai, history, market, paper_web, pie, security,
                            signals, stocks, tossview, watchlist)
 from autotrade.app.account import KST, LOADING, AccountCache
 from autotrade.app.charts import line_svg, mini_svg
@@ -553,6 +553,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
 
     paper_web.register(app, page, clock)
     ai_web.register(app, page)
+    dashboard.register(app)
 
     # the React app (frontend/, built into static/app/): same login, same cookie
     @app.get("/api/session")

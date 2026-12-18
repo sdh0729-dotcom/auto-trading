@@ -12,7 +12,7 @@ export type NavItem = {
 
 // The old pages keep their addresses until each one is moved (spec 2026-12-18-ui-redesign-design.md).
 export const NAV: NavItem[] = [
-  { label: '대시보드', href: '/app', Icon: ChartBarIcon, migrated: true },
+  { label: '성적', href: '/app', Icon: ChartBarIcon, migrated: true },
   { label: 'AI 계좌', href: '/ai', Icon: CpuChipIcon, migrated: false },
   { label: '종목', href: '/stocks', Icon: MagnifyingGlassIcon, migrated: false },
   { label: '주문', href: '/orders', Icon: ArrowsRightLeftIcon, migrated: false },

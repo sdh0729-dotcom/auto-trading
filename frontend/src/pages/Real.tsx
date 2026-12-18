@@ -90,7 +90,7 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
       </Stack>
 
       <div className="panel">
-        <Stack gap={3} className="panel">
+        <Stack gap={3}>
           <Heading level={2}>평가금액 추이 (입출금 포함)</Heading>
           {d.history.length >= 2
             ? <LineChart series={[{ key: 'real', label: '내 계좌', color: '#14213d', points: d.history }]} />

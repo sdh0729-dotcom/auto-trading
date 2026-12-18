@@ -80,7 +80,7 @@ function Detail({ a, stop, judgeAfter, reload }: {
 
       {m && (
         <div className="panel">
-          <Stack gap={2} className="panel">
+          <Stack gap={2}>
             <Heading level={3}>성과</Heading>
             <Line label="평가금액">{won(m.value)}</Line>
             <Line label="수익률"><span style={{ color: tone(m.rate) }}>{pct(m.rate)}</span></Line>

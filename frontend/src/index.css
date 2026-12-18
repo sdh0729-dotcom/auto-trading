@@ -73,9 +73,7 @@ body { margin: 0; font-variant-numeric: tabular-nums; -webkit-font-smoothing: an
   .panel { padding: 16px 14px; border-radius: 14px; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .kpi { padding: 14px; border-radius: 14px; }
-  table th, table td { white-space: nowrap; }
   .panel { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  .panel table { min-width: max-content; }
   .pg h1 { font-size: 26px; }
   .pg input, .pg select, .pg textarea { max-width: 100%; box-sizing: border-box; }
 }
@@ -113,3 +111,20 @@ body { margin: 0; font-variant-numeric: tabular-nums; -webkit-font-smoothing: an
 [aria-label='주요 메뉴'] { background: #f7f9fe; }
 [aria-label='주요 메뉴'] [aria-current='page'] { background: #d5f0ed !important; color: #0b6f68 !important; font-weight: 700; }
 [aria-label='주요 메뉴'] [aria-current='page'] svg { color: #0f8f86; }
+
+/* phone: every table row becomes a small card (label on the left, value on the right) */
+@media (max-width: 767px) {
+  .panel table, .panel tbody { display: block; width: 100%; min-width: 0; }
+  .panel thead { display: none; }
+  .panel tr { display: block; padding: 12px 4px; border-bottom: 1px solid #e6eaf3; }
+  .panel tr:last-child { border-bottom: 0; }
+  .panel tbody tr:nth-child(even) td, .panel tbody tr:hover td { background: none; }
+  .panel td { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding: 3px 0 !important;
+    text-align: right !important; white-space: normal !important; border: 0 !important; font-size: 15px; }
+  .panel td::before { content: attr(data-label); color: #6b7280; font-weight: 600; font-size: 13.5px; text-align: left; flex: none; }
+  .panel td[data-label=''], .panel td:not([data-label]) { justify-content: flex-end; }
+  .panel td[data-label='']::before, .panel td:not([data-label])::before { display: none; }
+  .panel td:first-child { justify-content: flex-start; font-weight: 700; font-size: 16.5px; text-align: left !important; }
+  .panel td:first-child::before { display: none; }
+  .panel td > * { min-width: 0; }
+}

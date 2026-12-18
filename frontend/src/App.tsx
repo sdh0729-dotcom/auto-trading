@@ -33,6 +33,20 @@ export default function App() {
       .catch(() => setState('error'))
   }, [])
 
+  // phone card tables: copy each column header onto its cells so CSS can print it as a label
+  useEffect(() => {
+    const label = () => document.querySelectorAll('table').forEach((t) => {
+      const heads = Array.from(t.querySelectorAll('thead th')).map((h) => h.textContent?.trim() ?? '')
+      t.querySelectorAll('tbody tr').forEach((r) => Array.from(r.children).forEach((c, i) => {
+        if (heads[i] !== undefined && c.getAttribute('data-label') !== heads[i]) c.setAttribute('data-label', heads[i])
+      }))
+    })
+    label()
+    const mo = new MutationObserver(label)
+    mo.observe(document.body, { childList: true, subtree: true })
+    return () => mo.disconnect()
+  }, [])
+
   const detail = path.match(/^\/app\/stocks\/([^/]+)\/?$/)
   const tab = path.match(/^\/app\/(stocks|watchlist|basket|signals)\/?$/)?.[1]
   const body = path.startsWith('/app/real') ? <Real state={state} />

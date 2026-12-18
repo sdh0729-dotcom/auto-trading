@@ -194,7 +194,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
       )}
 
       <div className="panel">
-        <Stack gap={2} className="panel">
+        <Stack gap={2}>
           <Heading level={3}>주문과 자동 매매</Heading>
           <Text color="secondary">주문은 확인 화면(수수료·예상 금액·한도 확인)을 거쳐 한 번 더 눌러야 보내집니다.</Text>
           <Stack direction="horizontal" gap={2} wrap="wrap">

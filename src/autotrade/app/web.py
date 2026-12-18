@@ -19,7 +19,7 @@ from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
@@ -304,6 +304,8 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         if path == "/login" or path.startswith("/static/"):
             return None
         if not security.valid_session(request.cookies.get(COOKIE), clock()):
+            if path.startswith("/api/"):            # the React app: it handles the 401 itself
+                return JSONResponse({"ok": False}, status_code=401)
             return RedirectResponse("/login", status_code=303)
         return None
 
@@ -551,6 +553,21 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
 
     paper_web.register(app, page, clock)
     ai_web.register(app, page)
+
+    # the React app (frontend/, built into static/app/): same login, same cookie
+    @app.get("/api/session")
+    def api_session(request: Request):
+        cookie = request.cookies.get(COOKIE)
+        return JSONResponse({"ok": True, "csrf": security.csrf_token(cookie)})
+
+    @app.get("/app")
+    @app.get("/app/{rest:path}")
+    def react_app(rest: str = ""):
+        index = HERE / "static" / "app" / "index.html"
+        if not index.is_file():
+            return Response("화면이 아직 만들어지지 않았습니다(frontend 빌드 필요)", status_code=503,
+                            media_type="text/plain; charset=utf-8")
+        return FileResponse(index)
 
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     app.add_middleware(_HttpOnly)          # added last: the outermost layer

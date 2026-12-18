@@ -195,7 +195,7 @@ export default function AiAccounts({ state }: { state: 'loading' | 'ready' | 'er
       <Stack gap={1}>
         <Heading level={1}>AI 계좌</Heading>
         <Text type="supporting" color="secondary">
-          계좌마다 가상 {won(data.start)}. 10종목, 1종목 50만 원 이하, 하루 3종목, 09:01~10:00에 삽니다. 실제 돈은 쓰지 않습니다. Mac과 앱이 켜져 있어야 합니다.
+          계좌마다 가상 {won(data.start)}. 10종목, 1종목 200만 원 이하, 하루 3종목, 09:01~10:00에 삽니다. 실제 돈은 쓰지 않습니다. Mac과 앱이 켜져 있어야 합니다.
         </Text>
       </Stack>
       {data.stop && <Banner status="error" title={`비상 정지 중: ${data.stop.reason}`}

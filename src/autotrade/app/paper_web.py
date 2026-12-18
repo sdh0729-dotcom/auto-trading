@@ -29,17 +29,15 @@ from starlette.concurrency import run_in_threadpool
 
 from autotrade.app.ai_web import _plain
 from autotrade.app import basket as basket_store
-from autotrade.app import charts, portfolio, quote, stocks
+from autotrade.app import portfolio, quote, stocks
 from autotrade.app.paper import auto as autosell
 from autotrade.app.paper import auto_buy, control, feed
-from autotrade.app.paper.engine import (NOT_RUNNING, STOP_ALERT_PREFIX, STOP_NOTE,
-                                        WATCH_NOTE, Result, load_exit_rates)
+from autotrade.app.paper.engine import (NOT_RUNNING, STOP_ALERT_PREFIX,
+                                        Result, load_exit_rates)
 from autotrade.app.paper.ledger import KST, Ledger, LedgerError, client_order_id_for, kst_day
 from autotrade.app.paper.limits import STATUS_LABELS, load_limits
 from autotrade.app.paper.market import tick_size, tick_table
 
-NOTES = (STOP_NOTE, WATCH_NOTE)
-PAPER_ROOTS = ("/paper", "/orders", "/auto", "/ai")
 REVIEW_S = 300                  # an older confirm page sends nothing
 KEPT_REVIEWS, KEPT_RESULTS = 50, 200
 EVENTS_SHOWN = 100
@@ -60,10 +58,6 @@ RECORDS_SHOWN = 100
 ORDER_ID_RE = re.compile(r"paper-[0-9]{1,9}")
 from autotrade.bot import account as ai_account
 log = logging.getLogger(__name__)
-
-
-def is_paper(path: str) -> bool:
-    return any(path == root or path.startswith(root + "/") for root in PAPER_ROOTS)
 
 
 class Invalid(ValueError):
@@ -94,9 +88,8 @@ def _percent(fraction: Decimal) -> str:
     return f"{(fraction * 100).normalize():f}"
 
 
-def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
-    """Add the paper routes. `page` renders a template as every page of the app does;
-    `clock` is the app's (seconds), used for the age of a review."""
+def register(app: FastAPI, clock: Callable[[], float]) -> None:
+    """Add the paper routes (JSON for the React app). `clock` is the app's (seconds), used for the age of a review."""
     lock = threading.Lock()
     reviews: dict[str, dict] = {}                 # token -> what the confirm page showed
     results: dict[str, Result | None] = {}        # handle -> outcome; None while running
@@ -156,22 +149,17 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                           if not a.startswith(STOP_ALERT_PREFIX)]
                 questions = status_now["questions"] if engine is not None else []
         questions = [{**q, "name": _name(q["symbol"])} for q in questions]
-        if request.scope["path"].startswith("/api/"):
-            # the React app: the same handler and the same context, as data (what the template
-            # would have been given, without the form token and the chart pictures)
-            data = {k: v for k, v in context.items()
-                    if k not in ("csrf", "chart_day", "chart_min")}
-            done = data.get("done")
-            if done is not None:                  # a property, so not in the plain copy
-                data["done_average"] = done.average_filled_price
-            return JSONResponse(
-                _plain({"ok": status < 400, "view": name, "live": engine is not None,
-                        "note": note, "alerts": alerts, "questions": questions,
-                        "stop": control.stop_info(), **data}),
-                status_code=status, headers={"Cache-Control": "no-store"})
-        return page(request, name, status, tab=tab, logged_in=True, live=engine is not None,
-                    note=note, alerts=alerts, questions=questions, stop=control.stop_info(),
-                    side_labels=SIDE_LABELS, **context)
+        # the React app: the same handler and the same context, as data (without the form
+        # token and the chart pictures)
+        data = {k: v for k, v in context.items() if k != "csrf"}
+        done = data.get("done")
+        if done is not None:                      # a property, so not in the plain copy
+            data["done_average"] = done.average_filled_price
+        return JSONResponse(
+            _plain({"ok": status < 400, "view": name, "live": engine is not None,
+                    "note": note, "alerts": alerts, "questions": questions,
+                    "stop": control.stop_info(), **data}),
+            status_code=status, headers={"Cache-Control": "no-store"})
 
     def result_redirect(handle: str):
         return RedirectResponse(f"/orders/result/{handle}", status_code=303)
@@ -376,17 +364,6 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                            usage=usage_view(state, quotes, today, summary))
         return context
 
-    @app.get("/paper")
-    def paper_home(request: Request):
-        context = ledger_context()
-        # refreshes only while the page has nothing to press
-        engine, _ = live()
-        acting = engine is not None and bool(
-            context["pending"] or any(h["can_sell"] for h in context["holdings"] or [])
-            or (report() or {}).get("questions"))
-        return render(request, "paper.html", tab="home", refresh=not acting,
-                      buying=buy_on(), **context)
-
     @app.get("/api/paper")
     async def api_paper():
         """The paper home as JSON for the React app: the same numbers, view only. Orders,
@@ -413,10 +390,6 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return await run_in_threadpool(run)
 
     # ------------------------------------------------------------ emergency stop
-    @app.get("/paper/stop")
-    def stop_confirm(request: Request):
-        return render(request, "order_confirm.html", tab="home", kind="stop")
-
     def engage() -> Result:
         result = _engage()
         if control.stop_active():
@@ -439,10 +412,6 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                               "확인해 주십시오")
             return Result(False, "비상 정지를 켜지 못했습니다. 다시 눌러 주십시오")
 
-    @app.post("/paper/stop")
-    async def stop(request: Request):
-        return finished(await run_in_threadpool(engage))
-
     @app.post("/api/paper/stop")
     async def api_stop(request: Request):
         """The same stop as the button on the old page (the guard checked the csrf token)."""
@@ -452,7 +421,6 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
 
     # ------------------------------------------------------------ "지금 팔까요?" — keep
     @app.post("/api/paper/answer")
-    @app.post("/paper/answer")
     async def keep(request: Request):
         symbol = (await _fields(request)).get("symbol", "")
         engine, note = live()
@@ -536,7 +504,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                    "side": "SELL" if side == "SELL" else "BUY", "q": q[:stocks.MAX_QUERY],
                    "pending": None if state is None else pending_view(state),
                    "market": None, "holding": None, "cash": None, "hints": [], "tick": None,
-                   "fee": 0.0, "sellable": 0, "chart_day": "", "chart_min": "", "ticks": "",
+                   "fee": 0.0, "sellable": 0, "ticks": "",
                    "entered": {k: v for k, v in (entered or {}).items()
                                if k in ("amount", "quantity", "price", "order_type")},
                    "picker": not orderable, "found": None, "held": [], "wanted": []}
@@ -561,9 +529,7 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                     f"{upper}:{tick}" if upper is not None
                     else f"max:{tick}" for upper, tick in
                     tick_table(engine.broker.product(symbol))),
-                hints=[] if cash is None else amount_hints(engine, symbol, price, cash),
-                chart_day=charts.line_svg(market["daily"]),
-                chart_min=charts.series_svg(market["minute"]))
+                hints=[] if cash is None else amount_hints(engine, symbol, price, cash))
         else:
             if q:
                 found = stocks.search(q, FOUND_SHOWN + 1)
@@ -577,7 +543,6 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return render(request, "order.html", status, **context)
 
     @app.get("/api/orders")
-    @app.get("/orders")
     def orders(request: Request, symbol: str = "", side: str = "", q: str = ""):
         return order_page(request, symbol.strip().upper(), side=side, q=q.strip())
 
@@ -679,7 +644,6 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return order, estimate, quote
 
     @app.post("/api/orders/review")
-    @app.post("/orders/review")
     async def review(request: Request):
         fields = await _fields(request)
 
@@ -747,7 +711,6 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
             results[handle] = outcome
 
     @app.post("/api/orders/confirm")
-    @app.post("/orders/confirm")
     async def confirm(request: Request):
         token = (await _fields(request)).get("token", "")
         if not token:
@@ -757,7 +720,6 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return result_redirect(handle)
 
     @app.get("/api/orders/result/{handle}")
-    @app.get("/orders/result/{handle}")
     def result(request: Request, handle: str):
         with lock:
             running = handle in results and results[handle] is None
@@ -782,7 +744,6 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                       stock_name=_name(order.symbol) if order is not None else None)
 
     @app.post("/api/orders/cancel")
-    @app.post("/orders/cancel")
     async def cancel(request: Request):
         order_id = (await _fields(request)).get("order_id", "")
         if not ORDER_ID_RE.fullmatch(order_id):
@@ -885,13 +846,11 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
                       autobuy=autobuy_view(), buy_error=buy_error, buy_saved=buy_saved)
 
     @app.get("/api/auto")
-    @app.get("/auto")
     def auto(request: Request, saved: str = ""):
         return auto_page(request, saved=saved == "1", sell_saved=saved == "sell",
                          buy_saved=saved == "buy")
 
     @app.post("/api/auto")
-    @app.post("/auto")
     async def save_ratios(request: Request):
         fields = await _fields(request)
 
@@ -912,7 +871,6 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return await run_in_threadpool(run)
 
     @app.post("/api/auto/sell")
-    @app.post("/auto/sell")
     async def save_sell_rules(request: Request):
         fields = await _fields(request)
 
@@ -951,7 +909,6 @@ def register(app: FastAPI, page: Callable, clock: Callable[[], float]) -> None:
         return await run_in_threadpool(run)
 
     @app.post("/api/auto/buy")
-    @app.post("/auto/buy")
     async def save_buy_rules(request: Request):
         fields = await _fields(request)
 

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { AppShell } from '@astryxdesign/core/AppShell'
 import { SideNav, SideNavHeading, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav'
-import { getSession } from './api'
+import { Button } from '@astryxdesign/core/Button'
+import { getSession, logout } from './api'
 import { NAV, isCurrent } from './nav'
 import BottomTabs from './BottomTabs'
 import Dashboard from './pages/Dashboard'
@@ -12,6 +13,12 @@ import Orders from './pages/Orders'
 import Auto from './pages/Auto'
 import Real from './pages/Real'
 import StockDetail from './pages/StockDetail'
+
+// the two cautions every paper screen carries (the same words as the engine's STOP_NOTE and WATCH_NOTE)
+const PAPER_NOTES = [
+  '손절은 지정가라 급락하면 체결되지 않거나 손실이 더 클 수 있습니다',
+  '모의 자동 매도는 Mac과 앱이 켜져 있을 때만 감시합니다(실전의 토스 서버 감시와 다릅니다)',
+]
 
 export default function App() {
   const path = window.location.pathname
@@ -40,6 +47,7 @@ export default function App() {
   const side = (
     <SideNav
       aria-label="주요 메뉴"
+      footer={<Button label="로그아웃" variant="ghost" onClick={logout} />}
       header={<SideNavHeading heading="자동매매" subheading="모의 운용" />}
     >
       <SideNavSection title="메뉴" isHeaderHidden>
@@ -61,6 +69,10 @@ export default function App() {
       <div className="page-pad-bottom">
         {body}
       </div>
+      {/^\/app\/(paper|orders|auto|ai)/.test(path) && (
+        <div className="page paper-notes">{PAPER_NOTES.map((n) => <p key={n}>{n}</p>)}</div>
+      )}
+      <div className="phone-logout"><Button label="로그아웃" variant="ghost" size="sm" onClick={logout} /></div>
       <BottomTabs path={path} />
     </AppShell>
   )

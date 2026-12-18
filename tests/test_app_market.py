@@ -1,4 +1,4 @@
-"""Volume ranking: pure helpers, the Toss-backed view with its caches, and the screens.
+"""Volume ranking: pure helpers, the Toss-backed view with its caches, and the JSON of the volume board.
 Fake clients and made-up numbers only; nothing real from Toss."""
 from __future__ import annotations
 
@@ -207,46 +207,40 @@ def seed_meta():
         index=pd.Index(["000001", "000002"], name="symbol")))
 
 
-def test_stocks_volume_board_shows_toss_rows():
+def hot(web):
+    r = web.get("/api/stocks?rank=volume")
+    assert r.status_code == 200
+    return r.json()["hot"]
+
+
+def test_stocks_volume_board_gives_toss_rows():
     seed_meta()
-    page = app_for(FakeToss()).get("/stocks?rank=volume").text
-    page = page[page.index('id="volume"'):]
-    assert "거래량 상위" in page and page.index("다라") < page.index("가나")
-    assert "토스 제공" in page and "9,000주" in page
-    assert "+1.25%" in page and "-1.00%" in page
-    assert "마지막으로 받은 값" in page or "장중" in page
+    got = hot(app_for(FakeToss()))
+    assert [r["symbol"] for r in got["rows"]] == ["000002", "000001"]     # most traded first
+    assert [r["name"] for r in got["rows"]] == ["다라", "가나"]
+    assert got["rows"][0]["volume"] == 9000 and got["rows"][0]["rank"] == 1
+    assert got["rows"][1]["rate"] == 0.0125 and got["rows"][0]["rate"] == -0.01
+    assert got["at"] and ("마지막으로 받은 값" in got["note"] or "장중" in got["note"])
 
 
 def test_a_failed_toss_call_says_only_that_it_failed():
     seed_meta()
     client = FakeToss()
     client.fail = True
-    page = app_for(client).get("/stocks?rank=volume").text
-    assert "시세를 받지 못했습니다" in page and "secret detail" not in page
+    r = app_for(client).get("/api/stocks?rank=volume")
+    assert r.json()["hot"]["rows"] is None and "secret detail" not in r.text
 
 
-def test_without_toss_the_card_says_it_failed():
-    page = app_for(None).get("/").text
-    assert 'id="hot"' in page and "시세를 받지 못했습니다" in page
-    assert "/stocks?rank=volume" in page and "더보기" in page
+def test_without_toss_the_volume_rows_are_unknown():
+    assert hot(app_for(None))["rows"] is None
 
 
-def test_home_and_paper_cards_show_six_rows_at_most():
+def test_the_volume_board_is_asked_once_for_two_requests():
     seed_meta()
     client = FakeToss()
     web = app_for(client)
-    text = web.get("/").text
-    card = text[text.index('id="hot"'):]
-    assert "다라" in card and "가나" in card
-    assert 'id="hot"' in web.get("/paper").text
-    assert client.calls["rank"] == 1             # the second page used the cache
-
-
-def test_search_box_offers_names_without_a_script():
-    seed_meta()
-    page = app_for(None).get("/stocks").text
-    assert '<datalist id="stock-names">' in page and 'value="가나" label="000001"' in page
-    assert "<script" not in page
+    assert hot(web)["rows"] and hot(web)["rows"]
+    assert client.calls["rank"] == 1             # the second request used the cache
 
 
 def test_search_puts_the_exact_name_before_longer_ones():
@@ -260,5 +254,5 @@ def test_volume_board_needs_a_login():
     security.set_password(PASSWORD)
     web = TestClient(create_app(AccountCache(type("C", (), {"get": lambda s: (None, "x")})())),
                      base_url=LOCAL, follow_redirects=False)
-    r = web.get("/stocks?rank=volume")
-    assert r.status_code == 303 and r.headers["location"] == "/login"
+    r = web.get("/api/stocks?rank=volume")
+    assert r.status_code == 401 and r.json() == {"ok": False}

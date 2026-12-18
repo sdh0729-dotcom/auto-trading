@@ -1,21 +1,131 @@
-"""The order screen: what a securities app shows before one decides, and an amount in won
-turned into a quantity. The review and confirm steps are the old ones (test_app_paper_pages)."""
+"""The order screen as JSON (/api/orders): what a securities app shows before one decides,
+and an amount in won turned into a quantity by the server. The review and confirm steps
+themselves are in test_app_orders_api / test_app_paper_pages."""
 from __future__ import annotations
 
-import re
 from datetime import date, datetime, timedelta
+from decimal import Decimal
+from urllib.parse import urlencode
 
 import pandas as pd
 import pytest
+from fastapi.testclient import TestClient
 
-from autotrade.app import basket, charts, quote
+from autotrade.app import basket, quote, security, stocks
+from autotrade.app.account import AccountCache, Snapshot
 from autotrade.app.paper.ledger import KST
+from autotrade.app.web import create_app
+from autotrade.data.store import data_root, save_meta
 from autotrade.toss.client import CandlePage
 
-from tests.test_app_paper_pages import (Web, env, fresh_cache, meta, orders, DELISTED,  # noqa: F401
-                                        ETF, PAPER_BADGE, STOCK)
-from tests.test_paper_engine import DAY
+from tests.test_paper_engine import DAY, ETF, STOCK, Env, t
 
+# ---------------------------------------------------------------- shared helpers
+# (copied here on purpose: the old page tests they came from are being rewritten;
+#  test_app_auto and test_app_auto_buy import them from this file)
+PASSWORD = "correct horse 비밀번호"
+LOCAL = "http://localhost"
+FORM = {"content-type": "application/x-www-form-urlencoded", "origin": LOCAL}
+DELISTED = "000010"
+EVIL_SYMBOL = "000020"
+EVIL = "<script>alert(1)</script>"
+REAL_TOTAL = 1214538
+
+
+@pytest.fixture(autouse=True)
+def fresh_cache():
+    stocks.clear_cache()
+    yield
+    stocks.clear_cache()
+
+
+@pytest.fixture(autouse=True)
+def meta():
+    rows = {STOCK: ("삼성전자", False, "stock"), ETF: ("KODEX 200", False, "etf"),
+            DELISTED: ("삼성옛날", True, "stock"), EVIL_SYMBOL: (EVIL, False, "stock")}
+    save_meta("kr", pd.DataFrame(
+        {"name": [r[0] for r in rows.values()], "delisted": [r[1] for r in rows.values()],
+         "product": [r[2] for r in rows.values()]},
+        index=pd.Index(list(rows), name="symbol")))
+
+
+@pytest.fixture
+def env(tmp_path):
+    e = Env(data_root() / "app" / "paper")
+    e.tmp.mkdir(parents=True, exist_ok=True)
+    e.at(9, 5)
+    yield e
+    e.engine.release()
+
+
+class Real:
+    """The real account's cache: counts reads."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        return Snapshot(total_krw=Decimal(REAL_TOTAL), day_pnl_krw=Decimal("-3500"),
+                        cash_krw=Decimal("200000"), holdings=(), fills=(), usd_krw=None,
+                        taken_at=t(9, 0), problems=())
+
+
+class Web:
+    """A logged-in React app on the JSON API."""
+
+    def __init__(self, engine, client=None, note=None):
+        self.now = 1_800_000_000.0
+        self.real = Real()
+        self.cache = AccountCache(self.real)
+        security.set_password(PASSWORD)
+        self.app = create_app(self.cache, client, clock=lambda: self.now, engine=engine,
+                              engine_note=note)
+        self.http = TestClient(self.app, base_url=LOCAL, follow_redirects=False)
+        done = self.http.post("/login", content=urlencode({"password": PASSWORD}),
+                              headers=FORM)
+        assert done.status_code == 303
+        self.csrf = security.csrf_token(self.http.cookies["session"])
+
+    def get(self, path, status=200, **params):
+        r = self.http.get(path, params=params)
+        assert r.status_code == status, (path, r.status_code, r.text)
+        return r.json()
+
+    def post(self, path, fields=None, csrf=True):
+        assert path.startswith("/api/"), path
+        fields = dict(fields or {})
+        if csrf:
+            fields["csrf"] = self.csrf
+        return self.http.post(path, content=urlencode(fields), headers=FORM)
+
+    def review(self, **fields):
+        base = {"kind": "order", "symbol": STOCK, "side": "BUY", "quantity": "2",
+                "order_type": "MARKET", "price": ""}
+        return self.post("/api/orders/review", {**base, **fields})
+
+    def token(self, **fields):
+        r = self.review(**fields)
+        assert r.status_code == 200, r.text
+        return r.json()["token"]
+
+    def confirm(self, token):
+        r = self.post("/api/orders/confirm", {"token": token})
+        assert r.status_code == 200, r.text
+        where = r.json()["redirect"]
+        assert where.startswith("/orders/result/")
+        return where.replace("/orders/", "/api/orders/", 1)
+
+    def order(self, **fields):
+        """Review, confirm and the result as data."""
+        return self.get(self.confirm(self.token(**fields)))
+
+
+def orders(env, side=None):
+    return [o for o in env.state.orders.values() if side in (None, o.side)]
+
+
+# ---------------------------------------------------------------- candles
 COLS = ["timestamp", "open", "high", "low", "close", "volume"]
 
 
@@ -72,13 +182,12 @@ def test_the_largest_quantity_whose_total_fits_the_amount():
     assert quote.quantity_for(total, 0) == 0
 
 
-def test_a_series_chart_names_its_ends():
-    svg = charts.series_svg([("09:01", 100.0), ("09:02", 120.0), ("09:03", 110.0)])
-    assert "09:01" in svg and "09:03" in svg and "최고 120" in svg and "최저 100" in svg
-    assert charts.series_svg([("09:01", 100.0)]) == ""
+def test_the_quantity_has_a_ceiling():
+    assert quote.quantity_for(lambda n: n, 10 ** 9, cap=999_999) == 999_999
+    assert quote.quantity_for(lambda n: n, 10 ** 9) == 999_999
 
 
-# ---------------------------------------------------------------- the pages
+# ---------------------------------------------------------------- the screen's data
 @pytest.fixture
 def web(env):
     real = env.client.get_candles
@@ -97,131 +206,157 @@ def web(env):
     return Web(env.engine, env.client)
 
 
+def page(web, **params):
+    return web.get("/api/orders", **params)
+
+
 def test_without_a_stock_it_helps_to_find_one_by_name(env, web):
     basket.add(ETF)
     web.order(quantity="3")                         # something held
-    text = web.get("/orders")
-    for words in ("종목 이름 또는 코드", "보유 종목", "삼성전자", "관심 바구니", "KODEX 200"):
-        assert words in text
-    assert f'href="/orders?symbol={STOCK}&amp;side=SELL"' in text
-    assert f'href="/orders?symbol={ETF}"' in text
+    body = page(web)
+    assert body["picker"] is True and body["view"] == "order.html"
+    assert body["held"] == [{"symbol": STOCK, "name": "삼성전자", "qty": 3}]
+    assert body["wanted"] == [{"symbol": ETF, "name": "KODEX 200"}]
 
 
 def test_a_search_lists_stocks_that_can_be_ordered(web):
-    found = web.get("/orders?q=%EC%82%BC%EC%84%B1")
-    block = found.split('id="found"')[1].split("</section>")[0]
-    assert f'/orders?symbol={STOCK}' in block and "삼성전자" in block
-    assert "삼성옛날" not in block                        # delisted: no order
-    assert "검색 결과가 없습니다" in web.get("/orders?q=zzzz")
+    found = page(web, q="삼성")["found"]
+    assert [(s["symbol"], s["name"]) for s in found] == [(STOCK, "삼성전자")]
+    assert DELISTED not in [s["symbol"] for s in found]     # delisted: no order
+    assert page(web, q="zzzz")["found"] == []
 
 
-def test_the_order_page_shows_what_one_decides_on(env, web):
-    text = web.get(f"/orders?symbol={STOCK}")
-    section = text.split('id="quote"')[1].split("</section>")[0]
-    assert "삼성전자" in section and "10,000원" in section
-    for words in ("전일 종가", "10,000원", "시가", "10,050원", "고가", "10,400원", "저가", "9,950원",
-                  "상한가", "13,000원", "하한가", "7,000원", "거래량"):
-        assert words in section
-    assert "+0.00%" in section or "0.00%" in section
-    assert text.count('<svg class="chart"') == 2 and "09:01" in text
-    assert "예수금" in text and "100,000원" in text
-    assert PAPER_BADGE in text
+def test_the_order_page_has_what_one_decides_on(env, web):
+    body = page(web, symbol=STOCK)
+    assert body["picker"] is False and body["stock"]["name"] == "삼성전자"
+    m = body["market"]
+    assert m["price"] == 10000 and m["prev_close"] == 10000
+    assert (m["open"], m["high"], m["low"]) == (10050, 10400, 9950)
+    assert (m["upper"], m["lower"]) == (13000, 7000) and m["volume"] == 300
+    assert m["change"] == 0 and m["rate"] == 0
+    assert len(m["daily"]) == 3 and m["minute"][0][0] == "09:01"
+    assert body["cash"] == 100000
 
 
-def test_the_change_is_shown_with_the_direction(env, web):
+def test_the_order_screen_is_paper_only_and_never_reads_the_real_account(env, web):
+    before = web.real.calls
+    r = web.http.get("/api/orders", params={"symbol": STOCK})
+    assert r.status_code == 200 and r.json()["live"] is True
+    assert str(REAL_TOTAL) not in r.text and r.json()["cash"] == 100000   # the paper cash
+    assert web.real.calls == before
+    assert "csrf" not in r.json()                     # the form token stays out of the data
+
+
+def test_the_change_is_given_with_the_direction(env, web):
     env.client.price[STOCK] = 10_300
-    section = web.get(f"/orders?symbol={STOCK}").split('id="quote"')[1].split("</section>")[0]
-    assert "+300원" in section and "+3.00%" in section
+    m = page(web, symbol=STOCK)["market"]
+    assert m["change"] == 300 and m["rate"] == pytest.approx(0.03)
 
 
-def test_a_holding_is_shown_with_its_average_price(env, web):
+def test_a_holding_is_given_with_its_average_price(env, web):
     web.order(quantity="3")
-    text = web.get(f"/orders?symbol={STOCK}")
-    own = text.split('id="holding"')[1].split("</section>")[0]
-    assert "3주" in own and "10,010원" in own
+    holding = page(web, symbol=STOCK)["holding"]
+    assert holding["qty"] == 3 and holding["avg"] == 10010
 
 
-def test_amounts_become_quantities_in_the_page_even_without_script(env, web):
-    text = web.get(f"/orders?symbol={STOCK}")
-    hints = text.split('id="hints"')[1].split("</p>")[0]
-    assert "10만 원 → 9주" in hints and "50만" not in hints       # only what the cash covers
-    assert re.search(r'name="amount"', text)
+def test_amounts_become_quantities_on_the_server(env, web):
+    # only what the cash covers: 500,000 and 1,000,000 are more than the 100,000 cash
+    assert page(web, symbol=STOCK)["hints"] == [{"amount": 100000, "qty": 9}]
 
 
-def test_the_script_is_ours_only_and_the_form_tells_it_the_numbers(env, web):
-    text = web.get(f"/orders?symbol={STOCK}")
-    assert re.findall(r"<script[^>]*>", text) == ['<script src="/static/order.js" defer>']
-    form = re.search(r'<form[^>]*id="orderform"[^>]*>', text).group(0)
-    for attribute in ("data-price", "data-tick", "data-fee", "data-cash", "data-sellable"):
-        assert attribute in form
-    assert 'data-tick="10"' in form and 'data-price="10000"' in form
+def test_the_form_gets_the_numbers_it_estimates_with(env, web):
+    body = page(web, symbol=STOCK)
+    assert body["tick"] == 10 and body["market"]["price"] == 10000
+    assert body["fee"] > 0 and body["cash"] == 100000 and body["sellable"] == 0
+    assert "2000:1" in body["ticks"] and "50000:50" in body["ticks"]
+    assert body["ticks"].endswith(":1000")
 
 
 def test_an_amount_alone_is_enough_to_review_a_buy(env, web):
     r = web.review(quantity="", amount="50,010", order_type="LIMIT", price="10,000")
     assert r.status_code == 200
-    assert "5주" in r.text and "50,000원" in r.text and "50,008원" in r.text
+    got = r.json()
+    assert got["order"]["qty"] == 5 and got["estimate"]["gross"] == 50000
+    assert got["estimate"]["total"] == 50008
     assert not orders(env)
 
 
 def test_the_amount_is_the_most_it_may_cost_commission_included(env, web):
     r = web.review(quantity="", amount="50,010", order_type="LIMIT", price="10,000")
-    assert "5주" in r.text                              # 5 x 10,000 + 8 fee fits, not 6
+    assert r.json()["order"]["qty"] == 5               # 5 x 10,000 + 8 fee fits, not 6
     r = web.review(quantity="", amount="50,000", order_type="LIMIT", price="10,000")
-    assert "4주" in r.text                              # 5 would cost 50,008
+    assert r.json()["order"]["qty"] == 4               # 5 would cost 50,008
     r = web.review(quantity="", amount="10,000", order_type="LIMIT", price="10,000")
-    assert r.status_code == 400 and "1주 값보다 작습니다" in r.text
+    assert r.status_code == 400 and "1주 값보다 작습니다" in r.json()["error"]
+    assert not orders(env)
 
 
 def test_an_amount_for_a_market_buy_counts_the_slippage(env, web):
     r = web.review(quantity="", amount="50,000", order_type="MARKET", price="")
-    assert "4주" in r.text                              # 10,010 each: 5 would cost 50,050
+    assert r.json()["order"]["qty"] == 4               # 10,010 each: 5 would cost 50,050
 
 
 def test_a_quantity_wins_over_an_amount(env, web):
     r = web.review(quantity="2", amount="900,000", order_type="LIMIT", price="10,000")
-    assert "2주" in r.text and "20,000원" in r.text
+    got = r.json()
+    assert got["order"]["qty"] == 2 and got["estimate"]["gross"] == 20000
 
 
 @pytest.mark.parametrize("amount", ["abc", "-5", "1e9", "0"])
 def test_a_bad_amount_is_refused(env, web, amount):
     r = web.review(quantity="", amount=amount)
-    assert r.status_code == 400 and not orders(env)
+    assert r.status_code == 400 and r.json()["ok"] is False and r.json()["error"]
+    assert "token" not in r.json() and not orders(env)
+
+
+def test_an_amount_is_for_buying_only(env, web):
+    web.order(quantity="3")
+    r = web.review(side="SELL", quantity="", amount="50,000")
+    assert r.status_code == 400 and "매수만" in r.json()["error"]
+    assert not orders(env, "SELL")
 
 
 def test_selling_offers_the_whole_holding(env, web):
     web.order(quantity="3")
-    text = web.get(f"/orders?symbol={STOCK}&side=SELL")
-    assert "전량" in text and re.search(r'<form[^>]*id="orderform"[^>]*data-sellable="3"', text)
+    body = page(web, symbol=STOCK, side="SELL")
+    assert body["side"] == "SELL" and body["sellable"] == 3
 
 
 def test_when_candles_fail_the_price_is_still_there(env, web):
     env.client.broken.add("candles")
-    text = web.get(f"/orders?symbol={STOCK}")
-    assert "10,000원" in text and 'action="/orders/review"' in text
-    assert "확인 불가" in text and '<svg class="chart"' not in text
+    body = page(web, symbol=STOCK)
+    assert body["picker"] is False and body["market"]["price"] == 10000
+    assert body["market"]["daily"] == [] and body["market"]["minute"] == []
+    assert body["market"]["prev_close"] is None             # unknown, not made up
 
 
-def test_a_delisted_stock_cannot_be_ordered(web):
-    text = web.get(f"/orders?symbol={DELISTED}")
-    assert "상장폐지된 종목은 주문할 수 없습니다" in text and 'id="orderform"' not in text
+def test_a_delisted_stock_cannot_be_ordered(env, web):
+    body = page(web, symbol=DELISTED)
+    assert body["picker"] is True and body["stock"]["delisted"] is True
+    assert body["market"] is None
+    r = web.review(symbol=DELISTED)
+    assert r.status_code == 400 and "상장폐지된 종목은 주문할 수 없습니다" in r.json()["error"]
+    assert not orders(env)
 
 
-def test_the_stock_page_goes_to_the_order_page(env, web):
-    assert f'href="/orders?symbol={STOCK}"' in web.get(f"/stocks/{STOCK}")
-
-
-def test_with_little_cash_the_hints_say_why(env, web):
+def test_with_little_cash_there_are_no_hints(env, web):
     web.order(quantity="4")
-    text = web.get(f"/orders?symbol={STOCK}")
-    assert "예수금이 10만 원보다 적어" in text.split('id="hints"')[1].split("</p>")[0]
+    body = page(web, symbol=STOCK)
+    assert body["cash"] < 100_000 and body["hints"] == []
+
+
+def test_when_nothing_can_be_bought_with_the_hint_amounts_there_are_no_hints(env, web):
+    env.client.price[STOCK] = 500_000
+    env.client.limits[STOCK] = (400_000, 700_000)
+    body = page(web, symbol=STOCK)
+    assert body["cash"] == 100_000 and body["hints"] == []
 
 
 # ---------------------------------------------------------------- after the review
 def test_an_amount_next_to_a_quantity_that_costs_more_is_refused(env, web):
     """What a script that filled the quantity from an old price would send."""
     r = web.review(quantity="5", amount="50,050", order_type="MARKET", price="")
-    assert r.status_code == 400 and "금액을 넘" in r.text and not orders(env)
+    assert r.status_code == 400 and "금액을 넘" in r.json()["error"] and not orders(env)
     r = web.review(quantity="4", amount="50,050", order_type="MARKET", price="")
     assert r.status_code == 200                          # 40,040 + fee: within the amount
 
@@ -239,49 +374,21 @@ def test_the_price_is_read_once_for_an_amount(env, web):
     env.client.get_prices = climbing
     r = web.review(quantity="", amount="50,010", order_type="LIMIT", price="")
     assert r.status_code == 200 and len(seen) == 1
-    assert "5주" in r.text and "50,008원" in r.text
-
-
-def test_the_script_only_shows_an_estimate_and_leaves_the_quantity_to_the_server():
-    from pathlib import Path
-    js = Path("src/autotrade/app/static/order.js").read_text(encoding="utf-8")
-    assert "qty.value = q" not in js and "qty.value = String(q)" not in js.replace(
-        "sellable", "")
+    got = r.json()
+    assert got["order"]["qty"] == 5 and got["estimate"]["total"] == 50008
 
 
 def test_a_refused_review_keeps_what_was_typed(env, web):
     r = web.review(quantity="", amount="10,000", order_type="LIMIT", price="10,000")
     assert r.status_code == 400
-    assert re.search(r'name="amount"[^>]*value="10,000"', r.text)
-    assert re.search(r'name="price"[^>]*value="10,000"', r.text)
+    entered = r.json()["entered"]
+    assert entered["amount"] == "10,000" and entered["price"] == "10,000"
+    assert entered["order_type"] == "LIMIT" and "csrf" not in entered
 
 
 def test_a_refused_review_does_not_ask_toss_again_for_the_whole_page(env, web):
-    web.get(f"/orders?symbol={STOCK}")
+    page(web, symbol=STOCK)
     before = len([c for c in env.client.calls if c[0] == "candles"])
     web.review(quantity="", amount="abc")
-    web.get(f"/orders?symbol={STOCK}")
+    page(web, symbol=STOCK)
     assert len([c for c in env.client.calls if c[0] == "candles"]) == before
-
-
-def test_when_nothing_can_be_bought_with_the_hint_amounts_it_says_so(env, web):
-    env.client.price[STOCK] = 500_000
-    env.client.limits[STOCK] = (400_000, 700_000)
-    hints = web.get(f"/orders?symbol={STOCK}").split('id="hints"')[1].split("</p>")[0]
-    assert "1주도 살 수 없습니다" in hints
-
-
-def test_the_script_knows_the_tick_of_every_price_band(env, web):
-    form = re.search(r'<form[^>]*id="orderform"[^>]*>', web.get(f"/orders?symbol={STOCK}")).group(0)
-    ticks = re.search(r'data-ticks="([^"]*)"', form).group(1)
-    assert "2000:1" in ticks and "50000:50" in ticks and ticks.endswith(":1000")
-
-
-def test_the_quantity_has_a_ceiling():
-    assert quote.quantity_for(lambda n: n, 10 ** 9, cap=999_999) == 999_999
-    assert quote.quantity_for(lambda n: n, 10 ** 9) == 999_999
-
-
-def test_chart_labels_are_escaped():
-    svg = charts.series_svg([("<b>", 1.0), ("a&b", 2.0)])
-    assert "<b>" not in svg and "&lt;b&gt;" in svg and "a&amp;b" in svg

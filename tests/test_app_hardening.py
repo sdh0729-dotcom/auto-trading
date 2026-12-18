@@ -22,7 +22,6 @@ LOCAL = "http://localhost"
 SAME = {"origin": LOCAL}
 FORM = {"content-type": "application/x-www-form-urlencoded", **SAME}
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'"
-CSRF_RE = re.compile(r'name="csrf" value="([^"]*)"')
 
 
 class Clock:
@@ -63,13 +62,18 @@ def logged_in(web) -> TestClient:
     return client
 
 
-def page_csrf(client, path: str = "/") -> str:
-    """The token as the page itself renders it, not as the test would compute it."""
-    response = client.get(path)
-    assert response.status_code in (200, 404)
-    found = CSRF_RE.findall(response.text)
-    assert found, "the page has no csrf field"
-    return found[0]
+def page_csrf(client) -> str:
+    """The token as the server hands it to the app, not as the test would compute it."""
+    response = client.get("/api/session")
+    assert response.status_code == 200
+    return response.json()["csrf"]
+
+
+def alive(client) -> bool:
+    """Whether the client's session still opens what is behind the login."""
+    response = client.get("/api/session")
+    assert response.status_code in (200, 401)
+    return response.status_code == 200
 
 
 def post(client, path: str, fields: dict | None = None):
@@ -262,7 +266,7 @@ def test_set_password_during_a_lockout_lets_the_running_server_log_in(web, clock
     security.set_password(NEW_PASSWORD)          # what `lab app set-password` does
     response = login(client, NEW_PASSWORD)
     assert response.status_code == 303
-    assert client.get("/").status_code == 200
+    assert alive(client)
 
 
 def test_locked_page_names_the_remaining_minutes(web, clock):
@@ -286,26 +290,29 @@ def test_logout_ends_a_copied_cookie_on_another_device(web):
     phone = logged_in(web)
     laptop = browser(web)
     laptop.cookies.set("session", phone.cookies["session"])
-    assert laptop.get("/").status_code == 200
+    assert alive(laptop)
     other = logged_in(web)                        # a second login of its own
     response = post(phone, "/logout", {"csrf": page_csrf(phone)})
     assert response.status_code == 303 and response.headers["location"] == "/login"
     assert "max-age=0" in response.headers["set-cookie"].lower()
     for client in (laptop, other):
-        assert client.get("/").status_code == 303
-    assert logged_in(web).get("/").status_code == 200
+        assert not alive(client)
+        assert client.get("/app").headers["location"] == "/login"
+    assert alive(logged_in(web))
 
 
-def test_every_logged_in_page_carries_the_token(web):
+def test_the_session_hands_out_its_own_token(web):
     client = logged_in(web)
     token = page_csrf(client)
     assert security.check_csrf(client.cookies["session"], token)
-    for path in ("/stocks", "/orders", "/auto", "/nowhere"):
-        assert page_csrf(client, path) == token
+    assert page_csrf(client) == token             # the same for the whole session
+    assert page_csrf(logged_in(web)) != token     # another session, another token
 
 
 def test_login_page_has_no_token(web):
     assert "csrf" not in browser(web).get("/login").text
+    response = browser(web).get("/api/session")   # nor the session address without login
+    assert response.status_code == 401 and "csrf" not in response.text
 
 
 @pytest.mark.parametrize("fields", [
@@ -316,37 +323,58 @@ def test_logout_without_a_valid_token_is_refused(web, fields):
     assert response.status_code == 403
     assert "set-cookie" not in response.headers
     assert_secure_headers(response)
-    assert client.get("/").status_code == 200
+    assert alive(client)
 
 
 def test_token_of_another_session_is_refused(web):
     mine, theirs = logged_in(web), logged_in(web)
     response = post(mine, "/logout", {"csrf": page_csrf(theirs)})
     assert response.status_code == 403
-    assert theirs.get("/").status_code == 200 and mine.get("/").status_code == 200
+    assert alive(theirs) and alive(mine)
 
 
 def test_token_in_the_query_string_does_not_count(web):
     client = logged_in(web)
     token = page_csrf(client)
-    response = client.post(f"/logout?csrf={token}", content=b"", headers=FORM)
-    assert response.status_code == 403
+    for path in ("/logout", "/api/paper/stop", "/api/orders/confirm"):
+        response = client.post(f"{path}?csrf={token}", content=b"", headers=FORM)
+        assert response.status_code == 403
+    assert alive(client)
 
 
-def test_oversized_form_is_refused(web):
+@pytest.mark.parametrize("path", ["/logout", "/api/paper/stop", "/api/orders/confirm",
+                                  "/api/watchlist"])
+def test_oversized_form_is_refused(web, path):
     client = logged_in(web)
     token = page_csrf(client)
     body = urlencode({"pad": "a" * 100_000, "csrf": token})
-    response = client.post("/logout", content=body, headers=FORM)
+    response = client.post(path, content=body, headers=FORM)
     assert response.status_code == 413
-    assert client.get("/").status_code == 200
+    assert "set-cookie" not in response.headers
+    assert_secure_headers(response)
+    assert alive(client)
+
+
+def test_a_form_just_under_the_limit_passes_the_guard(web):
+    from autotrade.app.web import MAX_FORM_BODY
+
+    client = logged_in(web)
+    token = page_csrf(client)
+    head = urlencode({"csrf": token, "pad": ""})
+    body = head + "a" * (MAX_FORM_BODY - len(head))
+    assert len(body) == MAX_FORM_BODY
+    response = client.post("/logout", content=body, headers=FORM)
+    assert response.status_code == 303
+    response = logged_in(web).post("/logout", content=body + "a", headers=FORM)
+    assert response.status_code == 413
 
 
 def test_every_unsafe_method_needs_the_token(web):
     client = logged_in(web)
     for method in ("put", "patch", "delete"):
-        response = client.request(method.upper(), "/", content=b"", headers=FORM)
-        assert response.status_code == 403
+        for path in ("/", "/api/session", "/api/watchlist"):
+            response = client.request(method.upper(), path, content=b"", headers=FORM)
+            assert response.status_code == 403
 
 
 def test_a_checked_form_still_reaches_the_route(web):
@@ -419,7 +447,8 @@ def test_template_failure_in_the_500_path_gives_a_plain_500(web, monkeypatch, ca
     def broken(self, *a, **k):
         raise ValueError("template secret 123-45-678901")
     monkeypatch.setattr(Jinja2Templates, "TemplateResponse", broken)
-    for path in ("/boom", "/"):
+    # the error page itself, the 404 notice and the login page are the templates left
+    for path in ("/boom", "/nowhere", "/login"):
         response = client.get(path)
         assert response.status_code == 500
         assert response.headers["content-type"].startswith("text/plain")
@@ -507,7 +536,7 @@ def test_login_racing_set_password_gets_no_cookie(web, monkeypatch):
     assert response.status_code == 401
     assert "set-cookie" not in response.headers
     assert "새 비밀번호" in response.text
-    assert client.get("/").status_code == 303
+    assert not alive(client)
 
 
 @pytest.mark.parametrize("content_type", [
@@ -517,11 +546,12 @@ def test_guarded_posts_need_a_urlencoded_form(web, content_type):
     client = logged_in(web)
     token = page_csrf(client)
     headers = dict(SAME) if content_type is None else {**SAME, "content-type": content_type}
-    response = client.post("/logout", content=urlencode({"csrf": token}), headers=headers)
-    assert response.status_code == 415
-    assert "set-cookie" not in response.headers
-    assert_secure_headers(response)
-    assert client.get("/").status_code == 200
+    for path in ("/logout", "/api/paper/stop", "/api/orders/confirm", "/api/auto"):
+        response = client.post(path, content=urlencode({"csrf": token}), headers=headers)
+        assert response.status_code == 415, path
+        assert "set-cookie" not in response.headers
+        assert_secure_headers(response)
+    assert alive(client)
 
 
 @pytest.mark.parametrize("content_type", [

@@ -17,10 +17,23 @@ from autotrade.cli import app as lab
 from autotrade.data.store import data_root
 
 PASSWORD = "correct horse 비밀번호"
-BADGE = "보기 전용"
 LOCAL = "http://localhost"
 SAME = {"origin": LOCAL}
+FORM = {"content-type": "application/x-www-form-urlencoded", **SAME}
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'"
+# every route that changes anything; each is a form POST behind the login, origin and csrf
+STATE_CHANGING = {
+    "/login", "/logout",
+    "/api/ai/switch", "/api/watchlist", "/api/basket", "/api/stocks/{symbol}/summary",
+    "/api/paper/stop", "/api/paper/answer",
+    "/api/orders/review", "/api/orders/confirm", "/api/orders/cancel",
+    "/api/auto", "/api/auto/sell", "/api/auto/buy"}
+API_POSTS = sorted(p.replace("{symbol}", "005930") for p in STATE_CHANGING
+                   if p.startswith("/api/"))
+# the old forms' addresses: their POSTs are gone and must not reach any handler
+OLD_POSTS = ["/orders/review", "/orders/confirm", "/orders/cancel", "/paper/stop",
+             "/paper/answer", "/auto", "/auto/sell", "/auto/buy", "/basket", "/watchlist",
+             "/ai/switch", "/stocks/005930/summary"]
 
 
 class Clock:
@@ -55,7 +68,10 @@ def cache():
 @pytest.fixture
 def web(clock, cache):
     security.set_password(PASSWORD)
-    return create_app(cache, clock=clock)
+
+    def no_gemini(*a, **k):
+        raise AssertionError("a security test reached Gemini")
+    return create_app(cache, clock=clock, gemini_ask=no_gemini)
 
 
 def browser(web, base_url: str = LOCAL) -> TestClient:
@@ -73,6 +89,13 @@ def user(web):
     client = browser(web)
     assert login(client).status_code == 303
     return client
+
+
+def alive(client) -> bool:
+    """Whether the client's session still opens what is behind the login."""
+    response = client.get("/api/session")
+    assert response.status_code in (200, 401)
+    return response.status_code == 200
 
 
 def assert_secure_headers(response):
@@ -238,11 +261,14 @@ def test_parallel_attempts_cannot_exceed_five_checks(clock):
     "evil.com/.ts.net", "evil.com#.ts.net", "evil.com:80@x.ts.net", "[::1]", "0.0.0.0",
     "192.168.0.10:8765", "localhost:abc", "localhost:", "localhost, evil.com", ""])
 def test_foreign_host_is_refused_with_an_empty_body(user, cache, host):
-    for path in ("/", "/login", "/static/app.css"):
+    for path in ("/", "/login", "/static/app.css", "/app", "/api/session", "/api/home"):
         response = user.get(path, headers={"host": host})
         assert response.status_code == 400
         assert response.content == b""
         assert_secure_headers(response)
+    response = user.post("/api/paper/stop", content=urlencode({"csrf": csrf_of(user)}),
+                         headers={**FORM, "host": host})
+    assert response.status_code == 400 and response.content == b""
     assert cache.calls == 0
 
 
@@ -272,6 +298,52 @@ def test_without_a_cookie_everything_goes_to_login(web, cache, path):
     assert_secure_headers(response)
 
 
+@pytest.mark.parametrize("path", [
+    "/api/session", "/api/home", "/api/dashboard", "/api/ai", "/api/stocks",
+    "/api/stocks/005930", "/api/watchlist", "/api/basket", "/api/signals", "/api/paper",
+    "/api/orders", "/api/orders/result/abc", "/api/auto", "/api/nowhere"])
+def test_without_a_cookie_the_api_answers_401_and_reads_nothing(web, cache, path):
+    response = browser(web).get(path)
+    assert response.status_code == 401
+    assert response.json() == {"ok": False}               # no csrf token, no data
+    assert "set-cookie" not in response.headers
+    assert cache.calls == 0
+    assert_secure_headers(response)
+
+
+@pytest.mark.parametrize("path", API_POSTS)
+def test_without_a_cookie_no_api_post_runs(web, cache, path):
+    response = browser(web).post(path, content=urlencode({"csrf": "0" * 64}), headers=FORM)
+    assert response.status_code == 401
+    assert response.json() == {"ok": False}
+    assert cache.calls == 0
+
+
+@pytest.mark.parametrize("path,target", [
+    ("/", "/app"), ("/stocks", "/app/stocks"), ("/stocks?q=x", "/app/stocks?q=x"),
+    ("/stocks/005930", "/app/stocks/005930"), ("/orders", "/app/orders"),
+    ("/orders/result/abc", "/app/orders/result/abc"), ("/auto", "/app/auto"),
+    ("/paper", "/app/paper"), ("/ai", "/app/ai")])
+def test_old_page_addresses_lead_to_the_app_only_after_login(web, user, cache, path, target):
+    # without a session the old address goes to the login, not to the app
+    response = browser(web).get(path)
+    assert response.status_code == 303 and response.headers["location"] == "/login"
+    response = user.get(path)
+    assert response.status_code == 303 and response.headers["location"] == target
+    assert response.content == b""
+    assert cache.calls == 0                               # a redirect reads no account
+    assert_secure_headers(response)
+
+
+@pytest.mark.parametrize("path", OLD_POSTS)
+def test_old_form_addresses_take_no_post(user, path):
+    # even with a valid token and origin: the old forms' handlers are gone
+    response = user.post(path, content=urlencode({"csrf": csrf_of(user)}), headers=FORM)
+    assert response.status_code in (404, 405)
+    assert "set-cookie" not in response.headers
+    assert alive(user)
+
+
 def test_static_css_needs_no_login(web):
     response = browser(web).get("/static/app.css")
     assert response.status_code == 200
@@ -291,7 +363,6 @@ def test_static_serves_only_the_static_folder(web, path):
 def test_login_page(web):
     response = browser(web).get("/login")
     assert response.status_code == 200
-    assert BADGE in response.text
     assert 'type="password"' in response.text and 'name="password"' in response.text
     assert 'name="viewport"' in response.text
     assert "<script" not in response.text
@@ -330,10 +401,10 @@ def test_wrong_password(web):
     response = login(client, "wrong password")
     assert response.status_code == 401
     assert "비밀번호가 맞지 않습니다" in response.text
-    assert BADGE in response.text
     assert "set-cookie" not in response.headers
     assert "wrong password" not in response.text
-    assert client.get("/").status_code == 303
+    assert not alive(client)
+    assert client.get("/").headers["location"] == "/login"
 
 
 @pytest.mark.parametrize("body", [b"", b"password=", b"other=1", b"password=%ff%fe",
@@ -357,7 +428,7 @@ def test_five_wrong_passwords_lock_even_the_right_one(web, clock):
         assert login(client, "wrong password").status_code == 401
     response = login(client)
     assert response.status_code == 429
-    assert "잠겼습니다" in response.text and BADGE in response.text
+    assert "잠겼습니다" in response.text
     assert "set-cookie" not in response.headers
     # another browser (another phone) is locked too: the proxy hides who is asking
     assert login(browser(web)).status_code == 429
@@ -368,18 +439,24 @@ def test_five_wrong_passwords_lock_even_the_right_one(web, clock):
 
 
 def test_session_cookie_opens_pages_until_it_expires(user, clock):
-    assert user.get("/").status_code == 200
+    for path in ("/api/session", "/app"):
+        assert user.get(path).status_code == 200
     clock.now += 12 * 3600 - 1
-    assert user.get("/").status_code == 200
+    assert alive(user)
     clock.now += 1
-    assert user.get("/").status_code == 303
+    assert not alive(user)
+    response = user.get("/app")
+    assert response.status_code == 303 and response.headers["location"] == "/login"
 
 
 @pytest.mark.parametrize("value", ["", "junk", "9999999999.00.00", "1.2.3.4"])
 def test_forged_cookie_is_rejected(web, cache, value):
     client = browser(web)
-    response = client.get("/", headers={"cookie": f"session={value}"})
+    response = client.get("/app", headers={"cookie": f"session={value}"})
     assert response.status_code == 303 and response.content == b""
+    assert response.headers["location"] == "/login"
+    response = client.get("/api/session", headers={"cookie": f"session={value}"})
+    assert response.status_code == 401 and response.json() == {"ok": False}
     assert cache.calls == 0
 
 
@@ -387,30 +464,33 @@ def test_tampered_and_non_ascii_cookie_is_rejected(user, web):
     good = user.cookies["session"]
     bad = good[:-1] + ("0" if good[-1] != "0" else "1")
     for value in (bad.encode(), good.encode() + "é".encode()):
-        response = browser(web).get("/", headers={b"cookie": b"session=" + value})
-        assert response.status_code == 303
-    assert browser(web).get("/", headers={"cookie": f"session={good}"}).status_code == 200
+        for path in ("/app", "/api/session"):
+            response = browser(web).get(path, headers={b"cookie": b"session=" + value})
+            assert response.status_code in (303, 401)
+            assert "csrf" not in response.text
+    assert browser(web).get("/api/session",
+                            headers={"cookie": f"session={good}"}).status_code == 200
 
 
 def csrf_of(client) -> str:
-    """The token as the page renders it."""
-    import re
-    return re.search(r'name="csrf" value="([^"]+)"', client.get("/").text).group(1)
+    """The token as the server hands it to the app."""
+    response = client.get("/api/session")
+    assert response.status_code == 200
+    return response.json()["csrf"]
 
 
 def test_logout_removes_the_cookie(user):
-    response = user.post("/logout", content=urlencode({"csrf": csrf_of(user)}),
-                         headers={"content-type": "application/x-www-form-urlencoded", **SAME})
+    response = user.post("/logout", content=urlencode({"csrf": csrf_of(user)}), headers=FORM)
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
     parts = cookie_header(response)
     assert "max-age=0" in parts and "httponly" in parts and "samesite=strict" in parts
-    assert user.get("/").status_code == 303
+    assert not alive(user)
 
 
 def test_logout_is_post_only(user):
     assert user.get("/logout").status_code == 405
-    assert user.get("/").status_code == 200
+    assert alive(user)
 
 
 # ------------------------------------------------------------------ cross-site POSTs
@@ -427,11 +507,15 @@ def test_logout_is_post_only(user):
     {"referer": "https://evil.com/login"},
     {"origin": "https://evil.com", "referer": "http://localhost/login"}])
 def test_cross_origin_post_is_refused(user, web, clock, headers):
-    response = user.post("/logout", headers=headers)
-    assert response.status_code == 403
-    assert "set-cookie" not in response.headers
-    assert_secure_headers(response)
-    assert user.get("/").status_code == 200           # still logged in
+    token = csrf_of(user)                             # even a stolen token does not help
+    for path in ("/logout", *API_POSTS):
+        response = user.post(path, content=urlencode({"csrf": token}),
+                             headers={"content-type": "application/x-www-form-urlencoded",
+                                      **headers})
+        assert response.status_code == 403, path
+        assert "set-cookie" not in response.headers
+        assert_secure_headers(response)
+    assert alive(user)                                # still logged in
     for _ in range(6):                                # cannot log in or lock the user out
         refused = login(browser(web), headers=headers)
         assert refused.status_code == 403 and "set-cookie" not in refused.headers
@@ -447,53 +531,72 @@ def test_same_origin_post_is_accepted(web, headers):
 
 @pytest.mark.parametrize("method", ["put", "patch", "delete"])
 def test_other_unsafe_methods_need_the_same_origin(user, method):
-    assert getattr(user, method)("/").status_code == 403
+    for path in ("/", "/api/session", "/api/watchlist", "/api/orders/confirm"):
+        assert getattr(user, method)(path).status_code == 403
+
+
+@pytest.mark.parametrize("path", API_POSTS)
+def test_api_posts_need_the_sessions_token(user, web, path):
+    """Same origin and a session are not enough: a form without the session's own token is
+    refused before any handler."""
+    other = browser(web)
+    assert login(other).status_code == 303
+    for fields in ({}, {"csrf": ""}, {"csrf": "0" * 64}, {"csrf": csrf_of(other)}):
+        response = user.post(path, content=urlencode(fields), headers=FORM)
+        assert response.status_code == 403, (path, fields)
+        assert "set-cookie" not in response.headers
+        assert_secure_headers(response)
+    response = user.post(f"{path}?csrf={csrf_of(user)}", content=b"", headers=FORM)
+    assert response.status_code == 403                # a token in the URL does not count
+    assert alive(user)
+    # the session's own token gets past the guard to the handler, which answers in JSON
+    response = user.post(path, content=urlencode({"csrf": csrf_of(user)}), headers=FORM)
+    assert response.headers["content-type"].startswith("application/json"), path
+    assert "ok" in response.json()
 
 
 # ------------------------------------------------------------------ pages
-@pytest.mark.parametrize("path,badge", [
-    ("/", BADGE), ("/stocks", BADGE), ("/orders", "모의"), ("/auto", "모의")])
-def test_every_page_shows_the_badge_and_tabs(user, path, badge):
+@pytest.mark.parametrize("path", ["/app", "/app/orders", "/api/session", "/api/watchlist"])
+def test_logged_in_answers_carry_the_secure_headers(user, path):
     response = user.get(path)
     assert response.status_code == 200
-    assert badge in response.text
-    for tab in ("홈", "종목", "주문", "자동", "로그아웃"):
-        assert tab in response.text
     assert_secure_headers(response)
 
 
-@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json", "/nowhere"])
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json", "/nowhere",
+                                  "/api/nowhere"])
 def test_no_api_docs_and_korean_404(user, path):
     response = user.get(path)
     assert response.status_code == 404
-    assert "페이지를 찾을 수 없습니다" in response.text and BADGE in response.text
+    assert "페이지를 찾을 수 없습니다" in response.text
+    assert "openapi" not in response.text.lower()
     assert_secure_headers(response)
 
 
 def test_the_only_routes_that_change_anything(web):
     posts = {r.path for r in web.routes
              if set(getattr(r, "methods", None) or ()) - {"GET", "HEAD"}}
-    # the paper ledger, flag and settings only; nothing releases the emergency stop
-    assert posts == {"/login", "/logout", "/orders/review", "/orders/confirm",
-                     "/orders/cancel", "/paper/stop", "/paper/answer", "/auto", "/auto/sell",
-                     "/auto/buy", "/basket", "/ai/switch", "/stocks/{symbol}/summary",
-                     "/watchlist",
-                     # the React app's JSON twins of the lists, the AI switch and the stop
-                     "/api/ai/switch", "/api/watchlist", "/api/basket", "/api/paper/stop",
-                     "/api/orders/review", "/api/orders/confirm", "/api/orders/cancel", "/api/paper/answer",
-                     "/api/auto", "/api/auto/sell", "/api/auto/buy"}
+    # the login, the paper ledger, flags and settings only; nothing releases the
+    # emergency stop and nothing sends a real order
+    assert posts == STATE_CHANGING
+    for route in web.routes:
+        methods = set(getattr(route, "methods", None) or ())
+        if methods - {"GET", "HEAD"}:
+            assert methods == {"POST"}, route.path    # no PUT/DELETE/PATCH anywhere
 
 
-def test_unexpected_error_page_shows_nothing_about_it(web, caplog):
+@pytest.mark.parametrize("path", ["/boom", "/api/boom"])
+def test_unexpected_error_page_shows_nothing_about_it(web, caplog, path):
     def boom():
         raise RuntimeError("secret account 123-45-678901")
-    web.add_api_route("/boom", boom)
+    web.add_api_route(path, boom)
     client = browser(web)
     login(client)
-    response = client.get("/boom")
+    response = client.get(path)
     assert response.status_code == 500
-    assert BADGE in response.text and "오류" in response.text
+    assert "오류" in response.text
     assert "123-45" not in response.text and "RuntimeError" not in response.text
+    assert "Traceback" not in response.text
     assert "123-45" not in caplog.text
     assert "RuntimeError" in caplog.text
     assert_secure_headers(response)

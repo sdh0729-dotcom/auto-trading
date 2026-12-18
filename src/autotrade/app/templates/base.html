@@ -2,57 +2,18 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="theme-color" content="#f2f4f7">
+  <meta name="theme-color" content="#14213d">
   <meta name="color-scheme" content="light">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{% block title %}자동매매{% endblock %}</title>
   <link rel="stylesheet" href="/static/app.css">
-  {% block head %}{% endblock %}
   <link rel="icon" type="image/svg+xml" href="/static/app/favicon.svg">
   <link rel="apple-touch-icon" href="/static/app/apple-touch-icon.png">
 </head>
-<body{% if logged_in %} class="app"{% endif %}>
-  <header>
-    {% if paper %}
-    <span class="brand">모의 투자</span>
-    <span class="badge paper">모의</span>
-    {% else %}
-    <span class="brand">내 자산</span>
-    <span class="badge">보기 전용</span>
-    {% endif %}
-    {% if logged_in %}
-    <form method="post" action="/logout">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button type="submit" class="plain">로그아웃</button>
-    </form>
-    {% endif %}
-  </header>
-  {% if logged_in %}
-  <nav>
-    <span class="group g-now">현황</span>
-    <span class="group g-stocks">종목</span>
-    <span class="group g-auto">자동</span>
-    {% for key, href, label, icon in [
-        ("home", "/", "홈", "M3 11.5 12 4l9 7.5M5.5 10v9.5h13V10"),
-        ("stocks", "/stocks", "종목", "M4 19V5M4 19h16M7.5 15l4-4.5 3 3L20 7"),
-        ("orders", "/orders", "주문", "M7 4v13m0 0-3.5-3.5M7 17l3.5-3.5M17 20V7m0 0-3.5 3.5M17 7l3.5 3.5"),
-        ("auto", "/auto", "자동", "M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4v4h-4")] %}
-    <a href="{{ href }}" class="m-{{ key }}{% if tab == key %} on{% endif %}"{% if tab == key %} aria-current="page"{% endif %}>
-      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="{{ icon }}"/></svg>
-      <span class="short">{{ label }}</span>
-      <span class="long">{{ {"home": "계좌", "stocks": "검색·순위", "orders": "주문", "auto": "자동·기록"}[key] }}</span>
-    </a>
-    {% endfor %}
-    <a href="/basket" class="m-basket{% if sub is defined and sub == "basket" %} on{% endif %}">바구니</a>
-  </nav>
-  {% endif %}
+<body>
+  <header><span class="brand">자동매매</span></header>
   <main>
     {% block content %}{% endblock %}
-    {% if paper %}
-    <footer class="muted notes">
-      {% for note in paper_notes %}<p>{{ note }}</p>{% endfor %}
-    </footer>
-    {% endif %}
   </main>
 </body>
 </html>

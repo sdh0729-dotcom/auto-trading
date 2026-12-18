@@ -3,7 +3,6 @@ capped, and never given a price. A fake `ask` replaces Gemini; no real call, no 
 from __future__ import annotations
 
 import json
-import re
 from datetime import date
 from urllib.parse import urlencode
 
@@ -21,7 +20,6 @@ PASSWORD = "correct horse 비밀번호"
 LOCAL = "http://localhost"
 FORM = {"content-type": "application/x-www-form-urlencoded", "origin": LOCAL}
 SYMBOL = "000001"
-CSRF_RE = re.compile(r'name="csrf" value="([^"]*)"')
 TODAY = date(2026, 12, 10)
 
 
@@ -61,9 +59,13 @@ def app(ask=None):
 
 
 def press(web, symbol=SYMBOL, token=None):
-    token = token or CSRF_RE.search(web.get(f"/stocks/{symbol}").text).group(1)
-    return web.post(f"/stocks/{symbol}/summary", content=urlencode({"csrf": token}),
+    token = token or web.get("/api/session").json()["csrf"]
+    return web.post(f"/api/stocks/{symbol}/summary", content=urlencode({"csrf": token}),
                     headers=FORM)
+
+
+def detail(web):
+    return web.get(f"/api/stocks/{SYMBOL}").json()
 
 
 class Ask:
@@ -112,66 +114,62 @@ def test_prompt_has_only_public_facts():
     assert "원" not in prompt.split("공시 제목:")[1] and "보유" not in prompt
 
 
-# ------------------------------------------------------------------ the page
+# ------------------------------------------------------------------ the JSON
+# The button itself (press, csrf/login, unknown stock, never asked twice, failure text) is
+# tested in tests/test_app_summary_api.py; only what is not there is here.
 def test_stored_claude_reads_come_first_and_need_no_button():
     seed("자기주식 취득", "대표이사 변경")
     write_read("20261210000000", 1)
     write_read("20261210000001", -1, reason="소송은 부정적입니다.")
-    page = app().get(f"/stocks/{SYMBOL}").text
-    section = page[page.index('id="filing-ai"'):page.index('id="filings"')]
-    assert "호재" in section and "악재" in section and "자사주 취득은 긍정적입니다." in section
-    assert "둘째 문장" not in section and "공시 읽기 기록(Claude)" in section
-    assert "요약 만들기" not in section
-    assert filing_ai.DISCLAIMER in section
-
-
-def test_without_a_key_the_button_is_off_and_says_why():
-    seed("자기주식 취득")
-    page = app().get(f"/stocks/{SYMBOL}").text
-    assert "요약 없음" in page and "키 없음" in page and "GEMINI_API_KEY" in page
-    assert "/summary" not in page
+    body = detail(app())
+    by_title = {i["title"]: i["summary"] for i in body["summaries"]}
+    assert by_title["자기주식 취득"]["label"] == "호재"
+    assert by_title["자기주식 취득"]["line"] == "자사주 취득은 긍정적입니다."
+    assert by_title["자기주식 취득"]["source"] == "claude"
+    assert by_title["대표이사 변경"]["label"] == "악재"
+    assert "둘째 문장" not in str(body["summaries"])
+    assert body["ai"]["missing"] == 0 and body["ai"]["can_ask"] is False   # no button needed
+    assert body["disclaimer"] == filing_ai.DISCLAIMER
 
 
 def test_a_key_is_never_shown(monkeypatch):
     monkeypatch.setenv(filing_ai.KEY_ENV, "sk-test-not-a-real-key")
     seed("자기주식 취득")
     web = app()
-    assert "sk-test-not-a-real-key" not in web.get(f"/stocks/{SYMBOL}").text
+    assert "sk-test-not-a-real-key" not in web.get(f"/api/stocks/{SYMBOL}").text
+    assert "sk-test-not-a-real-key" not in press(web).text
     assert filing_ai.status(TODAY)[0] in (True, False)      # library may or may not be here
 
 
-def test_press_asks_only_for_filings_without_a_read_and_keeps_the_answer():
-    seed("자기주식 취득", "대표이사 변경")
-    write_read("20261210000000", 1)
-    ask = Ask("[악재] 대표이사가 바뀝니다")
-    web = app(ask)
-    assert "요약 만들기 (1건" in web.get(f"/stocks/{SYMBOL}").text
-    r = press(web)
-    assert r.status_code == 303 and r.headers["location"] == f"/stocks/{SYMBOL}?s=ok#filing-ai"
-    assert len(ask.prompts) == 1 and "대표이사 변경" in ask.prompts[0]
-    page = web.get(f"/stocks/{SYMBOL}?s=ok").text
-    assert "대표이사가 바뀝니다" in page and "Gemini" in page and "요약을 만들었습니다" in page
-    assert "요약 만들기 (" not in page
-    press(web)
-    assert len(ask.prompts) == 1                     # the same filing is never asked twice
-    stored = json.loads((data_root() / "app" / "filing-summaries.json").read_text("utf-8"))
-    assert list(stored["summaries"]) == ["20261210000001"]
-
-
-def test_a_failure_shows_only_that_it_failed():
+def test_a_failed_press_keeps_nothing_so_it_can_be_tried_again():
     seed("자기주식 취득")
     web = app(Ask(RuntimeError("secret detail sk-xyz")))
-    assert press(web).headers["location"].endswith("?s=fail#filing-ai")
-    page = web.get(f"/stocks/{SYMBOL}?s=fail").text
-    assert "요약 실패" in page and "secret detail" not in page and "sk-xyz" not in page
-    assert "요약 만들기 (1건" in page                # nothing was kept: it can be tried again
+    assert press(web).json()["result"] == "fail"
+    body = detail(web)
+    assert body["ai"]["missing"] == 1 and body["summaries"][0]["summary"] is None
+    assert "secret detail" not in str(body)
 
 
 def test_an_answer_in_the_wrong_shape_is_a_failure_not_a_summary():
     seed("자기주식 취득")
     web = app(Ask("잘 모르겠습니다"))
-    assert press(web).headers["location"].endswith("?s=fail#filing-ai")
+    r = press(web)
+    assert r.json()["result"] == "fail" and r.json()["failed"] == 1
+    assert detail(web)["summaries"][0]["summary"] is None
     assert not (data_root() / "app" / "filing-summaries.json").read_text().count("잘 모르")
+
+
+def test_the_daily_limit_also_holds_through_the_button(monkeypatch):
+    monkeypatch.setattr(filing_ai, "DAILY_LIMIT", 1)
+    seed("가", "나")
+    ask = Ask("[호재] 하나", "[호재] 둘")
+    web = app(ask)
+    r = press(web)
+    assert r.json()["done"] == 1 and len(ask.prompts) == 1
+    body = detail(web)
+    assert body["ai"]["left"] == 0 and body["ai"]["can_ask"] is False
+    press(web)
+    assert len(ask.prompts) == 1                      # the limit stops the second call
 
 
 def test_the_daily_limit_stops_the_calls(monkeypatch):
@@ -189,22 +187,3 @@ def test_a_failed_call_still_counts_against_the_limit():
     ask = Ask(RuntimeError("x"))
     filing_ai.summarize_missing([{"filing_id": "a", "title": "t"}], "n", SYMBOL, TODAY, ask)
     assert filing_ai.calls_today(TODAY) == 1
-
-
-def test_press_needs_the_csrf_token_and_a_login():
-    seed("자기주식 취득")
-    ask = Ask()
-    web = app(ask)
-    assert press(web, token="wrong").status_code == 403
-    assert ask.prompts == []
-    anon = TestClient(create_app(AccountCache(type("C", (), {"get": lambda s: (None, "x")})())),
-                      base_url=LOCAL, follow_redirects=False)
-    r = anon.post(f"/stocks/{SYMBOL}/summary", content="csrf=x", headers=FORM)
-    assert r.status_code == 303 and r.headers["location"] == "/login"
-
-
-def test_press_for_an_unknown_stock_is_not_found():
-    seed("자기주식 취득")
-    web = app(Ask())
-    token = CSRF_RE.search(web.get(f"/stocks/{SYMBOL}").text).group(1)
-    assert press(web, "999999", token).status_code == 404

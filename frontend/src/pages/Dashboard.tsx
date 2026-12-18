@@ -89,7 +89,7 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
       <Card>
         <Stack gap={3}>
           <Stack direction="horizontal" justify="between" align="center">
-            <Heading level={2}>수익률 추이 (시작=100)</Heading>
+            <Heading level={2}>수익률 추이</Heading>
             <SegmentedControl label="기간" value={period} onChange={setPeriod} size="sm">
               {PERIODS.map(([v, l]) => <SegmentedControlItem key={v} value={v} label={l} />)}
             </SegmentedControl>

@@ -208,24 +208,11 @@ def api_view(runners: dict, client, session, now, stop) -> dict:
                    "judge_after": JUDGE_AFTER, "stop": stop})
 
 
-def register(app: FastAPI, page: Callable) -> None:
-    def render(request: Request, status: int = 200, error: str | None = None):
-        engine = app.state.engine
-        session = engine.session if engine is not None else KrSession()
-        now = engine.clock() if engine is not None else _now()
-        runners = (app.state.ai or {}) if engine is not None and engine.running else {}
-        return page(request, "ai.html", status, tab="home", logged_in=True,
-                    stop=control.stop_info(), error=error,
-                    ai=view(runners, app.state.client, session, now))
-
+def register(app: FastAPI) -> None:
     def _now():
         from datetime import datetime
 
         return datetime.now(KST)
-
-    @app.get("/ai")
-    def ai_home(request: Request):
-        return render(request)
 
     def do_switch(action: str, name: str) -> tuple[int, str | None]:
         """(status, why not): 200 done; the one place that flips an AI account."""
@@ -245,18 +232,6 @@ def register(app: FastAPI, page: Callable) -> None:
 
         fields = parse_qs((await request.body()).decode("utf-8", "replace"))
         return fields.get("action", [""])[0], fields.get("account", [""])[0]
-
-    @app.post("/ai/switch")
-    async def switch(request: Request):
-        action, name = await _fields(request)
-
-        def run():
-            status, why = do_switch(action, name)
-            if why is not None:
-                return render(request, status, why)
-            return RedirectResponse("/ai", status_code=303)
-
-        return await run_in_threadpool(run)
 
     @app.get("/api/ai")
     async def api_ai(request: Request):

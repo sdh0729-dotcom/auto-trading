@@ -4,5 +4,6 @@
 <section class="card">
   <h1>{{ title }}</h1>
   <p>{{ text }}</p>
+  {% if logged_in %}<p><a href="/app">처음 화면으로</a></p>{% endif %}
 </section>
 {% endblock %}

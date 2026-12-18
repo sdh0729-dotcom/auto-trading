@@ -1,7 +1,7 @@
-"""The stocks pages. Fakes and a tmp data root only: no server, no network."""
+"""The stock data and its JSON (/api/stocks...). Fakes and a tmp data root only: no server,
+no network. The old server-rendered pages are gone; the same rules are checked as JSON."""
 from __future__ import annotations
 
-import re
 import threading
 import time
 from datetime import date
@@ -22,13 +22,7 @@ from autotrade.toss.auth import TossApiError
 D = Decimal
 PASSWORD = "correct horse 비밀번호"
 LOCAL = "http://localhost"
-UNKNOWN = "확인 불가"
 NOT_FOUND = "종목을 찾을 수 없습니다"
-NO_BARS = "저장된 가격이 없습니다"
-NO_FILINGS = "저장된 공시가 없습니다"
-NO_WARNINGS = "매수 유의사항이 없습니다"
-NO_MATCH = "검색 결과가 없습니다"
-ZERO_WON = re.compile(r"(?<![\d,.])0원")
 
 
 @pytest.fixture(autouse=True)
@@ -113,17 +107,10 @@ def logged_in(toss=None) -> TestClient:
     return client
 
 
-def page(path: str, toss=None, status: int = 200) -> str:
+def api(path: str, toss=None, status: int = 200) -> dict:
     response = logged_in(toss).get(path)
-    assert response.status_code == status
-    assert "보기 전용" in response.text and "<script" not in response.text
-    return response.text
-
-
-def section(text: str, name: str) -> str:
-    found = re.search(rf'<section class="card" id="{name}">(.*?)</section>', text, re.S)
-    assert found, name
-    return found.group(1)
+    assert response.status_code == status, response.status_code
+    return response.json()
 
 
 def symbols(rows: list[dict]) -> list[str]:
@@ -167,58 +154,49 @@ def test_search_unusual_meta_rows():
 
 def test_search_without_a_stored_list():
     assert stocks.search("삼성") is None
-    text = page("/stocks?q=삼성", Toss())
-    assert "저장된 종목 목록을 읽지 못했습니다" in text and NO_MATCH not in text
+    body = api("/api/stocks?q=삼성", Toss())
+    assert body["results"] is None and body["more"] is False        # unknown, not "no match"
 
 
-def test_stocks_page_shows_search_box_results_and_indices(market):
+def test_stocks_api_returns_search_results_and_indices(market):
     toss = Toss()
-    text = page("/stocks?q=삼성", toss)
-    assert 'action="/stocks"' in text and 'name="q"' in text and 'value="삼성"' in text
-    results = section(text, "results")
-    assert 'href="/stocks/005930"' in results and "삼성전자우" in results
-    assert results.index("005935") < results.index("000010")
-    assert "상장폐지" in results
-    indices = section(text, "indices")
-    assert "KOSPI" in indices and "2,812.45" in indices
-    assert "KOSDAQ" in indices and "845.30" in indices and "원" not in indices
+    body = api("/api/stocks?q=삼성", toss)
+    assert body["q"] == "삼성" and body["rank"] == "cap"
+    assert symbols(body["results"]) == ["005930", "005935", "000010"]
+    assert [r["delisted"] for r in body["results"]] == [False, False, True]
+    assert body["indices"] == [{"name": "KOSPI", "value": 2812.45},
+                               {"name": "KOSDAQ", "value": 845.3}]
     assert toss.calls == [("indices", "KOSPI", "KOSDAQ")]
+    assert body["top"] is None                        # a search does not ask for the ranking
 
 
-def test_stocks_page_without_a_query_has_no_results(market):
-    text = page("/stocks", Toss())
-    assert 'id="results"' not in text and NO_MATCH not in text
+def test_stocks_api_without_a_query_has_no_results(market):
+    assert api("/api/stocks", Toss())["results"] == []
 
 
 def test_no_match(market):
-    assert NO_MATCH in page("/stocks?q=없는회사", Toss())
+    assert api("/api/stocks?q=없는회사", Toss())["results"] == []
 
 
 def test_long_result_list_says_it_is_cut():
     meta({f"{i:06d}": (f"회사{i}", False) for i in range(31)})
-    results = section(page("/stocks?q=회사", Toss()), "results")
-    assert results.count('href="/stocks/') == 30 and "30개만" in results
-
-
-def test_query_is_escaped(market):
-    text = page("/stocks?" + urlencode({"q": '<b>"x'}), Toss())
-    assert "<b>" not in text and "&lt;b&gt;" in text and '"x"' not in text
+    body = api("/api/stocks?q=회사", Toss())
+    assert len(body["results"]) == 30 and body["more"] is True
 
 
 @pytest.mark.parametrize("indices", [
     TossApiError(403, "x", "rid"), {}, {"KOSPI": "0", "KOSDAQ": "nan"},
     {"KOSPI": None, "KOSDAQ": "abc"}])
 def test_unreadable_indices_are_unknown(market, indices):
-    shown = section(page("/stocks", Toss(indices=indices)), "indices")
-    assert shown.count(UNKNOWN) == 2
-    assert not re.search(r">\s*0(\.00)?\s*<", shown)
+    body = api("/api/stocks", Toss(indices=indices))
+    assert [i["value"] for i in body["indices"]] == [None, None]    # never shown as 0
 
 
-def test_stocks_pages_work_without_a_client(market):
-    assert section(page("/stocks"), "indices").count(UNKNOWN) == 2
-    text = page("/stocks/005930")
-    assert UNKNOWN in section(text, "price") and UNKNOWN in section(text, "warnings")
-    assert "<polyline" in section(text, "chart")
+def test_stocks_api_works_without_a_client(market):
+    assert [i["value"] for i in api("/api/stocks")["indices"]] == [None, None]
+    body = api("/api/stocks/005930")
+    assert body["price"] is None and body["stock"]["warnings"] is None
+    assert body["closes"][-1][1] == 72500.0
 
 
 # ------------------------------------------------------------------ detail
@@ -233,16 +211,14 @@ def test_detail(market):
     assert sorted(toss.calls) == [("prices", "005930"), ("warnings", "005930")]
 
 
-def test_detail_page(market):
-    text = page("/stocks/005930", Toss())
-    assert "삼성전자" in text and "005930" in text
-    price = section(text, "price")
-    assert "72,000원" in price and "2026-12-01 10:20:30" in price
-    chart = section(text, "chart")
-    assert "일봉 종가 (저장된 마지막 날짜: 2026-01-03)" in chart and "<polyline" in chart
-    assert NO_WARNINGS in section(text, "warnings")
-    assert NO_FILINGS in section(text, "filings")
-    assert UNKNOWN not in text
+def test_detail_api(market):
+    body = api("/api/stocks/005930", Toss())
+    assert body["ok"] is True and body["stock"]["name"] == "삼성전자"
+    assert body["stock"]["symbol"] == "005930" and body["price"] == 72000
+    assert body["stock"]["price_at"]
+    assert body["closes"] == [["2026-01-01", 70000.0], ["2026-01-02", 71000.0],
+                              ["2026-01-03", 72500.0]]
+    assert body["stock"]["warnings"] == [] and body["stock"]["filings"] == []
 
 
 def test_only_the_last_250_closes(market):
@@ -255,11 +231,20 @@ def test_only_the_last_250_closes(market):
 @pytest.mark.parametrize("symbol", [
     "999999", "abcdef", "00593", "0059300", "005930%0A", "%2e%2e", "..%2F..%2Fetc",
     "%2E%2E%2Fkr", "005930/extra", "005930/", "", "<b>aaa", "%EF%BC%90%EF%BC%90%EF%BC%95"])
-def test_unknown_or_unsafe_symbol_is_404(market, symbol):
+def test_unknown_or_unsafe_symbol_is_never_a_stock(market, symbol):
     toss = Toss()
-    text = page(f"/stocks/{symbol}", toss, status=404)
-    assert NOT_FOUND in text and "<b>aaa" not in text
-    assert toss.calls == []
+    response = logged_in(toss).get(f"/api/stocks/{symbol}")
+    assert response.status_code != 200 or "stock" not in response.json()
+    assert "<b>aaa" not in response.text
+    assert toss.calls == [] or symbol == ""          # "" is the search list, which asks indices
+
+
+@pytest.mark.parametrize("symbol", ["999999", "abcdef", "00593", "0059300", "<b>aaa",
+                                    "%EF%BC%90%EF%BC%90%EF%BC%95"])
+def test_unknown_symbol_is_a_json_404_and_asks_toss_nothing(market, symbol):
+    toss = Toss()
+    body = api(f"/api/stocks/{symbol}", toss, status=404)
+    assert body == {"ok": False, "error": NOT_FOUND} and toss.calls == []
 
 
 def test_lowercase_symbol_is_404_even_when_stored():
@@ -279,33 +264,29 @@ def test_symbol_is_checked_before_anything_is_read(monkeypatch, market):
 
 
 def test_no_meta_file_is_404():
-    assert NOT_FOUND in page("/stocks/005930", Toss(), status=404)
+    assert api("/api/stocks/005930", Toss(), status=404)["error"] == NOT_FOUND
 
 
 def test_no_bars(market):
-    text = page("/stocks/000020", Toss())
-    assert NO_BARS in section(text, "chart") and 'class="chart"' not in text
+    body = api("/api/stocks/000020", Toss())
+    assert body["closes"] == []                       # stored, but empty: not "unknown"
 
 
 def test_one_bar_shows_its_date_and_close(market):
     bars("000020", [1234.0])
-    chart = section(page("/stocks/000020", Toss()), "chart")
-    assert "저장된 마지막 날짜: 2026-01-01" in chart and "1,234원" in chart
-    assert "<svg" not in chart and NO_BARS not in chart
+    assert api("/api/stocks/000020", Toss())["closes"] == [["2026-01-01", 1234.0]]
 
 
 def test_unreadable_bars_are_unknown(market):
     (data_root() / "kr" / "1d" / "000020.parquet").write_bytes(b"not parquet")
-    chart = section(page("/stocks/000020", Toss()), "chart")
-    assert UNKNOWN in chart and NO_BARS not in chart
+    assert api("/api/stocks/000020", Toss())["closes"] is None
 
 
 def test_delisted_stock(market):
     gone = TossApiError(404, "stock-not-found", "rid")
-    text = page("/stocks/000010", Toss(price=None, warnings=gone))
-    assert "상장폐지된 종목입니다" in text
-    assert UNKNOWN in section(text, "price") and UNKNOWN in section(text, "warnings")
-    assert NO_WARNINGS not in text and not ZERO_WON.search(text)
+    body = api("/api/stocks/000010", Toss(price=None, warnings=gone))
+    assert body["stock"]["delisted"] is True
+    assert body["price"] is None and body["stock"]["warnings"] is None   # unknown, not 0
 
 
 @pytest.mark.parametrize("error", [
@@ -313,11 +294,12 @@ def test_delisted_stock(market):
     RuntimeError("secret 123-45-678901")])
 def test_toss_failure_keeps_the_page(market, error, caplog):
     filings(("1", "005930", date(2026, 1, 2), "분기보고서", "삼성전자"))
-    text = page("/stocks/005930", Toss(price=error, warnings=error))
-    assert UNKNOWN in section(text, "price") and UNKNOWN in section(text, "warnings")
-    assert NO_WARNINGS not in text and not ZERO_WON.search(text)
-    assert "삼성전자" in text and "<polyline" in text and "분기보고서" in text
-    assert "123-45" not in text and "123-45" not in caplog.text
+    response = logged_in(Toss(price=error, warnings=error)).get("/api/stocks/005930")
+    body = response.json()
+    assert body["price"] is None and body["stock"]["warnings"] is None
+    assert body["stock"]["name"] == "삼성전자" and body["closes"]
+    assert [f["title"] for f in body["stock"]["filings"]] == ["분기보고서"]
+    assert "123-45" not in response.text and "123-45" not in caplog.text
     assert type(error).__name__ in caplog.text
 
 
@@ -331,8 +313,7 @@ def test_one_toss_failure_does_not_hide_the_other(market):
 
 @pytest.mark.parametrize("price", ["0", "-1", "abc", "NaN", "Infinity", None])
 def test_unusable_price_is_unknown_not_zero(market, price):
-    text = page("/stocks/005930", Toss(price=price))
-    assert UNKNOWN in section(text, "price") and not ZERO_WON.search(text)
+    assert api("/api/stocks/005930", Toss(price=price))["price"] is None
 
 
 def test_warning_labels(market):
@@ -343,8 +324,8 @@ def test_warning_labels(market):
     assert stocks.detail("005930", toss)["warnings"] == [
         "정리매매", "단기과열", "투자경고", "투자위험", "변동성완화장치", "신주인수권",
         "기타 유의사항 (<i>NEW)"]
-    shown = section(page("/stocks/005930", toss), "warnings")
-    assert "정리매매" in shown and "<i>" not in shown and "&lt;i&gt;" in shown
+    shown = api("/api/stocks/005930", toss)["stock"]["warnings"]
+    assert shown[0] == "정리매매" and shown[-1] == "기타 유의사항 (<i>NEW)"   # data, not markup
 
 
 @pytest.mark.parametrize("answer", [None, {"a": 1}, [{}], ["OVERHEATED"]])
@@ -365,9 +346,9 @@ def test_filings_newest_first_and_only_this_stock(market):
     assert found[0] == {"filed_date": date(2026, 3, 1), "filing_id": "3",
                         "title": "최신 <b>공시", "filer": "을"}
     assert found[1]["filer"] == ""
-    shown = section(page("/stocks/005930", Toss()), "filings")
-    assert shown.index("2026-03-01") < shown.index("2026-02-01") < shown.index("2026-01-05")
-    assert "다른 회사" not in shown and "<b>" not in shown and "None" not in shown
+    shown = api("/api/stocks/005930", Toss())["stock"]["filings"]
+    assert [f["filed_date"] for f in shown] == ["2026-03-01", "2026-02-01", "2026-01-05"]
+    assert "다른 회사" not in str(shown) and "None" not in str(shown)
 
 
 def test_latest_20_filings(market):
@@ -382,8 +363,8 @@ def test_unreadable_filings_are_unknown(market):
     path = data_root() / "kr" / "events" / "filings.parquet"
     path.parent.mkdir(parents=True)
     path.write_bytes(b"not parquet")
-    shown = section(page("/stocks/005930", Toss()), "filings")
-    assert UNKNOWN in shown and NO_FILINGS not in shown
+    body = api("/api/stocks/005930", Toss())
+    assert body["stock"]["filings"] is None and body["summaries"] is None   # unknown, not empty
 
 
 # ------------------------------------------------------------------ the 10 minute cache
@@ -448,23 +429,21 @@ def test_a_hanging_toss_does_not_hold_the_page_or_pile_up_threads(monkeypatch, m
     try:
         for _ in range(3):
             started = time.monotonic()
-            response = client.get("/stocks/005930")
+            response = client.get("/api/stocks/005930")
             # one shared wait, not one per call
             assert time.monotonic() - started < 0.38
             assert response.status_code == 200
-            text = response.text
-            assert UNKNOWN in section(text, "price")
-            assert UNKNOWN in section(text, "warnings")
-            assert "삼성전자" in text and "<polyline" in text
-            assert NO_WARNINGS not in text
+            body = response.json()
+            assert body["price"] is None and body["stock"]["warnings"] is None
+            assert body["stock"]["name"] == "삼성전자" and body["closes"]
         assert sorted(toss.calls) == [("prices", "005930"), ("warnings", "005930")]
         assert len(toss.threads()) == 2
-        assert section(client.get("/stocks").text, "indices").count(UNKNOWN) == 2
+        assert [i["value"] for i in client.get("/api/stocks").json()["indices"]] == [None, None]
         assert len(toss.threads()) == 3
     finally:
         toss.finish()
     # once Toss answers again, the next page asks again and shows the values
-    assert "72,000원" in client.get("/stocks/005930").text
+    assert client.get("/api/stocks/005930").json()["price"] == 72000
     assert len(toss.calls) == 5
 
 
@@ -565,25 +544,23 @@ def test_top_without_a_client_is_unknown(boards):
     assert stocks.top(None) is None
 
 
-def test_stocks_page_shows_the_chosen_board(boards):
-    text = page("/stocks", rank_toss())
-    top = section(text, "top")
-    assert "SK하이닉스" in top and "에코프로비엠" not in top
-    assert top.index("SK하이닉스") < top.index("삼성전자")
-    assert 'href="/stocks/000660"' in top and 'href="/stocks?board=KOSDAQ"' in top
-    assert "에코프로비엠" in section(page("/stocks?board=KOSDAQ", rank_toss()), "top")
-    assert "SK하이닉스" in section(page("/stocks?board=nonsense", rank_toss()), "top")
+def test_stocks_api_shows_the_chosen_board(boards):
+    top = api("/api/stocks", rank_toss())["top"]
+    assert symbols(top) == ["000660", "005930"]       # biggest market cap first
+    assert symbols(api("/api/stocks?board=KOSDAQ", rank_toss())["top"]) == ["247540"]
+    assert symbols(api("/api/stocks?board=nonsense", rank_toss())["top"]) == [
+        "000660", "005930"]
 
 
-def test_stocks_page_with_a_query_does_not_ask_for_the_top(boards):
+def test_stocks_api_with_a_query_does_not_ask_for_the_top(boards):
     toss = rank_toss()
-    text = page("/stocks?q=005930", toss)
-    assert 'id="top"' not in text
+    body = api("/api/stocks?q=005930", toss)
+    assert body["top"] is None
     assert not any(call[0] == "stocks" for call in toss.calls)
 
 
-def test_stocks_page_top_unknown_when_toss_fails(boards):
-    assert UNKNOWN in section(page("/stocks", Toss()), "top")      # Toss has no get_stocks
+def test_stocks_api_top_unknown_when_toss_fails(boards):
+    assert api("/api/stocks", Toss())["top"] is None      # Toss has no get_stocks
 
 
 # ------------------------------------------------------------------ rankings
@@ -618,22 +595,22 @@ def test_rankings_use_the_latest_date_only(movers):
 
 def test_rankings_none_without_data():
     assert stocks.read_rankings() is None
-    text = page("/stocks?rank=up")
-    assert UNKNOWN in section(text, "rank") or "계산 중" in section(text, "rank")
+    body = api("/api/stocks?rank=up")
+    assert body["rank"] == "up" and body["moves"] is None      # still computing or unknown
 
 
-def test_rank_page_shows_the_date(movers):
+def test_rank_api_shows_the_date(movers):
     client = logged_in()
     for _ in range(50):
-        text = client.get("/stocks?rank=value").text
-        if "계산 중" not in text:
+        body = client.get("/api/stocks?rank=value").json()
+        if body["ready"]:
             break
         time.sleep(0.05)
-    rank = section(text, "rank")
-    assert "2026-03-03" in rank and "종가×거래량" in rank
-    assert rank.index("내림") < rank.index("오름") and "멈춤" not in rank
-    assert 'id="top"' not in text
-    assert 'id="top"' in client.get("/stocks?rank=zzz").text
+    assert body["ready"] is True and body["moves"]["date"] == "2026-03-03"
+    rows = [r["symbol"] for r in body["moves"]["rows"]]
+    assert rows == ["000002", "000001"]                # 내림 (traded more) before 오름; 멈춤 out
+    assert body["top"] is None
+    assert client.get("/api/stocks?rank=zzz").json()["rank"] == "cap"
 
 
 def test_one_newer_file_does_not_decide_the_ranking_date():

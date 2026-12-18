@@ -25,10 +25,9 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from autotrade.app import (ai_web, basket, dashboard, stocks_api, filing_ai, history, home_api, market, paper_web, pie, security,
-                           signals, stocks, tossview, watchlist)
+from autotrade.app import (ai_web, dashboard, history, home_api, market, paper_web, security,
+                           stocks, stocks_api, tossview)
 from autotrade.app.account import KST, LOADING, AccountCache
-from autotrade.app.charts import line_svg, mini_svg
 
 HERE = Path(__file__).parent
 COOKIE = "session"
@@ -56,89 +55,6 @@ OLD_AFTER_S = 90
 CHART_WIDTH = 340        # about a phone's card, so that the labels keep their size
 SEARCH_SHOWN = 30
 log = logging.getLogger(__name__)
-
-
-# ---------------------------------------------------------------- how values are shown
-# None is always 확인 불가, never 0.
-def _number(value: Decimal, least: int, most: int) -> str:
-    """With thousands separators and `least` to `most` decimals."""
-    text = f"{_rounded(value, most):,f}"
-    if most > least:
-        whole, _, decimals = text.partition(".")
-        decimals = decimals.rstrip("0").ljust(least, "0")
-        text = f"{whole}.{decimals}" if decimals else whole
-    return text
-
-
-def _rounded(value: Decimal | int, places: int) -> Decimal:
-    # int: the paper ledger keeps prices and quantities as whole numbers
-    return Decimal(value).quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
-
-
-def _won(value: Decimal | None) -> str:
-    return UNKNOWN if value is None else f"{int(_rounded(value, 0)):,}원"
-
-
-def _signed(value: Decimal | None, places: int, unit: str) -> tuple[str, str]:
-    """(style class, text) of a change; the sign is that of the value as shown."""
-    if value is None:
-        return "unknown", UNKNOWN
-    shown = _rounded(value, places)
-    kind, sign = (("up", "+") if shown > 0 else ("down", "-") if shown < 0
-                  else ("flat", "±"))
-    return kind, f"{sign}{abs(shown):,f}{unit}"
-
-
-def _signed_won(value: Decimal | None) -> tuple[str, str]:
-    return _signed(value, 0, "원")
-
-
-def _signed_percent(fraction: Decimal | None) -> tuple[str, str]:
-    return _signed(None if fraction is None else fraction * 100, 2, "%")
-
-
-def _price(value: Decimal | None, currency: str) -> str:
-    """A price in its own currency."""
-    if value is None:
-        return UNKNOWN
-    if currency == "KRW":
-        return f"{_number(value, 0, 2)}원"
-    if currency == "USD":
-        return f"${_number(value, 2, 4)}"
-    return f"{_number(value, 0, 4)} {currency}"
-
-
-def _rate(value: Decimal) -> str:
-    return f"{_number(value, 2, 2)}원"
-
-
-def _shares(value: Decimal | None) -> str:
-    return UNKNOWN if value is None else f"{_number(value, 0, 6)}주"
-
-
-def _index_value(value: Decimal | None) -> str:
-    """A market index: points, not money."""
-    return UNKNOWN if value is None else _number(value, 2, 2)
-
-
-def _close(value: float) -> str:
-    """A stored closing price in won."""
-    return _price(Decimal(str(value)), "KRW")
-
-
-def _kst(at: datetime | None, form: str = "%Y-%m-%d %H:%M:%S") -> str:
-    if at is None:
-        return UNKNOWN
-    return (at if at.tzinfo is None else at.astimezone(KST)).strftime(form)
-
-
-def _pie_parts(sectors) -> list[dict]:
-    return pie.slices([(s["name"], s["weight"]) for s in sectors])
-
-
-FILTERS = {"pie_parts": _pie_parts, "pie_gradient": pie.conic, "won": _won, "signed_won": _signed_won, "signed_percent": _signed_percent,
-           "price": _price, "rate": _rate, "shares": _shares, "kst": _kst,
-           "index_value": _index_value, "close": _close}
 
 
 # ---------------------------------------------------------------- requests
@@ -238,8 +154,6 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     view = tossview.TossView(toss_calls)
     limiter = security.LoginLimiter(clock)
     templates = Jinja2Templates(directory=HERE / "templates")
-    templates.env.filters.update(FILTERS)
-    templates.env.globals["paper_notes"] = paper_web.NOTES
 
     def volume_card(n: int = HOME_VOLUME_SHOWN) -> dict:
         """The home card: the most traded stocks from Toss, or rows None when Toss gave none."""
@@ -248,23 +162,18 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                 "at": None if got is None else got["at"],
                 "note": market.session_note(datetime.fromtimestamp(clock(), KST))}
 
-    templates.env.globals["volume_card"] = volume_card
     # in the cache, so that a snapshot fetched in the background is kept even when no
     # page is asked for it afterwards
     cache.on_fresh = history.record
 
     def page(request: Request, name: str, status: int = 200, **context) -> HTMLResponse:
-        # the token of the forms (logout, later the orders) on every logged-in page
-        cookie = request.cookies.get(COOKIE)
-        # which badge the header shows: paper pages and real-account pages never mix
-        context["paper"] = paper_web.is_paper(request.scope["path"])
-        context["csrf"] = (security.csrf_token(cookie)
-                           if context.get("logged_in") and cookie
-                           and security.valid_session(cookie, clock()) else None)
+        # only the login page and the plain notices are server-rendered; the rest is the app
         return templates.TemplateResponse(request, name, context, status_code=status)
 
     def message(request: Request, title: str, text: str, status: int = 200,
                 tab: str | None = None, logged_in: bool = True) -> HTMLResponse:
+        if request.scope["path"].startswith("/api/"):     # the React app reads data, not pages
+            return JSONResponse({"ok": False, "error": text}, status_code=status)
         return page(request, "soon.html", status, title=title, text=text, tab=tab,
                     logged_in=logged_in)
 
@@ -393,171 +302,26 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         response.delete_cookie(COOKIE, **_cookie_flags(request))
         return response
 
+    # the old pages' addresses now lead to the same screen of the React app
+    OLD_PAGES = ("stocks", "basket", "watchlist", "signals", "paper", "orders", "auto", "ai")
+
     @app.get("/")
-    def home(request: Request):
-        snapshot, reason = cache.get()
-        old = (snapshot is not None
-               and clock() - snapshot.taken_at.timestamp() > OLD_AFTER_S)
-        return page(request, "home.html", tab="home", logged_in=True,
-                    snapshot=snapshot, reason=reason, old=old,
-                    cards=real_cards(snapshot),
-                    loading=reason in (None, LOADING), loading_text=LOADING,
-                    chart=line_svg(history.load(), width=CHART_WIDTH),
-                    unknown=UNKNOWN, later=LATER)
+    def old_home():
+        return RedirectResponse("/app", status_code=303)
 
-    @app.get("/stocks")
-    def stock_search(request: Request, q: str = "", board: str = "", rank: str = ""):
-        q = q.strip()[:stocks.MAX_QUERY]
-        board = board if board in stocks.BOARDS else stocks.BOARDS[0]
-        rank = rank if rank in RANKS else "cap"
-        ranked = None if q or rank != "cap" else stocks.top(client, toss_calls)
-        local = rank in ("up", "down", "value")
-        ready, moves = stocks.rankings() if local and not q else (False, None)
-        hot = volume_card(market.VOLUME_TOP) if rank == "volume" and not q else None
-        # one more than is shown, to know whether the list was cut
-        results = stocks.search(q, SEARCH_SHOWN + 1)
-        more = results is not None and len(results) > SEARCH_SHOWN
-        return page(request, "stocks.html", tab="stocks", logged_in=True, q=q,
-                    results=None if results is None else results[:SEARCH_SHOWN], more=more,
-                    indices=stocks.indices(client, toss_calls),
-                    max_query=stocks.MAX_QUERY, unknown=UNKNOWN, board=board,
-                    boards=stocks.BOARDS, top=None if ranked is None else ranked[board],
-                    rank=rank, ranks=RANKS, ready=ready, moves=moves, hot=hot,
-                    names=stocks.names())
+    def lead_to_app(old: str):
+        def go(request: Request, rest: str = ""):
+            target = f"/app/{old}" + (f"/{rest}" if rest else "")
+            query = request.url.query
+            return RedirectResponse(target + (f"?{query}" if query else ""), status_code=303)
+        return go
 
-    # `:path`, so that a symbol with slashes gets the same answer as any other unknown one
-    @app.get("/stocks/{symbol:path}")
-    def stock_detail(request: Request, symbol: str):
-        # the route's pattern lets a trailing newline through without it being in `symbol`
-        exact = request.scope["path"] == f"/stocks/{symbol}"
-        stock = stocks.detail(symbol, client, toss_calls) if exact else None
-        if stock is None:
-            return message(request, "종목", "종목을 찾을 수 없습니다", 404, tab="stocks")
-        now = datetime.fromtimestamp(clock(), KST)
-        today = now.date()
-        days = view.candles(client, stock["symbol"])      # Toss daily bars; None = failed
-        # a signal only uses days that are over; the chart may show today's running bar
-        reading = None if days is None else signals.compute(
-            market.regular_session_bars(days, now))
-        return page(request, "stock.html", tab="stocks", logged_in=True, stock=stock,
-                    quote=view.change(client, stock["symbol"], stock["price"], today),
-                    mini=None if days is None else mini_svg(list(days["close"].tail(60))),
-                    signal=reading, signal_warning=signals.WARNING,
-                    signal_comment_note=signals.COMMENT_NOTE, toss_failed=days is None,
-                    session_note=market.session_note(now),
-                    chart=line_svg(stock["closes"] or [], width=CHART_WIDTH),
-                    unknown=UNKNOWN, in_basket=stock["symbol"] in (basket.load() or []),
-                    in_watchlist=stock["symbol"] in (watchlist.load() or []),
-                    ai=filing_ai.panel(stock["filings"], today, app.state.gemini_ask),
-                    ai_notice=SUMMARY_NOTICES.get(request.query_params.get("s", "")),
-                    ai_disclaimer=filing_ai.DISCLAIMER)
+    for old in OLD_PAGES:
+        app.get(f"/{old}")(lead_to_app(old))
+        app.get(f"/{old}/{{rest:path}}")(lead_to_app(old))
 
-    @app.post("/stocks/{symbol}/summary")
-    async def filing_summary(request: Request, symbol: str):
-        """The only place that may call Gemini: the button on the stock page."""
-        def run():
-            stock = stocks.detail(symbol, None)
-            if stock is None or stock["filings"] is None:
-                return message(request, "종목", "종목을 찾을 수 없습니다", 404, tab="stocks")
-            today = datetime.fromtimestamp(clock(), KST).date()
-            got = filing_ai.summarize_missing(stock["filings"], stock["name"], symbol, today,
-                                              app.state.gemini_ask)
-            result = ("stopped" if got["stopped"] and not got["done"] and not got["failed"]
-                      else "fail" if got["failed"] else "ok")
-            return RedirectResponse(f"/stocks/{symbol}?s={result}#filing-ai", status_code=303)
-
-        return await run_in_threadpool(run)
-
-    def basket_page(request: Request, status: int = 200, error: str | None = None):
-        symbols = basket.load()
-        today = datetime.fromtimestamp(clock(), KST).date()
-        rows = None if symbols is None else stocks.watched(symbols, today, client, toss_calls)
-        return page(request, "basket.html", status, tab="stocks", sub="basket",
-                    logged_in=True, rows=rows, error=error, limit=basket.MAX_ITEMS)
-
-    @app.get("/basket")
-    def basket_view(request: Request):
-        return basket_page(request)
-
-    @app.post("/basket")
-    async def basket_change(request: Request):
-        fields = parse_qs((await request.body()).decode("utf-8", "replace"))
-        symbol = fields.get("symbol", [""])[0]
-        change = {"add": basket.add, "remove": basket.remove}.get(fields.get("action", [""])[0])
-
-        def run():
-            if change is None:
-                return basket_page(request, 400, "알 수 없는 요청입니다")
-            refused = change(symbol)
-            if refused:
-                return basket_page(request, 400, refused)
-            return RedirectResponse("/basket", status_code=303)
-
-        return await run_in_threadpool(run)
-
-    def watchlist_page(request: Request, status: int = 200, error: str | None = None):
-        symbols = watchlist.load()
-        rows = None
-        if symbols is not None:
-            prices = view.prices(client, symbols) if symbols else {}
-            rows = [{"symbol": s, "name": (stocks.lookup(s) or {"name": s})["name"],
-                     "price": (prices or {}).get(s)} for s in symbols]
-        return page(request, "watchlist.html", status, tab="stocks", sub="watchlist",
-                    logged_in=True, rows=rows, error=error, limit=watchlist.MAX_ITEMS,
-                    failed=tossview.FAILED,
-                    note=market.session_note(datetime.fromtimestamp(clock(), KST)))
-
-    def signal_board(request: Request):
-        """The reference indicators of every basket and watchlist stock in one table."""
-        picked = [("바구니", c) for c in (basket.load() or [])]
-        picked += [("관심", c) for c in (watchlist.load() or [])]
-        seen, rows = set(), []
-        now = datetime.fromtimestamp(clock(), KST)
-        for source, symbol in picked:
-            if symbol in seen:
-                continue
-            seen.add(symbol)
-            if len(rows) >= tossview.MAX_SYMBOLS:
-                break
-            days = view.candles(client, symbol)
-            reading = None if days is None else signals.compute(
-                market.regular_session_bars(days, now))
-            rows.append({"symbol": symbol, "source": source,
-                         "name": (stocks.lookup(symbol) or {"name": symbol})["name"],
-                         "failed": days is None, "reading": reading})
-        counts = {v: sum(1 for r in rows if r["reading"] and r["reading"].get("status") == "ok"
-                         and r["reading"]["verdict"] == v) for v in ("강세", "중립", "약세")}
-        return page(request, "signals.html", tab="stocks", sub="signals", logged_in=True,
-                    rows=rows, counts=counts, warning=signals.WARNING, failed=tossview.FAILED,
-                    cap=tossview.MAX_SYMBOLS, note=market.session_note(now))
-
-    @app.get("/signals")
-    async def signal_board_view(request: Request):
-        return await run_in_threadpool(signal_board, request)
-
-    @app.get("/watchlist")
-    def watchlist_view(request: Request):
-        return watchlist_page(request)
-
-    @app.post("/watchlist")
-    async def watchlist_change(request: Request):
-        fields = parse_qs((await request.body()).decode("utf-8", "replace"))
-        symbol = fields.get("symbol", [""])[0]
-        change = {"add": watchlist.add,
-                  "remove": watchlist.remove}.get(fields.get("action", [""])[0])
-
-        def run():
-            if change is None:
-                return watchlist_page(request, 400, "알 수 없는 요청입니다")
-            refused = change(symbol)
-            if refused:
-                return watchlist_page(request, 400, refused)
-            return RedirectResponse("/watchlist", status_code=303)
-
-        return await run_in_threadpool(run)
-
-    paper_web.register(app, page, clock)
-    ai_web.register(app, page)
+    paper_web.register(app, clock)
+    ai_web.register(app)
     dashboard.register(app)
     home_api.register(app, clock=clock, real_cards=real_cards)
     stocks_api.register(app, view=view, toss_calls=toss_calls, clock=clock, ranks=RANKS,

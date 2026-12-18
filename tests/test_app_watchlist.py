@@ -1,8 +1,8 @@
-"""The watchlist: its own file (never the auto-buy basket), CSRF, validation, Toss prices only."""
+"""The watchlist (/api/watchlist): its own file (never the auto-buy basket), CSRF, validation,
+Toss prices only."""
 from __future__ import annotations
 
 import json
-import re
 import stat
 from urllib.parse import urlencode
 
@@ -18,7 +18,6 @@ from autotrade.data.store import data_root, save_meta
 PASSWORD = "correct horse 비밀번호"
 LOCAL = "http://localhost"
 FORM = {"content-type": "application/x-www-form-urlencoded", "origin": LOCAL}
-CSRF_RE = re.compile(r'name="csrf" value="([^"]*)"')
 
 
 class FakeToss:
@@ -62,21 +61,28 @@ def logged_in(client=None):
     return web
 
 
+def csrf(web):
+    return web.get("/api/session").json()["csrf"]
+
+
 def change(web, symbol, action, token=None):
-    token = token or CSRF_RE.search(web.get("/watchlist").text).group(1)
-    return web.post("/watchlist", content=urlencode(
-        {"csrf": token, "symbol": symbol, "action": action}), headers=FORM)
+    return web.post("/api/watchlist", content=urlencode(
+        {"csrf": token or csrf(web), "symbol": symbol, "action": action}), headers=FORM)
+
+
+def rows(web):
+    return web.get("/api/watchlist").json()["rows"]
 
 
 def test_add_and_remove_use_their_own_file_and_leave_the_basket_alone():
     seed()
     basket.add("000002")
     web = logged_in(FakeToss())
-    assert change(web, "000001", "add").headers["location"] == "/watchlist"
+    assert change(web, "000001", "add").json() == {"ok": True}
     assert watchlist.load() == ["000001"] and basket.load() == ["000002"]
     assert json.loads((data_root() / "app" / "watchlist.json").read_text()) == ["000001"]
     assert stat.S_IMODE((data_root() / "app" / "watchlist.json").stat().st_mode) == 0o600
-    assert change(web, "000001", "remove").status_code == 303
+    assert change(web, "000001", "remove").json() == {"ok": True}
     assert watchlist.load() == [] and basket.load() == ["000002"]
 
 
@@ -88,32 +94,32 @@ def test_adding_twice_keeps_one():
     assert watchlist.load() == ["000001"]
 
 
-def test_page_lists_names_and_toss_prices_in_one_call():
+def test_api_lists_names_and_toss_prices_in_one_call():
     seed()
     toss = FakeToss()
     web = logged_in(toss)
     change(web, "000001", "add")
     change(web, "000002", "add")
-    page = web.get("/watchlist").text
-    assert "종목1" in page and "종목2" in page and "2,500원" in page
-    assert toss.asked[-1] == ["000001", "000002"]
-    assert "자동 매수 바구니와는 별개" in page and "<script" not in page
+    body = web.get("/api/watchlist").json()
+    assert body["rows"] == [{"symbol": "000001", "name": "종목1", "price": 2500},
+                            {"symbol": "000002", "name": "종목2", "price": 2500}]
+    assert toss.asked[-1] == ["000001", "000002"] and body["limit"] == watchlist.MAX_ITEMS
 
 
-def test_a_toss_failure_is_only_a_note_per_row():
+def test_a_toss_failure_is_only_a_null_price_per_row():
     seed()
     web = logged_in(FakeToss(fail=True))
     change(web, "000001", "add")
-    page = web.get("/watchlist").text
-    assert "시세를 받지 못했습니다" in page and "secret detail" not in page
-    assert "종목1" in page
+    r = web.get("/api/watchlist")
+    assert r.json()["rows"] == [{"symbol": "000001", "name": "종목1", "price": None}]
+    assert "secret detail" not in r.text and r.json()["failed"]
 
 
 def test_without_toss_no_stored_price_is_used_instead():
     seed()
     web = logged_in(None)
     change(web, "000001", "add")
-    assert "시세를 받지 못했습니다" in web.get("/watchlist").text
+    assert rows(web)[0]["price"] is None
 
 
 @pytest.mark.parametrize("symbol, action", [("999999", "add"), ("../x", "add"), ("", "add"),
@@ -121,7 +127,8 @@ def test_without_toss_no_stored_price_is_used_instead():
 def test_bad_requests_are_refused_and_nothing_is_written(symbol, action):
     seed()
     web = logged_in()
-    assert change(web, symbol, action).status_code == 400
+    r = change(web, symbol, action)
+    assert r.status_code == 400 and r.json()["ok"] is False
     assert watchlist.load() == []
 
 
@@ -129,9 +136,9 @@ def test_the_list_has_a_limit():
     codes = seed(watchlist.MAX_ITEMS + 1)
     web = logged_in()
     for code in codes[:-1]:
-        assert change(web, code, "add").status_code == 303
+        assert change(web, code, "add").status_code == 200
     r = change(web, codes[-1], "add")
-    assert r.status_code == 400 and f"{watchlist.MAX_ITEMS}개까지" in r.text
+    assert r.status_code == 400 and f"{watchlist.MAX_ITEMS}개까지" in r.json()["error"]
     assert len(watchlist.load()) == watchlist.MAX_ITEMS
 
 
@@ -142,10 +149,9 @@ def test_an_unreadable_file_is_never_overwritten():
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("not json")
     assert change(web, "000001", "add", token="x").status_code == 403
-    token = CSRF_RE.search(web.get("/").text).group(1)
-    r = change(web, "000001", "add", token=token)
+    r = change(web, "000001", "add")
     assert r.status_code == 400 and path.read_text() == "not json"
-    assert "읽지 못했습니다" in web.get("/watchlist").text
+    assert web.get("/api/watchlist").json()["rows"] is None      # unknown, not empty
 
 
 def test_post_needs_the_csrf_token_and_a_login():
@@ -155,19 +161,29 @@ def test_post_needs_the_csrf_token_and_a_login():
     assert watchlist.load() == []
     anon = TestClient(create_app(AccountCache(type("C", (), {"get": lambda s: (None, "x")})())),
                       base_url=LOCAL, follow_redirects=False)
-    for r in (anon.get("/watchlist"),
-              anon.post("/watchlist", content="csrf=x&symbol=000001&action=add", headers=FORM)):
-        assert r.status_code == 303 and r.headers["location"] == "/login"
+    for r in (anon.get("/api/watchlist"),
+              anon.post("/api/watchlist", content="csrf=x&symbol=000001&action=add",
+                        headers=FORM)):
+        assert r.status_code == 401 and r.json() == {"ok": False}
+    assert watchlist.load() == []
 
 
-def test_stock_page_has_the_star_button_that_flips():
+def test_stock_detail_tells_whether_it_is_in_the_watchlist():
     seed()
     web = logged_in(FakeToss())
-    page = web.get("/stocks/000001").text
-    assert "☆ 관심 종목에 담기" in page and 'value="add"' in page
+    assert web.get("/api/stocks/000001").json()["in_watchlist"] is False
     change(web, "000001", "add")
-    assert "★ 관심 종목에서 빼기" in web.get("/stocks/000001").text
-    assert "/watchlist" in web.get("/stocks").text
+    assert web.get("/api/stocks/000001").json()["in_watchlist"] is True
+    change(web, "000001", "remove")
+    assert web.get("/api/stocks/000001").json()["in_watchlist"] is False
+
+
+def test_the_old_form_address_is_gone():
+    seed()
+    web = logged_in()
+    r = web.post("/watchlist", content=urlencode(
+        {"csrf": csrf(web), "symbol": "000001", "action": "add"}), headers=FORM)
+    assert r.status_code in (404, 405) and watchlist.load() == []
 
 
 def test_nothing_in_the_engine_or_rules_reads_the_watchlist():

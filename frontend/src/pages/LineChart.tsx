@@ -37,15 +37,19 @@ export default function LineChart({ series }: { series: Series[] }) {
         }}>
         {ticks.map((t) => (
           <g key={t}>
-            <line x1={PAD.l} x2={W - PAD.r} y1={y(t)} y2={y(t)} stroke="#e5e7eb" />
-            <text x={PAD.l - 6} y={y(t) + 4} fontSize="11" textAnchor="end" fill="#6b7280">{t.toFixed(0)}</text>
+            <line x1={PAD.l} x2={W - PAD.r} y1={y(t)} y2={y(t)} stroke="#eceef2" />
+            <text x={PAD.l - 6} y={y(t) + 4} fontSize="12" textAnchor="end" fill="#6b7280">{t.toFixed(0)}</text>
           </g>
         ))}
         <line x1={PAD.l} x2={W - PAD.r} y1={y(100)} y2={y(100)} stroke="#9ca3af" strokeDasharray="4 3" />
-        <text x={PAD.l} y={H - 6} fontSize="11" fill="#6b7280">{days[0].slice(5)}</text>
-        <text x={W - PAD.r} y={H - 6} fontSize="11" textAnchor="end" fill="#6b7280">{days[days.length - 1].slice(5)}</text>
+        <text x={PAD.l} y={H - 6} fontSize="12" fill="#6b7280">{days[0].slice(5)}</text>
+        <text x={W - PAD.r} y={H - 6} fontSize="12" textAnchor="end" fill="#6b7280">{days[days.length - 1].slice(5)}</text>
+        {rebased.length === 1 && (
+          <polygon fill={rebased[0].color} fillOpacity="0.1"
+            points={`${x(rebased[0].pts[0].d)},${y(min)} ${rebased[0].pts.map((p) => `${x(p.d)},${y(p.v)}`).join(' ')} ${x(rebased[0].pts[rebased[0].pts.length - 1].d)},${y(min)}`} />
+        )}
         {rebased.map((s) => (
-          <polyline key={s.key} fill="none" stroke={s.color} strokeWidth="2" strokeLinejoin="round"
+          <polyline key={s.key} fill="none" stroke={s.color} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round"
             points={s.pts.map((p) => `${x(p.d)},${y(p.v)}`).join(' ')} />
         ))}
         {hoverDay && <line x1={x(hoverDay)} x2={x(hoverDay)} y1={PAD.t} y2={H - PAD.b} stroke="#9ca3af" />}

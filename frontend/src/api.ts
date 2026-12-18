@@ -211,3 +211,16 @@ export async function apiPost(path: string, fields: Record<string, string | true
 
 /** An old-page address ("/orders/result/x", "/auto?saved=1") as the new screen's address. */
 export const toApp = (location: string) => `/app${location}`
+
+/** End the session on every device (the server's /logout), then show the login page. */
+export async function logout(): Promise<void> {
+  const session = await getSession()
+  if (session !== null) {
+    await fetch('/logout', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ csrf: session.csrf }),
+    }).catch(() => undefined)
+  }
+  window.location.assign('/login')
+}

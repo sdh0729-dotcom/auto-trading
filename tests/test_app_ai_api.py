@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from urllib.parse import urlencode
 
-from tests.test_app_ai import (all_off, env, meta, score_file, switched_on, web)  # noqa: F401
+from tests.test_app_ai import (BEFORE, all_off, env, meta, score_file, switched_on, web)  # noqa: F401
 from tests.test_app_paper_pages import FORM
 
 
@@ -37,7 +37,7 @@ def test_ai_api_lists_accounts_with_settings_records_and_the_stored_files(env, w
 
 
 def test_switch_on_and_off_over_json(env, web):
-    env.at(18, 0, day=__import__("tests.test_app_ai", fromlist=["BEFORE"]).BEFORE)
+    env.at(18, 0, day=BEFORE)
     r = post(web, {"account": "ai5", "action": "on"})
     assert r.status_code == 200 and r.json()["ok"] is True
     assert web.http.get("/api/ai").json()["accounts"][4]["on"] is True
@@ -55,7 +55,7 @@ def test_switch_refuses_without_the_csrf_token_and_for_bad_input(env, web):
 
 
 def test_switch_on_is_refused_while_the_emergency_stop_holds(env, web):
-    web.post("/paper/stop")
+    web.post("/api/paper/stop")
     r = post(web, {"account": "ai1", "action": "on"})
     assert r.status_code == 409 and r.json()["ok"] is False
     assert all_off()

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date, timedelta
+from dataclasses import asdict, is_dataclass
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Callable
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from autotrade.app import stocks
 from autotrade.app.paper import control, feed
@@ -169,6 +170,44 @@ def _account(name: str, runner, client, session, now) -> dict:
     return out
 
 
+def _plain(value):
+    """JSON-safe copy: Decimal -> number, date/datetime -> text, dataclass -> dict."""
+    if is_dataclass(value) and not isinstance(value, type):
+        value = asdict(value)
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_plain(v) for v in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if hasattr(value, "__dict__"):          # a plain record object
+        return {k: _plain(v) for k, v in vars(value).items() if not k.startswith("_")}
+    return str(value)
+
+
+def api_view(runners: dict, client, session, now, stop) -> dict:
+    """The [AI 모의] page's data for the React app: the same facts, no new rules."""
+    data = view(runners, client, session, now)
+    accounts = []
+    for a in data["accounts"]:
+        s = a["settings"]
+        accounts.append({
+            "name": a["name"], "title": a["title"], "on": s.on, "from_day": s.from_day,
+            "tripped": s.tripped, "error": a["error"], "broken": a["broken"],
+            "ready": a["ready"], "summary": _plain(a["summary"]),
+            "holdings": _plain(a["holdings"]), "fills": _plain(a["fills"]),
+            "records": [{"at": r["at"].isoformat(), "name": r["name"], "text": r["text"]}
+                        for r in a["records"]],
+            "missed": [[d, t] for d, t in a["missed"]]})
+    return _plain({"ok": True, "accounts": accounts, "ranking": data["ranking"],
+                   "pick": data["pick"], "plan": data["plan"], "start": account.START,
+                   "judge_after": JUDGE_AFTER, "stop": stop})
+
+
 def register(app: FastAPI, page: Callable) -> None:
     def render(request: Request, status: int = 200, error: str | None = None):
         engine = app.state.engine
@@ -188,26 +227,52 @@ def register(app: FastAPI, page: Callable) -> None:
     def ai_home(request: Request):
         return render(request)
 
-    @app.post("/ai/switch")
-    async def switch(request: Request):
+    def do_switch(action: str, name: str) -> tuple[int, str | None]:
+        """(status, why not): 200 done; the one place that flips an AI account."""
+        runners, engine = app.state.ai, app.state.engine
+        if not runners or engine is None or not engine.running:
+            return 409, NOT_RUNNING
+        if action not in ("on", "off") or name not in account.ACCOUNTS:
+            return 400, "알 수 없는 요청입니다"
+        runner = runners.get(name)
+        if runner is None:
+            return 409, NOT_RUNNING
+        why = runner.switch(action == "on")
+        return (409, why) if why is not None else (200, None)
+
+    async def _fields(request: Request) -> tuple[str, str]:
         from urllib.parse import parse_qs
 
         fields = parse_qs((await request.body()).decode("utf-8", "replace"))
-        action = fields.get("action", [""])[0]
-        name = fields.get("account", [""])[0]
+        return fields.get("action", [""])[0], fields.get("account", [""])[0]
+
+    @app.post("/ai/switch")
+    async def switch(request: Request):
+        action, name = await _fields(request)
 
         def run():
-            runners, engine = app.state.ai, app.state.engine
-            if not runners or engine is None or not engine.running:
-                return render(request, 409, NOT_RUNNING)
-            if action not in ("on", "off") or name not in account.ACCOUNTS:
-                return render(request, 400, "알 수 없는 요청입니다")
-            runner = runners.get(name)
-            if runner is None:
-                return render(request, 409, NOT_RUNNING)
-            why = runner.switch(action == "on")
+            status, why = do_switch(action, name)
             if why is not None:
-                return render(request, 409, why)
+                return render(request, status, why)
             return RedirectResponse("/ai", status_code=303)
 
         return await run_in_threadpool(run)
+
+    @app.get("/api/ai")
+    async def api_ai(request: Request):
+        def run():
+            engine = app.state.engine
+            session = engine.session if engine is not None else KrSession()
+            now = engine.clock() if engine is not None else _now()
+            runners = (app.state.ai or {}) if engine is not None and engine.running else {}
+            return api_view(runners, app.state.client, session, now, control.stop_info())
+
+        return JSONResponse(await run_in_threadpool(run), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/ai/switch")
+    async def api_switch(request: Request):
+        # the guard has already checked: same origin, form body, the session's csrf token
+        action, name = await _fields(request)
+        status, why = await run_in_threadpool(do_switch, action, name)
+        body = {"ok": True} if why is None else {"ok": False, "error": why}
+        return JSONResponse(body, status_code=status)

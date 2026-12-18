@@ -175,4 +175,5 @@ def test_nothing_in_the_engine_or_rules_reads_the_watchlist():
     app = Path(__file__).parents[1] / "src" / "autotrade"
     users = [p.relative_to(app).as_posix() for p in app.rglob("*.py")
              if "watchlist" in p.read_text("utf-8")]
-    assert sorted(users) == ["app/watchlist.py", "app/web.py"]
+    # the page, its list module and the page's JSON twin; never the engine or a rule
+    assert sorted(users) == ["app/stocks_api.py", "app/watchlist.py", "app/web.py"]

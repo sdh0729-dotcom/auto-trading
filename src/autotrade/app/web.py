@@ -19,13 +19,13 @@ from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from autotrade.app import (ai_web, basket, filing_ai, history, market, paper_web, pie, security,
+from autotrade.app import (ai_web, basket, dashboard, stocks_api, filing_ai, history, market, paper_web, pie, security,
                            signals, stocks, tossview, watchlist)
 from autotrade.app.account import KST, LOADING, AccountCache
 from autotrade.app.charts import line_svg, mini_svg
@@ -304,6 +304,8 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         if path == "/login" or path.startswith("/static/"):
             return None
         if not security.valid_session(request.cookies.get(COOKIE), clock()):
+            if path.startswith("/api/"):            # the React app: it handles the 401 itself
+                return JSONResponse({"ok": False}, status_code=401)
             return RedirectResponse("/login", status_code=303)
         return None
 
@@ -316,6 +318,11 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
                 response = await without_token(request)
             if response is None:
                 response = await call_next(request)
+                if (request.scope["path"].startswith("/api/") and response.status_code == 303
+                        and "location" in response.headers):
+                    # the React app follows a redirect itself: say where, as data
+                    response = JSONResponse({"ok": True, "redirect": response.headers["location"]},
+                                            headers={"Cache-Control": "no-store"})
         except Exception as e:
             # only the type: a message or traceback could carry account data
             log.error("request failed: %s", type(e).__name__)
@@ -551,6 +558,24 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
 
     paper_web.register(app, page, clock)
     ai_web.register(app, page)
+    dashboard.register(app)
+    stocks_api.register(app, view=view, toss_calls=toss_calls, clock=clock, ranks=RANKS,
+                        volume_card=volume_card)
+
+    # the React app (frontend/, built into static/app/): same login, same cookie
+    @app.get("/api/session")
+    def api_session(request: Request):
+        cookie = request.cookies.get(COOKIE)
+        return JSONResponse({"ok": True, "csrf": security.csrf_token(cookie)})
+
+    @app.get("/app")
+    @app.get("/app/{rest:path}")
+    def react_app(rest: str = ""):
+        index = HERE / "static" / "app" / "index.html"
+        if not index.is_file():
+            return Response("화면이 아직 만들어지지 않았습니다(frontend 빌드 필요)", status_code=503,
+                            media_type="text/plain; charset=utf-8")
+        return FileResponse(index)
 
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     app.add_middleware(_HttpOnly)          # added last: the outermost layer

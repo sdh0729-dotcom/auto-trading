@@ -1,0 +1,235 @@
+import { useEffect, useState } from 'react'
+import { Banner } from '@astryxdesign/core/Banner'
+import { Button } from '@astryxdesign/core/Button'
+import { Card } from '@astryxdesign/core/Card'
+import { Heading } from '@astryxdesign/core/Heading'
+import { Stack } from '@astryxdesign/core/Stack'
+import { Table } from '@astryxdesign/core/Table'
+import { Text } from '@astryxdesign/core/Text'
+import { apiGet, apiPost, type V } from '../api'
+import { DOWN, UP, pct, signedWon, tone, won } from '../format'
+import Confirm from './Confirm'
+
+const field: React.CSSProperties = { padding: '10px 12px', fontSize: 16, width: '100%', boxSizing: 'border-box',
+  border: '1px solid var(--color-border-secondary, #d1d5db)', borderRadius: 8 }
+const STATUS: Record<string, string> = { PENDING: '미체결', PARTIAL_FILLED: '일부 체결', FILLED: '체결', CANCELED: '취소', REJECTED: '거절' }
+const SIDE: Record<string, string> = { BUY: '매수', SELL: '매도' }
+
+function Fig({ label, children, color }: { label: string; children: React.ReactNode; color?: string }) {
+  return <Stack direction="horizontal" justify="between"><Text color="secondary">{label}</Text><span style={{ color }}>{children}</span></Stack>
+}
+
+function Result({ handle }: { handle: string }) {
+  const [v, setV] = useState<V>(null)
+  useEffect(() => {
+    let live = true, timer = 0
+    const load = async () => {
+      const r = await apiGet(`/api/orders/result/${encodeURIComponent(handle)}`)
+      if (!live) return
+      setV(r.body)
+      if (r.body?.refresh) timer = window.setTimeout(load, 3000)   // still running: look again
+    }
+    load()
+    return () => { live = false; window.clearTimeout(timer) }
+  }, [handle])
+  if (!v) return <Text color="secondary">불러오는 중입니다</Text>
+  const d = v.done
+  return (
+    <Card><Stack gap={3}>
+      <Heading level={2}>주문 결과</Heading>
+      <Banner status={v.ok ? 'success' : 'error'} title={v.text} />
+      {d && (
+        <>
+          <Text weight="semibold">{v.stock_name} <Text color="secondary">{d.symbol}</Text></Text>
+          <Fig label={`${SIDE[d.side]} ${d.quantity}주`}>{d.price == null ? '시장가' : `지정가 ${won(d.price)}`}</Fig>
+          <Fig label="상태"><b>{STATUS[d.status] ?? d.status}</b></Fig>
+          {d.filled_quantity ? <Fig label={`체결 ${d.filled_quantity}주`}>평균 {won(v.done_average)}</Fig> : null}
+        </>
+      )}
+      <Stack direction="horizontal" gap={2}>
+        <Button label="모의 계좌" variant="primary" onClick={() => window.location.assign('/app/paper')} />
+        <Button label="주문 화면" onClick={() => window.location.assign('/app/orders')} />
+      </Stack>
+    </Stack></Card>
+  )
+}
+
+function Picker({ v, q, setQ }: { v: V; q: string; setQ: (s: string) => void }) {
+  const [text, setText] = useState(q)
+  return (
+    <Stack gap={4}>
+      <Heading level={2}>어떤 종목을 살까요?</Heading>
+      {v.unknown_symbol && <Banner status="error" title="종목을 찾을 수 없습니다. 이름이나 코드로 다시 찾아 주십시오" />}
+      {v.stock?.delisted && <Banner status="error" title="상장폐지된 종목은 주문할 수 없습니다" />}
+      <form onSubmit={(e) => { e.preventDefault(); setQ(text.trim()) }}>
+        <Stack direction="horizontal" gap={2}>
+          <input style={{ ...field, flex: 1 }} value={text} onChange={(e) => setText(e.target.value)} maxLength={20}
+            placeholder="종목 이름 또는 코드 (예: 삼성전자)" aria-label="종목 이름 또는 코드" autoComplete="off" />
+          <Button label="찾기" type="submit" variant="primary" />
+        </Stack>
+      </form>
+      {q && (
+        <Table data={v.found ?? []} idKey="symbol" density="compact"
+          emptyState={<Text color="secondary">{v.found === null ? '확인 불가: 종목 목록을 읽지 못했습니다' : '검색 결과가 없습니다'}</Text>}
+          columns={[{ key: 'n', header: '종목', renderCell: (s: V) => <a href={`/app/orders?symbol=${s.symbol}`}>{s.name}</a> },
+                    { key: 'c', header: '코드', renderCell: (s: V) => <Text color="secondary">{s.symbol}</Text> }]} />
+      )}
+      {v.held?.length > 0 && (
+        <Stack gap={2}><Heading level={3}>보유 종목</Heading>
+          {v.held.map((s: V) => <Stack key={s.symbol} direction="horizontal" justify="between">
+            <a href={`/app/orders?symbol=${s.symbol}`}>{s.name} <Text color="secondary">{s.symbol} · {s.qty}주</Text></a>
+            <a href={`/app/orders?symbol=${s.symbol}&side=SELL`}>매도</a></Stack>)}
+        </Stack>
+      )}
+      {v.wanted?.length > 0 && (
+        <Stack gap={2}><Heading level={3}>관심 바구니</Heading>
+          {v.wanted.map((s: V) => <a key={s.symbol} href={`/app/orders?symbol=${s.symbol}`}>{s.name} <Text color="secondary">{s.symbol}</Text></a>)}
+        </Stack>
+      )}
+    </Stack>
+  )
+}
+
+function Form({ v, onReview }: { v: V; onReview: (r: V) => void }) {
+  const e = v.entered ?? {}
+  const m = v.market ?? {}
+  const [side, setSide] = useState<string>(v.side)
+  const [type, setType] = useState<string>(e.order_type ?? 'LIMIT')
+  const [price, setPrice] = useState<string>('price' in e ? e.price : m.price ? String(m.price) : '')
+  const [amount, setAmount] = useState<string>(e.amount ?? '')
+  const [qty, setQty] = useState<string>(e.quantity ?? '')
+  const [busy, setBusy] = useState(false)
+  const tick = Number(v.tick) || 0
+  const step = (d: number) => { const p = Number(price.replace(/,/g, '')) || m.price || 0; if (tick) setPrice(String(Math.max(tick, p + d * tick))) }
+  const submit = async (ev: React.FormEvent) => {
+    ev.preventDefault(); setBusy(true)
+    const r = await apiPost('/api/orders/review', {
+      kind: 'order', symbol: v.stock.symbol, side, order_type: type,
+      price: type === 'LIMIT' ? price : '', amount, quantity: qty })
+    setBusy(false)
+    onReview(r.body)
+  }
+  const hintText = v.hints?.length ? `지금 사면: ${v.hints.map((h: V) => `${h.amount / 10000}만 원 → ${h.qty}주`).join(' · ')}`
+    : m.price == null ? '금액별 수량은 현재가를 받으면 표시됩니다'
+    : v.cash != null && v.cash < 100000 ? '예수금이 10만 원보다 적어 금액별 수량을 표시하지 않습니다' : '이 가격에서는 10만 원으로 1주도 살 수 없습니다'
+  const radio = (name: string, val: string, cur: string, set: (s: string) => void, label: string) =>
+    <label style={{ marginRight: 16 }}><input type="radio" name={name} checked={cur === val} onChange={() => set(val)} /> {label}</label>
+  return (
+    <Card>
+      <form onSubmit={submit}><Stack gap={3}>
+        <Heading level={2}>모의 주문</Heading>
+        <div>{radio('side', 'BUY', side, setSide, '매수')}{radio('side', 'SELL', side, setSide, '매도')}</div>
+        <div>{radio('type', 'LIMIT', type, setType, '지정가')}{radio('type', 'MARKET', type, setType, '시장가')}</div>
+        {type === 'LIMIT' && (
+          <Stack gap={1}>
+            <Text type="supporting" color="secondary">가격(원) · 비우면 현재가{tick ? ` · 호가 단위 ${tick}원` : ''}</Text>
+            <Stack direction="horizontal" gap={2}>
+              <Button label="−" type="button" onClick={() => step(-1)} />
+              <input style={field} inputMode="numeric" value={price} onChange={(ev) => setPrice(ev.target.value)} aria-label="가격" />
+              <Button label="＋" type="button" onClick={() => step(1)} />
+            </Stack>
+          </Stack>
+        )}
+        <Stack gap={1}>
+          <Text type="supporting" color="secondary">금액(원) · 수량을 비우면 이 금액 안에서 살 수 있는 만큼 삽니다</Text>
+          <input style={field} inputMode="numeric" value={amount} onChange={(ev) => setAmount(ev.target.value)} placeholder="예: 500,000" aria-label="금액" />
+          <Text type="supporting" color="secondary">{hintText}</Text>
+          <Stack direction="horizontal" gap={2} wrap="wrap">
+            {[['10만', '100000'], ['50만', '500000'], ['100만', '1000000']].map(([l, a]) =>
+              <Button key={a} label={l} size="sm" type="button" onClick={() => { setAmount(a); setQty('') }} />)}
+            <Button label="최대" size="sm" type="button" onClick={() => { setAmount(v.cash != null ? String(Math.floor(v.cash)) : ''); setQty('') }} />
+            <Button label="전량" size="sm" type="button" onClick={() => { setSide('SELL'); setAmount(''); setQty(String(v.sellable)) }} />
+          </Stack>
+        </Stack>
+        <Stack gap={1}>
+          <Text type="supporting" color="secondary">수량(주){v.sellable ? ` · 매도 가능 ${v.sellable}주` : ''}</Text>
+          <input style={field} inputMode="numeric" maxLength={6} value={qty} onChange={(ev) => setQty(ev.target.value)} aria-label="수량" />
+        </Stack>
+        <Fig label="예수금"><b>{won(v.cash)}</b></Fig>
+        <Button label="주문 확인" type="submit" variant="primary" isLoading={busy} />
+        <Text type="supporting" color="secondary">확인 화면에서 수수료와 예상 금액을 한 번 더 보고 주문합니다.</Text>
+      </Stack></form>
+    </Card>
+  )
+}
+
+function Quote({ v }: { v: V }) {
+  const m = v.market
+  return (
+    <Card><Stack gap={2}>
+      <Text weight="semibold" size="lg">{v.stock.name} <Text color="secondary">{v.stock.symbol}</Text></Text>
+      <Text size="3xl" weight="bold">{m.price == null ? '현재가 확인 불가' : won(m.price)}</Text>
+      <span style={{ color: tone(m.change) }}>전일 대비 {signedWon(m.change)} ({pct(m.rate)})</span>
+      <Fig label="전일 종가">{won(m.prev_close)}</Fig><Fig label="시가">{won(m.open)}</Fig>
+      <Fig label="고가" color={UP}>{won(m.high)}</Fig><Fig label="저가" color={DOWN}>{won(m.low)}</Fig>
+      <Fig label="상한가">{won(m.upper)}</Fig><Fig label="하한가">{won(m.lower)}</Fig>
+      <Fig label="거래량">{m.volume == null ? '확인 불가' : `${m.volume.toLocaleString('ko-KR')}주`}</Fig>
+      {m.warnings === null ? <Text color="secondary">유의 종목 여부는 확인하지 못했습니다</Text>
+        : m.warnings?.map((w: string) => <Banner key={w} status="warning" title={w} />)}
+      <Text type="supporting" color="secondary"><a href={`/app/stocks/${v.stock.symbol}`}>종목 정보·공시</a> · <a href="/app/orders">다른 종목</a></Text>
+      {v.holding && <>
+        <Fig label={`내 보유 ${v.holding.qty}주`}>평균 {won(v.holding.avg)}</Fig>
+        <Fig label="평가 손익(비용 반영)" color={tone(v.holding.pnl)}>{signedWon(v.holding.pnl)}</Fig></>}
+    </Stack></Card>
+  )
+}
+
+export default function Orders({ state }: { state: 'loading' | 'ready' | 'error' }) {
+  const path = window.location.pathname
+  const handle = path.match(/^\/app\/orders\/result\/([^/]+)/)?.[1]
+  const params = new URLSearchParams(window.location.search)
+  const symbol = params.get('symbol') ?? '', side = params.get('side') ?? ''
+  const [q, setQ] = useState(params.get('q') ?? '')
+  const [v, setV] = useState<V>(null)
+  const [review, setReview] = useState<V>(null)
+  const [cancelErr, setCancelErr] = useState<string | null>(null)
+
+  const load = () => apiGet(`/api/orders?${new URLSearchParams({ symbol, side, q })}`).then((r) => setV(r.body))
+  useEffect(() => { if (state === 'ready' && !handle) load() }, [state, symbol, side, q])
+
+  const onReview = (b: V) => { if (b?.kind === 'order') setReview(b); else setV(b) }
+  const cancel = async (id: string) => {
+    setCancelErr(null)
+    const r = await apiPost('/api/orders/cancel', { order_id: id })
+    if (r.body?.redirect) window.location.assign(`/app${r.body.redirect}`)
+    else if (r.body?.kind === 'cancel') setReview(r.body)
+    else setCancelErr(r.body?.error ?? '취소하지 못했습니다')
+  }
+
+  if (state !== 'ready') return <Stack padding={6}><Text color="secondary">{state === 'error' ? '서버에 연결하지 못했습니다.' : '확인하는 중입니다'}</Text></Stack>
+  return (
+    <Stack padding={6} gap={5}>
+      <Heading level={1}>모의 주문</Heading>
+      {handle ? <Result handle={handle} /> : !v ? <Text color="secondary">불러오는 중입니다</Text> : (
+        <>
+          {v.stop && <Banner status="error" title={`비상 정지 중: ${v.stop.reason}`} description="새 매수를 막았습니다. 해제는 Mac에서 uv run lab app resume 로만 합니다." />}
+          {v.note && <Banner status="error" title={v.note} description="모의 주문을 받을 수 없습니다." />}
+          {v.ledger_error && <Banner status="error" title={v.ledger_error} />}
+          {v.error && <Banner status="error" title={v.error} />}
+          {cancelErr && <Banner status="error" title={cancelErr} />}
+          {review ? <Confirm view={review} onBack={() => setReview(null)} /> : v.picker ? <Picker v={v} q={q} setQ={setQ} /> : (
+            <>
+              <Quote v={v} />
+              {v.live ? <Form key={JSON.stringify(v.entered)} v={v} onReview={onReview} />
+                : <Banner status="warning" title="지금은 주문을 받을 수 없습니다. 시세만 볼 수 있습니다." />}
+            </>
+          )}
+          {!review && (
+            <Stack gap={2}>
+              <Heading level={3}>미체결 주문</Heading>
+              <Table data={v.pending ?? []} idKey="id" density="compact"
+                emptyState={<Text color="secondary">{v.pending === null ? '확인 불가' : '미체결 주문이 없습니다'}</Text>}
+                columns={[
+                  { key: 'n', header: '종목', renderCell: (o: V) => <Text>{o.name}{o.protective ? ' (보호 주문)' : ''}</Text> },
+                  { key: 'd', header: '구분', renderCell: (o: V) => <span style={{ color: o.side === 'BUY' ? UP : DOWN }}>{SIDE[o.side]}</span> },
+                  { key: 'q', header: '남은', align: 'end', renderCell: (o: V) => <Text>{o.remaining}주</Text> },
+                  { key: 'p', header: '가격', align: 'end', renderCell: (o: V) => <Text>{o.price == null ? '시장가' : won(o.price)}</Text> },
+                  { key: 'a', header: '', align: 'end', renderCell: (o: V) => v.live ? <Button label="취소" size="sm" onClick={() => cancel(o.id)} /> : null },
+                ]} />
+            </Stack>
+          )}
+        </>
+      )}
+    </Stack>
+  )
+}

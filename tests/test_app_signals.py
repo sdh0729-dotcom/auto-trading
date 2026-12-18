@@ -118,7 +118,8 @@ def test_no_order_path_imports_the_signal():
     users = [p.relative_to(app).as_posix() for p in app.rglob("*.py")
              if re.search(r"from autotrade\.app import \(?[^)]*?\bsignals\b|autotrade\.app\.signals",
                           p.read_text("utf-8"))]
-    assert users == ["app/web.py"]            # the stock page: no engine, rule or account
+    # the stock page and its JSON twin (stocks_api): views only, no engine, rule or account
+    assert users == ["app/stocks_api.py", "app/web.py"]
 
 
 # ------------------------------------------------------------------ mini chart

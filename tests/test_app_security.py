@@ -677,7 +677,7 @@ def test_cli_run_binds_loopback_without_access_log(cli, monkeypatch, args, port)
     monkeypatch.setattr(account, "AccountCache",
                         lambda fetch, **kw: caches.append(real(fetch, **kw))
                         or options_seen.append(kw) or caches[-1])
-    result = cli("run", *args)
+    result = cli("run", "--mode", "paper", *args)   # the paper app alone: one cache, one app
     assert result.exit_code == 0, result.output
     assert built == [(pipeline.token_path(), {"timeout": 10.0, "max_attempts": 2,
                                            "max_retry_wait": 10.0})]

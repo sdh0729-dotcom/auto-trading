@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Text } from '@astryxdesign/core/Text'
-import { apiPost, toApp, type V } from '../api'
+import { apiPost, getSession, toApp, type V } from '../api'
 import { DOWN, UP, won } from '../format'
 
 const SIDE: Record<string, string> = { BUY: '매수', SELL: '매도' }
@@ -19,11 +19,14 @@ function Line({ label, children, color }: { label: string; children: React.React
 /** The review screen of an order or the cancel of a protective sell (what the server kept
  *  under a one-time token). Sending is a second, deliberate press: POST /api/orders/confirm. */
 export default function Confirm({ view, onBack }: { view: V; onBack: () => void }) {
+  const [live, setLive] = useState(false)
+  useEffect(() => { getSession().then((s) => setLive(s?.mode === 'live')) }, [])
+  const [pin, setPin] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const send = async () => {
     setBusy(true); setErr(null)
-    const r = await apiPost('/api/orders/confirm', { token: view.token })
+    const r = await apiPost('/api/orders/confirm', { token: view.token, pin: live ? pin : undefined })
     setBusy(false)
     if (r.body?.redirect) window.location.assign(toApp(r.body.redirect))
     else setErr(r.body?.error ?? '보내지 못했습니다. 미체결 주문과 보유 종목을 확인해 주십시오')
@@ -39,6 +42,9 @@ export default function Confirm({ view, onBack }: { view: V; onBack: () => void 
         <Banner status="warning" title="보호 매도(손절·익절) 주문입니다. 취소하면 보호가 풀립니다."
           description="가격이 감시 가격 범위 안이면 엔진이 보호 매도를 다시 겁니다." />
         {err && <Banner status="error" title={err} />}
+        {live && <input type="password" inputMode="numeric" maxLength={6} autoComplete="off" value={pin}
+          onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} aria-label="PIN 6자리" placeholder="PIN 6자리"
+          style={{ padding: '10px 12px', fontSize: 16, borderRadius: 8, border: '1px solid #d1d5db' }} />}
         <Stack direction="horizontal" gap={2}>
           <Button label="보호 매도 주문 취소하기" variant="destructive" isLoading={busy} onClick={send} />
           <Button label="돌아가기" variant="ghost" onClick={onBack} />
@@ -51,7 +57,7 @@ export default function Confirm({ view, onBack }: { view: V; onBack: () => void 
   const buy = o.side === 'BUY'
   return (
     <div className="panel"><Stack gap={3}>
-      <Heading level={2}>모의 {SIDE[o.side]} 확인</Heading>
+      <Heading level={2}>{live ? '실전' : '모의'} {SIDE[o.side]} 확인</Heading>
       <Text weight="semibold">{view.stock_name} <Text color="secondary">{o.symbol}</Text></Text>
       <Line label="주문 방식">{o.order_type === 'LIMIT' ? '지정가' : '시장가'}</Line>
       <Line label="수량">{o.qty.toLocaleString('ko-KR')}주</Line>
@@ -76,8 +82,11 @@ export default function Confirm({ view, onBack }: { view: V; onBack: () => void 
         </>
       )}
       {err && <Banner status="error" title={err} />}
+      {live && <input type="password" inputMode="numeric" maxLength={6} autoComplete="off" value={pin}
+        onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} aria-label="PIN 6자리" placeholder="PIN 6자리"
+        style={{ padding: '10px 12px', fontSize: 16, borderRadius: 8, border: '1px solid #d1d5db' }} />}
       <Stack direction="horizontal" gap={2}>
-        <Button label={`모의 ${SIDE[o.side]} 보내기`} variant={buy ? 'primary' : 'destructive'} isLoading={busy} onClick={send} />
+        <Button label={`${live ? '실전' : '모의'} ${SIDE[o.side]} 보내기`} variant={buy ? 'primary' : 'destructive'} isLoading={busy} onClick={send} />
         <Button label="돌아가기" variant="ghost" onClick={onBack} />
       </Stack>
     </Stack></div>

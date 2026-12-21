@@ -3,7 +3,7 @@ import { AppShell } from '@astryxdesign/core/AppShell'
 import { SideNav, SideNavHeading, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav'
 import { Button } from '@astryxdesign/core/Button'
 import { getSession, logout } from './api'
-import { NAV, isCurrent } from './nav'
+import { NAV, LIVE_NAV, isCurrent } from './nav'
 import BottomTabs from './BottomTabs'
 import Dashboard from './pages/Dashboard'
 import AiAccounts from './pages/AiAccounts'
@@ -11,6 +11,7 @@ import Stocks from './pages/Stocks'
 import Paper from './pages/Paper'
 import Orders from './pages/Orders'
 import Auto from './pages/Auto'
+import Live from './pages/Live'
 import Real from './pages/Real'
 import StockDetail from './pages/StockDetail'
 
@@ -57,6 +58,7 @@ export default function App() {
     : path.startsWith('/app/ai') ? <AiAccounts state={state} />
     : path.startsWith('/app/paper') ? <Paper state={state} />
     : path.startsWith('/app/orders') ? <Orders state={state} />
+    : path.startsWith('/app/live') && mode === 'live' ? <Live state={state} />
     : path.startsWith('/app/auto') ? <Auto state={state} />
     : detail && state === 'ready' ? <StockDetail symbol={decodeURIComponent(detail[1])} />
     : tab ? <Stocks state={state} tab={tab} />
@@ -69,7 +71,7 @@ export default function App() {
       header={<SideNavHeading heading="자동매매" subheading={mode === 'live' ? '실전 운용' : '모의 운용'} />}
     >
       <SideNavSection title="메뉴" isHeaderHidden>
-        {NAV.map((item) => (
+        {(mode === 'live' ? [...NAV, LIVE_NAV] : NAV).map((item) => (
           <SideNavItem
             key={item.href}
             label={item.label}
@@ -86,7 +88,7 @@ export default function App() {
     <AppShell sideNav={side} mobileNav={false} contentPadding={0}>
       {mode === 'live' && (
         <div className="live-bar" role="status">
-          실전 계좌 앱입니다. 지금은 보기 전용이며 주문은 받지 않습니다.
+          실전 계좌 앱입니다. 실제 돈이 오가며, 켜기·한도는 "실전 설정"에서 PIN으로 정합니다.
         </div>
       )}
       <div className="page-pad-bottom">
@@ -96,7 +98,7 @@ export default function App() {
         <div className="page paper-notes">{PAPER_NOTES.map((n) => <p key={n}>{n}</p>)}</div>
       )}
       <div className="phone-logout"><Button label="로그아웃" variant="ghost" size="sm" onClick={logout} /></div>
-      <BottomTabs path={path} />
+      <BottomTabs path={path} live={mode === 'live'} />
     </AppShell>
   )
 }

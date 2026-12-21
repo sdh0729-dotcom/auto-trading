@@ -1,5 +1,5 @@
 import {
-  ChartBarIcon, BanknotesIcon, CpuChipIcon, MagnifyingGlassIcon, ArrowsRightLeftIcon, Cog6ToothIcon,
+  ChartBarIcon, BanknotesIcon, CpuChipIcon, MagnifyingGlassIcon, ArrowsRightLeftIcon, Cog6ToothIcon, ShieldCheckIcon,
 } from '@heroicons/react/24/outline'
 
 export type NavItem = {
@@ -21,6 +21,8 @@ export const NAV: NavItem[] = [
 ]
 
 const STOCK_PAGES = ['/app/stocks', '/app/watchlist', '/app/basket', '/app/signals']
+
+export const LIVE_NAV: NavItem = { label: '실전 설정', href: '/app/live', Icon: ShieldCheckIcon, migrated: true }
 
 export const isCurrent = (item: NavItem, path: string) =>
   item.href === '/app' ? path === '/app' || path === '/app/'

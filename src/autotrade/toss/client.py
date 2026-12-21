@@ -32,6 +32,8 @@ TREND_KINDS = ("investor-trading", "short-selling", "program-trades")
 RATES = {"MARKET_DATA_CHART": 20, "MARKET_DATA": 15, "STOCK_ALL": 1, "STOCK": 5,
          "ORDER_INFO": 6, "MARKET_INFO": 3, "AUTH": 5,
          "ACCOUNT": 1, "ASSET": 3, "ORDER_HISTORY": 3, "MARKET_INDICATOR": 3,
+         "ORDER": 1, "CONDITIONAL_ORDER": 1,        # writes: one a second, the slowest (not
+         "CONDITIONAL_ORDER_HISTORY": 1,            # documented); see toss/orders.py
          "STOCK_TRADING_TREND": 8,                      # limit 10/s (X-RateLimit-Limit)
          "RANKING": 1,                    # limit not documented: the slowest, to be safe
          "SECTOR": 1}                     # same: not documented

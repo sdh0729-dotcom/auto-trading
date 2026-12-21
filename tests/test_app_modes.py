@@ -39,7 +39,7 @@ def test_every_app_file_follows_the_mode(monkeypatch):
     from autotrade.app.paper import auto, control, ledger, limits
 
     monkeypatch.delenv("AUTOTRADE_APP_DIR", raising=False)
-    getters = [security._path, basket.path, history._path, watchlist.path, control.stop_path,
+    getters = [basket.path, history._path, watchlist.path, control.stop_path,
                limits.limits_path, ledger.default_path, auto.default_path,
                auto.default_log_path]
     monkeypatch.setenv("AUTOTRADE_MODE", "paper")
@@ -49,19 +49,15 @@ def test_every_app_file_follows_the_mode(monkeypatch):
     assert all(a != b for a, b in zip(paper, live))
     assert all(p.is_relative_to(data_root() / "app") for p in paper)
     assert all(p.is_relative_to(data_root() / "live" / "app") for p in live)
+    assert security._path() == data_root() / "app" / "auth.json"   # one login for both
 
 
-def test_the_two_apps_have_their_own_passwords(monkeypatch, tmp_path):
+def test_one_login_serves_both_apps(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTOTRADE_DATA", str(tmp_path))
     monkeypatch.delenv("AUTOTRADE_APP_DIR", raising=False)
     monkeypatch.setenv("AUTOTRADE_MODE", "paper")
     security.set_password("paper-password-1")
-    assert security.has_password()
     monkeypatch.setenv("AUTOTRADE_MODE", "live")
-    assert not security.has_password()
-    security.set_password("live-password-22")
-    assert security.has_password()
-    monkeypatch.setenv("AUTOTRADE_MODE", "paper")
     assert security.has_password()
 
 
@@ -95,24 +91,19 @@ def test_live_starts_no_paper_engine_ai_or_auto_rules(monkeypatch, tmp_path):
     assert "[실전]" in result.output
 
 
-def test_one_process_serves_two_apps_with_separate_everything(monkeypatch, tmp_path):
-    """The paper app at / and the live app at /live in one server: own password, own cookie,
-    own folder, and a login to one does not log in the other."""
+def test_one_process_serves_two_apps_with_one_login(monkeypatch, tmp_path):
+    """The paper app at / and the live app at /live in one server: one login opens both, and
+    each answers as its own mode."""
     from fastapi.testclient import TestClient
 
     from autotrade.app.account import AccountCache
     from autotrade.app.dual import DualApp
     from autotrade.app.web import create_app
-    from autotrade.data.store import app_dir, use_mode
 
     monkeypatch.setenv("AUTOTRADE_DATA", str(tmp_path))
     monkeypatch.delenv("AUTOTRADE_APP_DIR", raising=False)
     monkeypatch.delenv("AUTOTRADE_MODE", raising=False)
-    with use_mode("paper"):
-        security.set_password("paper-password-11")
-    with use_mode("live"):
-        security.set_password("live-password-22")
-    assert app_dir() == tmp_path / "app" and (tmp_path / "live" / "app" / "auth.json").exists()
+    security.set_password("shared-password-11")
 
     def make(mode):
         return create_app(AccountCache(lambda: None, first_wait=0), None, mode=mode)
@@ -121,16 +112,12 @@ def test_one_process_serves_two_apps_with_separate_everything(monkeypatch, tmp_p
                         follow_redirects=False, headers={"origin": "http://127.0.0.1"})
     assert client.get("/api/session").status_code == 401
     assert client.get("/live/api/session").status_code == 401
-    r = client.post("/live/login", data={"password": "live-password-22"})
-    assert r.status_code == 303 and r.headers["location"].startswith("/live")
-    assert "session_live" in client.cookies and "session" not in client.cookies
-    assert client.get("/live/api/session").json()["mode"] == "live"
-    assert client.get("/api/session").status_code == 401           # paper is still logged out
-    r = client.post("/login", data={"password": "paper-password-11"})
-    assert r.status_code == 303 and client.get("/api/session").json()["mode"] == "paper"
-    assert client.get("/live/api/session").json()["mode"] == "live"  # both stay logged in
-    assert client.get("/api/live/settings").status_code == 404 or client.get(
-        "/api/live/settings").status_code == 401   # the paper app has no live settings
+    r = client.post("/login", data={"password": "shared-password-11"})
+    assert r.status_code == 303
+    assert client.get("/api/session").json()["mode"] == "paper"
+    assert client.get("/live/api/session").json()["mode"] == "live"   # no second login
+    assert client.get("/api/live/settings").status_code == 404        # the paper app has none
+    assert client.get("/live/api/live/settings").json()["enabled"] is False
 
 
 def test_the_live_login_page_posts_to_the_live_address(monkeypatch, tmp_path):

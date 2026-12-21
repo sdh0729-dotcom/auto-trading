@@ -70,6 +70,16 @@ def app_dir() -> Path:
     return data_root() / "app" if app_mode() == "paper" else data_root() / "live" / "app"
 
 
+def auth_dir() -> Path:
+    """Where the login (password, session key) lives: the same for the paper and the live app,
+    so that one login opens both. The PIN, not the login, is the live app's own gate."""
+    from autotrade.config import env_path
+
+    if os.environ.get("AUTOTRADE_APP_DIR"):
+        return env_path("AUTOTRADE_APP_DIR", data_root())
+    return data_root() / "app"
+
+
 def _daily_dir(market: Market) -> Path:
     return data_root() / market / "1d"
 

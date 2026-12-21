@@ -35,9 +35,10 @@ COOKIE = "session"
 
 
 def cookie_name() -> str:
-    """The paper app keeps `session`; the live app `session_live`: one browser is logged in to
-    both at once without one login replacing the other."""
-    return COOKIE if app_mode() == "paper" else f"{COOKIE}_{app_mode()}"
+    """One login for both apps: the same cookie opens the paper and the live app."""
+    return COOKIE
+
+
 MAX_LOGIN_BODY = 4096
 MAX_FORM_BODY = 16_384       # any other form; the order forms are a few fields
 CSRF_FIELD = "csrf"

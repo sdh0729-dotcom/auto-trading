@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Literal
 
-from autotrade.data.store import app_dir
+from autotrade.data.store import auth_dir
 
 MIN_PASSWORD = 8
 SESSION_S = 12 * 3600
@@ -44,7 +44,7 @@ class _Auth:
 
 
 def _path() -> Path:
-    return app_dir() / "auth.json"
+    return auth_dir() / "auth.json"
 
 
 def _load() -> _Auth | None:

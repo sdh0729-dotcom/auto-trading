@@ -8,12 +8,12 @@ from pathlib import Path
 
 from autotrade.app.paper import coverage, ledger
 from autotrade.app.paper.engine import EngineBusy, lock_path_default
-from autotrade.data.store import data_root
+from autotrade.data.store import app_dir
 
 
 def archive_root() -> Path:
     """Beside `paper/`, not inside it: removing that folder must not take the archives."""
-    return data_root() / "app" / "paper-archive"
+    return app_dir() / "paper-archive"
 
 
 def reset(now: datetime) -> Path | None:

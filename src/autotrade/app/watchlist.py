@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 
 from autotrade.app import stocks
-from autotrade.data.store import data_root
+from autotrade.data.store import app_dir
 
 MAX_ITEMS = 30        # equal to what one page asks Toss for (tossview.MAX_SYMBOLS)
 UNREADABLE = "관심 종목 파일(watchlist.json)을 읽을 수 없어 바꾸지 않았습니다"
@@ -20,7 +20,7 @@ _lock = threading.Lock()
 
 
 def path() -> Path:
-    return data_root() / "app" / "watchlist.json"
+    return app_dir() / "watchlist.json"
 
 
 def load() -> list[str] | None:

@@ -24,7 +24,7 @@ import pandas as pd
 from autotrade.app.paper import feed
 from autotrade.app.paper.broker import PaperBroker
 from autotrade.app.paper.ledger import State, client_order_id_for, kst_day
-from autotrade.data.store import data_root, load_bars
+from autotrade.data.store import app_dir, load_bars
 
 RULES = ("trailing", "dead_cross", "holding")
 RULE_LABELS = {"trailing": "트레일링 스탑", "dead_cross": "데드크로스", "holding": "보유 기간"}
@@ -52,11 +52,11 @@ class Settings:
 
 
 def default_path() -> Path:
-    return data_root() / "app" / "auto.json"
+    return app_dir() / "auto.json"
 
 
 def default_log_path() -> Path:
-    return data_root() / "app" / "auto-log.jsonl"
+    return app_dir() / "auto-log.jsonl"
 
 
 def check(settings: Settings) -> None:

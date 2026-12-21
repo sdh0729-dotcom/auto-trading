@@ -10,13 +10,13 @@ from decimal import ROUND_HALF_UP
 from pathlib import Path
 
 from autotrade.app.account import KST, Snapshot
-from autotrade.data.store import data_root
+from autotrade.data.store import app_dir
 
 _lock = threading.Lock()     # record() reads, changes and rewrites the whole file
 
 
 def _path() -> Path:
-    return data_root() / "app" / "value-history.json"
+    return app_dir() / "value-history.json"
 
 
 def _read(path: Path) -> dict[date, int] | None:

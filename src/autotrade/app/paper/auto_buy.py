@@ -27,7 +27,7 @@ from autotrade.app.paper import control, feed
 from autotrade.app.paper.auto import RETRY_AFTER, RecordLog, previous_session, stored_closes
 from autotrade.app.paper.broker import PaperBroker
 from autotrade.app.paper.ledger import client_order_id_for, kst_day
-from autotrade.data.store import data_root
+from autotrade.data.store import app_dir
 
 RULES = ("reserve", "golden")
 RULE_LABELS = {"reserve": "예약 매수", "golden": "골든크로스", "master": "자동 매수"}
@@ -51,11 +51,11 @@ class Settings:
 
 
 def default_path() -> Path:
-    return data_root() / "app" / "auto-buy.json"
+    return app_dir() / "auto-buy.json"
 
 
 def default_orders_path() -> Path:
-    return data_root() / "app" / "auto-orders.txt"
+    return app_dir() / "auto-orders.txt"
 
 
 def auto_orders(path: str | Path | None = None) -> set[str]:
@@ -172,7 +172,7 @@ class AutoBuyer:
         self.orders_path = (Path(orders_path) if orders_path is not None
                             else default_orders_path())
         self._log = RecordLog(log_path if log_path is not None
-                              else data_root() / "app" / "auto-log.jsonl")
+                              else app_dir() / "auto-log.jsonl")
         self._closes, self._basket = closes, basket
         self._lock = threading.RLock()          # a switch-off waits for a running step
         self._retry: dict[str, datetime] = {}

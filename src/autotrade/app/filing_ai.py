@@ -25,7 +25,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable
 
-from autotrade.data.store import data_root
+from autotrade.data.store import app_dir, data_root
 
 # One place for the model (the mini app's choice, see its backend/services/claude_ai.py).
 GEMINI_MODEL = "models/gemini-3.5-flash"
@@ -47,7 +47,7 @@ def reads_path() -> Path:
 
 
 def cache_path() -> Path:
-    return data_root() / "app" / "filing-summaries.json"
+    return app_dir() / "filing-summaries.json"
 
 
 def one_line(text: str) -> str:

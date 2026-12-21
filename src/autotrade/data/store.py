@@ -22,6 +22,31 @@ def data_root() -> Path:
     return env_path("AUTOTRADE_DATA", repo_root() / "data")
 
 
+MODES = ("paper", "live")
+
+
+def app_mode() -> str:
+    """"paper" (default) or "live": which app this process is. Set by `lab app run --mode live`
+    or the environment variable AUTOTRADE_MODE; anything else is an error, never a silent
+    fallback to a different mode."""
+    value = os.environ.get("AUTOTRADE_MODE", "").strip() or "paper"
+    if value not in MODES:
+        raise ValueError(f"AUTOTRADE_MODE must be one of {', '.join(MODES)} (got {value!r})")
+    return value
+
+
+def app_dir() -> Path:
+    """Where the app keeps its own files (password, ledger, limits, stop flag, rules). The paper
+    app and the live app each have their own folder and share nothing in it; market data, the
+    AI accounts (data/bot) and the logs stay under `data_root()` for both.
+    AUTOTRADE_APP_DIR overrides the folder (tests)."""
+    from autotrade.config import env_path
+
+    if os.environ.get("AUTOTRADE_APP_DIR"):
+        return env_path("AUTOTRADE_APP_DIR", data_root())
+    return data_root() / "app" if app_mode() == "paper" else data_root() / "live" / "app"
+
+
 def _daily_dir(market: Market) -> Path:
     return data_root() / market / "1d"
 

@@ -36,13 +36,13 @@ from pathlib import Path
 
 from autotrade.app.paper.ledger import KST
 from autotrade.app.paper.market import KrSession
-from autotrade.data.store import data_root
+from autotrade.data.store import app_dir
 
 MINUTE = timedelta(minutes=1)
 
 
 def default_path() -> Path:
-    return data_root() / "app" / "paper" / "engine.json"
+    return app_dir() / "paper" / "engine.json"
 
 
 def floor_minute(at: datetime) -> datetime:

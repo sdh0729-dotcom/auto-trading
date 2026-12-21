@@ -28,6 +28,7 @@ from starlette.exceptions import HTTPException
 from autotrade.app import (ai_web, dashboard, history, home_api, market, paper_web, security,
                            stocks, stocks_api, tossview)
 from autotrade.app.account import KST, LOADING, AccountCache
+from autotrade.data.store import app_mode
 
 HERE = Path(__file__).parent
 COOKIE = "session"
@@ -154,6 +155,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     view = tossview.TossView(toss_calls)
     limiter = security.LoginLimiter(clock)
     templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.globals["mode"] = app_mode()
 
     def volume_card(n: int = HOME_VOLUME_SHOWN) -> dict:
         """The home card: the most traded stocks from Toss, or rows None when Toss gave none."""
@@ -331,7 +333,8 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     @app.get("/api/session")
     def api_session(request: Request):
         cookie = request.cookies.get(COOKIE)
-        return JSONResponse({"ok": True, "csrf": security.csrf_token(cookie)})
+        return JSONResponse({"ok": True, "csrf": security.csrf_token(cookie),
+                             "mode": app_mode()})
 
     @app.get("/app")
     @app.get("/app/{rest:path}")

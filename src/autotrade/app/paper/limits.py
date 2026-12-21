@@ -31,7 +31,7 @@ from autotrade.app.paper.ledger import KST, State
 from autotrade.app.paper.market import tick_size
 from autotrade.app.paper.types import check_symbol
 from autotrade.config import MarketConfig
-from autotrade.data.store import data_root
+from autotrade.data.store import app_dir
 
 LIMIT_KEYS = ("total_invested", "per_order", "daily_buys", "max_positions", "daily_loss")
 
@@ -60,7 +60,7 @@ class Limits:
 
 
 def limits_path() -> Path:
-    return data_root() / "app" / "limits.json"
+    return app_dir() / "limits.json"
 
 
 def _reject_number(text: str):

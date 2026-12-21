@@ -15,14 +15,14 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from autotrade.data.store import data_root
+from autotrade.data.store import app_dir
 
 KST = ZoneInfo("Asia/Seoul")
 UNREADABLE = "정지 표시 파일을 읽을 수 없습니다"
 
 
 def stop_path() -> Path:
-    return data_root() / "app" / "stop.json"
+    return app_dir() / "stop.json"
 
 
 def _sync_dir(path: Path) -> None:

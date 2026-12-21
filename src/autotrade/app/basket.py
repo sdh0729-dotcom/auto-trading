@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 from autotrade.app import stocks
-from autotrade.data.store import data_root
+from autotrade.data.store import app_dir
 
 MAX_ITEMS = 30
 UNREADABLE = "바구니 파일(basket.json)을 읽을 수 없어 바꾸지 않았습니다"
@@ -16,7 +16,7 @@ _lock = threading.Lock()
 
 
 def path() -> Path:
-    return data_root() / "app" / "basket.json"
+    return app_dir() / "basket.json"
 
 
 def load() -> list[str] | None:

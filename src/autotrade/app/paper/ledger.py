@@ -129,7 +129,7 @@ from zoneinfo import ZoneInfo
 
 from autotrade.app.paper.types import (Leg, Order, OrderRequest, check_client_order_id,
                                        check_leg_relations, check_positive_int, check_symbol)
-from autotrade.data.store import data_root
+from autotrade.data.store import app_dir
 
 KST = ZoneInfo("Asia/Seoul")
 STARTING_CASH = 100_000
@@ -180,14 +180,14 @@ def _triggered_client_order_id(protection_id: str, leg: str) -> str:
 
 
 def default_path() -> Path:
-    return data_root() / "app" / "paper" / "ledger.jsonl"
+    return app_dir() / "paper" / "ledger.jsonl"
 
 
 def configured_cash() -> int:
     """The paper account's starting cash: `data/app/paper-cash.json` (a bare whole number)
     when present, else STARTING_CASH. Only a ledger with no start line may change it."""
     try:
-        value = json.loads((data_root() / "app" / "paper-cash.json").read_text(encoding="utf-8"))
+        value = json.loads((app_dir() / "paper-cash.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         return STARTING_CASH
     except (OSError, ValueError) as e:

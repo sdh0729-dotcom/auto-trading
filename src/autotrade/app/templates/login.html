@@ -2,7 +2,7 @@
 {% block title %}로그인{% endblock %}
 {% block content %}
 <section class="card narrow">
-  <h1>로그인</h1>
+  <h1>로그인{% if mode == "live" %} · 실전{% endif %}</h1>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   <form method="post" action="/login">
     <label for="password">비밀번호</label>

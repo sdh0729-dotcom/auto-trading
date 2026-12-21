@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import functools
+import os
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from typing import Optional
@@ -821,9 +822,10 @@ def _fail(message: str) -> None:
 
 
 @web_app.command("set-password")
-def app_set_password():
+def app_set_password(mode: str = typer.Option("paper", help="paper (default) or live")):
     """Set the dashboard password (asked twice, never shown). Ends existing sessions and lifts
-    a login lock of the running server at once."""
+    a login lock of the running server at once. The paper and the live app each have their own."""
+    _use_mode(mode)
     from autotrade.app import security
 
     first = typer.prompt("새 비밀번호 (8자 이상)", hide_input=True)
@@ -836,16 +838,39 @@ def app_set_password():
     typer.echo("비밀번호를 저장했습니다. 다시 로그인해 주십시오 (모든 기기, 로그인 잠금도 풀렸습니다)")
 
 
+LIVE_NOT_CONNECTED = ("실전 주문은 아직 연결되지 않았습니다(1단계). 보기 전용이며 주문은 받지 않습니다")
+
+
+def _use_mode(mode: str) -> None:
+    """Make this process the paper or the live app before anything reads a path. The live app
+    has its own folder (own password, limits, stop flag) and shares nothing with the paper one."""
+    from autotrade.data.store import MODES
+
+    if mode not in MODES:
+        _fail(f"--mode는 {' 또는 '.join(MODES)} 중 하나여야 합니다")
+    os.environ["AUTOTRADE_MODE"] = mode
+
+
 @web_app.command("run")
-def app_run(port: int = typer.Option(8765, min=1, max=65535)):
-    """Serve the dashboard on 127.0.0.1."""
+def app_run(port: Optional[int] = typer.Option(None, min=1, max=65535,
+                                                help="default 8765 (paper), 8766 (live)"),
+            mode: str = typer.Option("paper", help="paper (default) or live")):
+    """Serve the dashboard on 127.0.0.1. `--mode live` is the real-order app: a separate
+    folder, password and port; it never starts the paper engine, the AI paper accounts or the
+    paper auto rules."""
     import uvicorn
+
+    _use_mode(mode)
+    if port is None:
+        port = 8765 if mode == "paper" else 8766
 
     from autotrade.app import account, security
     from autotrade.app.web import create_app
 
     if not security.has_password():
-        _fail("비밀번호가 없습니다. 먼저 `uv run lab app set-password`를 실행해 주십시오")
+        _fail("비밀번호가 없습니다. 먼저 "
+              f"`uv run lab app set-password{' --mode live' if mode == 'live' else ''}`를 "
+              "실행해 주십시오")
     try:
         # the daily jobs' token cache and lock: a second token would revoke theirs
         client = pipeline.make_client_from_env(pipeline.token_path(), **APP_LIMITS)
@@ -856,13 +881,20 @@ def app_run(port: int = typer.Option(8765, min=1, max=65535)):
     cache = account.AccountCache(
         lambda: account.fetch_snapshot(client, datetime.now(account.KST).date()),
         first_wait=APP_FIRST_WAIT_S)
-    engine, note, stop_event, thread = _start_paper_engine(client)
-    if note:
-        typer.echo(note)
-    seller = _start_auto_sell(engine, stop_event)
-    buyer = _start_auto_buy(engine, stop_event)
-    ai = _start_ai(engine, stop_event)
-    typer.echo(f"http://{APP_HOST}:{port} 에서 실행합니다 (종료: Ctrl+C)")
+    if mode == "live":
+        import threading
+
+        engine, note, stop_event, thread = None, LIVE_NOT_CONNECTED, threading.Event(), None
+        seller = buyer = ai = None
+    else:
+        engine, note, stop_event, thread = _start_paper_engine(client)
+        if note:
+            typer.echo(note)
+        seller = _start_auto_sell(engine, stop_event)
+        buyer = _start_auto_buy(engine, stop_event)
+        ai = _start_ai(engine, stop_event)
+    typer.echo(f"http://{APP_HOST}:{port} 에서 실행합니다 [{'실전' if mode == 'live' else '모의'}] "
+               "(종료: Ctrl+C)")
     try:
         uvicorn.run(create_app(cache, client, engine=engine, engine_note=note, auto=seller,
                                buyer=buyer, ai=ai),

@@ -77,7 +77,7 @@ from autotrade.app.paper.ledger import Ledger, LedgerError, State, TokenReused, 
 from autotrade.app.paper.limits import CostRates, check_buy, load_limits
 from autotrade.app.paper.market import KrSession, can_register, protection_prices
 from autotrade.app.paper.types import ConditionalRequest, Leg, Order, OrderRequest
-from autotrade.data.store import data_root
+from autotrade.data.store import app_dir
 
 log = logging.getLogger(__name__)
 
@@ -122,11 +122,11 @@ class Result:
 
 
 def lock_path_default() -> Path:
-    return data_root() / "app" / "paper" / "engine.lock"
+    return app_dir() / "paper" / "engine.lock"
 
 
 def settings_path_default() -> Path:
-    return data_root() / "app" / "settings.json"
+    return app_dir() / "settings.json"
 
 
 def load_exit_rates(path: str | Path | None = None) -> tuple[Decimal, Decimal, str | None]:

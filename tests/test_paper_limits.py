@@ -411,10 +411,10 @@ def test_stop_flag_in_unreadable_directory_is_active():
         os.chmod(p.parent, 0o700)
 
 
-def test_stop_flag_when_data_root_fails_is_active(monkeypatch):
+def test_stop_flag_when_the_app_folder_fails_is_active(monkeypatch):
     def boom():
-        raise RuntimeError("no data root")
-    monkeypatch.setattr(control, "data_root", boom)
+        raise RuntimeError("no app folder")
+    monkeypatch.setattr(control, "app_dir", boom)
     assert control.stop_active() is True
 
 

@@ -210,3 +210,50 @@ def test_the_first_order_is_limited_to_one_share(tmp_path, monkeypatch):
     live_settings.mark_first_order_done()
     r = e.request_buy("005930", 2, "LIMIT", 70000, "tok2")
     assert "1주" not in r.message          # now it fails later (no live limits), not on the 1-share rule
+
+
+# --- reconcile and a protection cancelled in the Toss app --------------------------------
+
+from autotrade.toss.auth import TossApiError  # noqa: E402
+
+
+def with_position(tmp_path):
+    s, ledger, link, fake, o, clock = setup(tmp_path)
+    ledger.append({"type": "order_fill", "fill_id": "f", "order_id": o.id, "quantity": 10,
+                   "price": 70000, "commission": 0, "tax": 0, "at": NOW})
+    return s, ledger, link, fake, o
+
+
+def test_toss_holding_fewer_shares_than_the_ledger_is_a_problem(tmp_path):
+    s, ledger, link, fake, o = with_position(tmp_path)
+    s.holdings = lambda: {"items": [{"marketCountry": "KR", "symbol": "005930", "quantity": "4"}]}
+    s.sync_once()
+    assert s.problem and ledger.state().incidents[-1].kind in ("engine_error", "reconcile_mismatch")
+    assert any(i.kind == "reconcile_mismatch" for i in ledger.state().incidents)
+
+
+def test_matching_holdings_pass_and_toss_only_positions_are_ignored(tmp_path):
+    s, ledger, link, fake, o = with_position(tmp_path)
+    s.holdings = lambda: {"items": [
+        {"marketCountry": "KR", "symbol": "005930", "quantity": "10"},
+        {"marketCountry": "KR", "symbol": "000660", "quantity": "5"}]}
+    s.sync_once()
+    assert s.problem is None and s.fresh()
+
+
+def test_a_protection_gone_from_toss_is_closed_in_the_ledger(tmp_path):
+    s, ledger, link, fake, o = with_position(tmp_path)
+    ledger.append({"type": "protection_registered", "protection_id": "oco-9",
+                   "symbol": "005930", "quantity": 10, "client_order_id": "p-1",
+                   "expire_date": date(2027, 6, 22),
+                   "first": {"order_side": "SELL", "trigger_price": 74200, "order_price": 74200},
+                   "second": {"order_side": "SELL", "trigger_price": 67900, "order_price": 67900},
+                   "at": NOW})
+    link.put("protections", "oco-9", state="accepted", client_order_id="p-1",
+             toss_conditional_id="c1")
+
+    def gone(cid):
+        raise TossApiError(404, "conditional-order-not-found", "r")
+    fake.get_protection = gone
+    s.sync_once()
+    assert ledger.state().protections["oco-9"].status == "CANCELED"

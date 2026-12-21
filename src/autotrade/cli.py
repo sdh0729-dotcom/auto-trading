@@ -1015,7 +1015,7 @@ def _start_live_engine(client):
         link = LinkFile()
         orders = TossOrderClient(client)
         broker = TossBroker(ledger, orders, link, clock=clock, product=product_of)
-        syncer = LiveSyncer(ledger, orders, link, clock)
+        syncer = LiveSyncer(ledger, orders, link, clock, holdings=client.get_holdings)
         rates = CostRates.from_market(load_market("kr"), product_of)
         engine = LiveEngine(broker, ledger, client, KrSession(), clock, stop_event.wait,
                             rates=rates, syncer=syncer)

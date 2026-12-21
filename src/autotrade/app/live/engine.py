@@ -8,9 +8,11 @@ unknown. It never sends an order. Anything that does not add up writes nothing, 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Callable
 
 from autotrade.app.live.link import LinkFile
+from autotrade.toss.auth import TossApiError
 from autotrade.app.live.sync import SyncProblem, order_events, protection_events
 from autotrade.app.paper.ledger import Ledger
 
@@ -19,8 +21,11 @@ UNKNOWN_WAIT = timedelta(minutes=10)
 
 
 class LiveSyncer:
-    def __init__(self, ledger: Ledger, orders, link: LinkFile, clock: Callable[[], datetime]):
+    def __init__(self, ledger: Ledger, orders, link: LinkFile, clock: Callable[[], datetime],
+                 holdings: Callable[[], dict] | None = None):
         self.ledger, self.orders, self.link, self.clock = ledger, orders, link, clock
+        self.holdings = holdings
+        self._reconciled = None
         self.last_ok: datetime | None = None
         self.problem: str | None = None
 
@@ -38,12 +43,33 @@ class LiveSyncer:
         now = self.clock()
         try:
             self._resolve_unknown(now)
+            self._reconcile(now)
             self._orders(now)
             self._protections(now)
         except SyncProblem as e:
             self._incident(str(e))
             return
         self.last_ok = now
+
+    # -- once a day (and at start): does Toss hold what the ledger says it bought?
+    def _reconcile(self, now: datetime) -> None:
+        if self.holdings is None or self._reconciled == now.date():
+            return
+        held: dict[str, int] = {}
+        for item in self.holdings().get("items", []):
+            if item.get("marketCountry") == "KR":
+                try:
+                    held[item["symbol"]] = int(Decimal(str(item.get("quantity", "0"))))
+                except (InvalidOperation, ValueError):
+                    raise SyncProblem(f"{item.get('symbol')}: 토스 보유 수량을 읽을 수 없습니다")
+        for sym, pos in self.ledger.state().positions.items():
+            if held.get(sym, 0) < pos.qty:
+                self.ledger.append({"type": "incident", "kind": "reconcile_mismatch",
+                                    "detail": f"{sym}: 장부 {pos.qty}주, 토스 {held.get(sym, 0)}주",
+                                    "at": now})
+                raise SyncProblem(f"{sym}: 장부 보유 {pos.qty}주가 토스 보유 {held.get(sym, 0)}주"
+                                  "보다 많습니다. 토스 앱에서 확인해 주십시오")
+        self._reconciled = now.date()
 
     # -- orders
     def _orders(self, now: datetime) -> None:
@@ -77,8 +103,20 @@ class LiveSyncer:
             entry = self.link.get("protections", p.id)
             if p.status != "WATCHING" or entry is None or entry["state"] != "accepted":
                 continue
-            events, trigger = protection_events(
-                p, self.orders.get_protection(entry["toss_conditional_id"]), now)
+            try:
+                info = self.orders.get_protection(entry["toss_conditional_id"])
+            except TossApiError as e:
+                if e.status != 404:
+                    raise
+                # gone from Toss (cancelled in the Toss app): the ledger follows; the engine
+                # then sees an unprotected holding and registers a new protection
+                self.ledger.append_many([
+                    {"type": "protection_canceled", "protection_id": p.id,
+                     "reason": "토스에서 사라졌습니다(앱에서 취소했을 수 있음)", "at": now},
+                    {"type": "incident", "kind": "engine_error",
+                     "detail": f"{p.symbol} 보호 매도가 토스에서 사라졌습니다", "at": now}])
+                continue
+            events, trigger = protection_events(p, info, now)
             if not events:
                 continue
             state = self.ledger.append_many(events)

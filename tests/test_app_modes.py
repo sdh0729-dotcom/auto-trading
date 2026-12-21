@@ -131,3 +131,23 @@ def test_one_process_serves_two_apps_with_separate_everything(monkeypatch, tmp_p
     assert client.get("/live/api/session").json()["mode"] == "live"  # both stay logged in
     assert client.get("/api/live/settings").status_code == 404 or client.get(
         "/api/live/settings").status_code == 401   # the paper app has no live settings
+
+
+def test_the_live_login_page_posts_to_the_live_address(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from autotrade.app.account import AccountCache
+    from autotrade.app.dual import DualApp
+    from autotrade.app.web import create_app
+
+    monkeypatch.setenv("AUTOTRADE_DATA", str(tmp_path))
+    monkeypatch.delenv("AUTOTRADE_APP_DIR", raising=False)
+    monkeypatch.delenv("AUTOTRADE_MODE", raising=False)
+
+    def make(mode):
+        return create_app(AccountCache(lambda: None, first_wait=0), None, mode=mode)
+
+    client = TestClient(DualApp(make("paper"), make("live")), base_url="http://127.0.0.1",
+                        follow_redirects=False)
+    assert 'action="/live/login"' in client.get("/live/login").text
+    assert 'action="/login"' in client.get("/login").text

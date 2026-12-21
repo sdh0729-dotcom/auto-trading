@@ -186,6 +186,7 @@ def _build_app(cache: AccountCache, client, clock: Callable[[], float], *, engin
     limiter = security.LoginLimiter(clock)
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.globals["mode"] = app_mode()
+    templates.env.globals["prefix"] = "/live" if app_mode() == "live" else ""
 
     def volume_card(n: int = HOME_VOLUME_SHOWN) -> dict:
         """The home card: the most traded stocks from Toss, or rows None when Toss gave none."""

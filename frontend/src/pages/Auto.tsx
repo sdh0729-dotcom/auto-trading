@@ -27,7 +27,15 @@ function Adopt({ pin, reload }: { pin: string; reload: () => void }) {
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState('')
   const load = () => apiGet('/api/live/adoptable').then((r) => { setRows(r.body?.items ?? []); setNote(r.body?.note ?? null) })
-  useEffect(() => { load() }, [])
+  const [out, setOut] = useState<V[]>([])
+  const loadOut = () => apiGet('/api/live/reducible').then((r) => setOut(r.body?.items ?? []))
+  useEffect(() => { load(); loadOut() }, [])
+  const reduce = async (symbol: string) => {
+    setBusy(symbol); setMsg(null)
+    const r = await apiPost('/api/live/reduce', { symbol, pin: pin || undefined })
+    setBusy('')
+    if (r.body?.ok) { await loadOut(); reload() } else setMsg(r.body?.error ?? '반영하지 못했습니다')
+  }
   const adopt = async (symbol: string) => {
     setBusy(symbol); setMsg(null)
     const r = await apiPost('/api/live/adopt', { symbol, pin: pin || undefined })
@@ -45,6 +53,15 @@ function Adopt({ pin, reload }: { pin: string; reload: () => void }) {
         columns={[{ key: 'n', header: '종목', renderCell: (r: V) => <Text>{r.name} {r.quantity}주</Text> },
                   { key: 'p', header: '평균 단가', align: 'end', renderCell: (r: V) => <Text>{won(r.avg_price)}</Text> },
                   { key: 'b', header: '', renderCell: (r: V) => <Button label="가져오기" size="sm" isLoading={busy === r.symbol} onClick={() => adopt(r.symbol)} /> }]} />
+      {out.length > 0 && (
+        <Stack gap={2}>
+          <Heading level={3}>토스 앱에서 직접 판 수량 반영하기</Heading>
+          <Note>장부가 토스보다 많은 종목입니다. 앱 밖에서 판 수량을 장부에서 빼야 새 매수 막힘이 풀립니다. 이미 걸린 보호 매도가 있으면 먼저 끝나야 합니다.</Note>
+          <Table data={out.map((r) => ({ ...r, id: r.symbol }))} idKey="id" density="compact"
+            columns={[{ key: 'n', header: '종목', renderCell: (r: V) => <Text>{r.name} {r.quantity}주 적음</Text> },
+                      { key: 'b', header: '', renderCell: (r: V) => <Button label="장부에서 빼기" size="sm" isLoading={busy === r.symbol} onClick={() => reduce(r.symbol)} /> }]} />
+        </Stack>
+      )}
     </Stack>
   )
 }

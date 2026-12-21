@@ -24,6 +24,13 @@ const STOCK_PAGES = ['/app/stocks', '/app/watchlist', '/app/basket', '/app/signa
 
 export const LIVE_NAV: NavItem = { label: '실전 설정', href: '/app/live', Icon: ShieldCheckIcon, migrated: true }
 
+/** The live app has no AI accounts, auto rules or score page: only what real orders need. */
+export const LIVE_ITEMS: NavItem[] = [
+  NAV[1], NAV[3],
+  { ...NAV[4], label: '실전 주문' },
+  LIVE_NAV,
+]
+
 export const isCurrent = (item: NavItem, path: string) =>
   item.href === '/app' ? path === '/app' || path === '/app/'
   : item.href === '/app/paper' ? path.startsWith('/app/paper') || path.startsWith('/app/orders')

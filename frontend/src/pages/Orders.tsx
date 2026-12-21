@@ -1,3 +1,4 @@
+import { goto, appPath } from '../base'
 import { useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -46,8 +47,8 @@ function Result({ handle }: { handle: string }) {
         </>
       )}
       <Stack direction="horizontal" gap={2}>
-        <Button label="모의 계좌" variant="primary" onClick={() => window.location.assign('/app/paper')} />
-        <Button label="주문 화면" onClick={() => window.location.assign('/app/orders')} />
+        <Button label="모의 계좌" variant="primary" onClick={() => goto('/app/paper')} />
+        <Button label="주문 화면" onClick={() => goto('/app/orders')} />
       </Stack>
     </Stack></div>
   )
@@ -174,7 +175,7 @@ function Quote({ v }: { v: V }) {
 }
 
 export default function Orders({ state }: { state: 'loading' | 'ready' | 'error' }) {
-  const path = window.location.pathname
+  const path = appPath()
   const handle = path.match(/^\/app\/orders\/result\/([^/]+)/)?.[1]
   const params = new URLSearchParams(window.location.search)
   const symbol = params.get('symbol') ?? '', side = params.get('side') ?? ''
@@ -190,7 +191,7 @@ export default function Orders({ state }: { state: 'loading' | 'ready' | 'error'
   const cancel = async (id: string) => {
     setCancelErr(null)
     const r = await apiPost('/api/orders/cancel', { order_id: id })
-    if (r.body?.redirect) window.location.assign(`/app${r.body.redirect}`)
+    if (r.body?.redirect) goto(`/app${r.body.redirect}`)
     else if (r.body?.kind === 'cancel') setReview(r.body)
     else setCancelErr(r.body?.error ?? '취소하지 못했습니다')
   }

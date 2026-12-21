@@ -1,3 +1,4 @@
+import { goto } from '../base'
 import { useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Heading } from '@astryxdesign/core/Heading'
@@ -21,7 +22,7 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
   useEffect(() => {
     if (state !== 'ready') return
     const load = () => getJson<V>('/api/home')
-      .then((x) => { if (x === null) window.location.assign('/login'); else { setD(x); setFailed(false) } })
+      .then((x) => { if (x === null) goto('/login'); else { setD(x); setFailed(false) } })
       .catch(() => setFailed(true))
     load()
     const t = window.setInterval(load, 60_000)

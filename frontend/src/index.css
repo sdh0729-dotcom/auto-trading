@@ -132,3 +132,8 @@ body { margin: 0; font-variant-numeric: tabular-nums; -webkit-font-smoothing: an
 /* the live app: a red strip at the top so it is never mistaken for the paper app */
 .live-bar{position:sticky;top:0;z-index:20;background:#c2272d;color:#fff;font-weight:600;
   text-align:center;padding:8px 12px;font-size:14px}
+
+.mode-tabs { display: flex; gap: 8px; padding: 8px 16px; background: var(--color-bg-secondary, #f3f4f6); }
+.mode-tabs a { padding: 6px 18px; border-radius: 999px; text-decoration: none; font-weight: 600; color: #374151; background: #fff; border: 1px solid #d1d5db; }
+.mode-tabs a[aria-current='page'] { background: #2563eb; color: #fff; border-color: #2563eb; }
+.mode-tabs a.live[aria-current='page'] { background: #b91c1c; border-color: #b91c1c; }

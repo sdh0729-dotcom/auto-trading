@@ -1,3 +1,4 @@
+import { goto } from '../base'
 import { useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -28,7 +29,7 @@ export default function Confirm({ view, onBack }: { view: V; onBack: () => void 
     setBusy(true); setErr(null)
     const r = await apiPost('/api/orders/confirm', { token: view.token, pin: live ? pin : undefined })
     setBusy(false)
-    if (r.body?.redirect) window.location.assign(toApp(r.body.redirect))
+    if (r.body?.redirect) goto(toApp(r.body.redirect))
     else setErr(r.body?.error ?? '보내지 못했습니다. 미체결 주문과 보유 종목을 확인해 주십시오')
   }
 

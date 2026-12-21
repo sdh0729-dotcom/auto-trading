@@ -78,3 +78,16 @@ def test_a_live_order_confirm_needs_the_pin_and_sends_nothing_without_it(env, we
     before = orders(env)
     r = post(web, "/api/orders/confirm", {"token": token})
     assert r.status_code == 403 and orders(env) == before
+
+
+def test_the_live_home_shows_the_real_buying_power_not_the_symbolic_ledger_cash(env, web, monkeypatch):
+    class Client:
+        account_seq = 1
+
+        def get_buying_power(self, currency):
+            return "123456"
+
+    web.app.state.client = Client()
+    monkeypatch.setattr(paper_web, "app_mode", lambda: "live")
+    s = web.http.get("/api/paper").json()["summary"]
+    assert s["cash"] == 123456 and s["cash"] != 1_000_000_000

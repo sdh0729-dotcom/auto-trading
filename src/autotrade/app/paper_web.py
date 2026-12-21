@@ -309,6 +309,27 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
                         "quantity": quantity, "price": price, "costs": commission + tax})
         return sorted(out, key=lambda f: f["at"], reverse=True)
 
+    cash_cache: dict = {"at": 0.0, "value": None}
+
+    def display_cash(ledger_cash):
+        """The cash shown on the pages. Paper: the paper ledger's. Live: the REAL buying power
+        from Toss (the live ledger's own cash is a symbolic number that means nothing), or None
+        when Toss cannot say."""
+        if app_mode() != "live":
+            return ledger_cash
+        if time.time() - cash_cache["at"] > 15:
+            try:
+                client = app.state.client
+                if client.account_seq is None:
+                    from autotrade.app.account import resolve_account_seq
+                    client.account_seq = resolve_account_seq(client)
+                cash_cache["value"] = Decimal(str(client.get_buying_power("KRW")))
+            except Exception as e:
+                log.error("live buying power failed: %s", type(e).__name__)
+                cash_cache["value"] = None
+            cash_cache["at"] = time.time()
+        return cash_cache["value"]
+
     def summary_view(state, quotes, today) -> dict:
         """Value = cash + holdings at the current price. Today's P/L = today's realized net +
         the open positions' unrealized net, as the loss limit counts it. None = unknown."""
@@ -324,7 +345,10 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
                 unrealized += rates.sell_net(symbol, pos.qty, Decimal(quote)) - pos.cost
         realized = state.realized.get(today, Decimal(0))
         bought = sum((p.cost for p in state.positions.values()), Decimal(0))
-        return {"value": value, "cash": state.cash, "realized": realized, "bought": bought,
+        shown = display_cash(state.cash)
+        if app_mode() == "live":          # holdings at their price + the real buying power
+            value = None if value is None or shown is None else value - state.cash + shown
+        return {"value": value, "cash": shown, "realized": realized, "bought": bought,
                 "open_pnl": unrealized,
                 "open_rate": None if unrealized is None or not bought else unrealized / bought,
                 "pnl": None if unrealized is None else realized + unrealized}
@@ -519,7 +543,7 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
             market = market_view(symbol, state)
             price = market["price"]
             held = None if state is None else state.positions.get(symbol)
-            cash = None if state is None else state.cash
+            cash = None if state is None else display_cash(state.cash)
             context.update(
                 market=market, cash=cash,
                 holding=None if held is None else {

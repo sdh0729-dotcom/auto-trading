@@ -257,3 +257,58 @@ def test_a_protection_gone_from_toss_is_closed_in_the_ledger(tmp_path):
     fake.get_protection = gone
     s.sync_once()
     assert ledger.state().protections["oco-9"].status == "CANCELED"
+
+
+# --- shares bought in the Toss app are adopted into the ledger (never sent as an order) ---
+
+def held(qty="3", avg="71250.5", symbol="005930"):
+    return {"items": [{"marketCountry": "KR", "symbol": symbol, "name": "삼성전자",
+                       "quantity": qty, "averagePurchasePrice": avg}]}
+
+
+def test_adopting_records_the_toss_holding_without_touching_cash(tmp_path):
+    s, ledger, link, fake, o, clock = setup(tmp_path)
+    ledger.append({"type": "order_canceled", "order_id": o.id, "at": NOW})
+    s.holdings = lambda: held()
+    s.sync_once()
+    before = ledger.state()
+    assert [h["symbol"] for h in s.adoptable()] == ["005930"]
+    s.adopt("005930")
+    st = ledger.state()
+    pos = st.positions["005930"]
+    assert pos.qty == 3 and pos.avg_price == Decimal("71250.5") and st.cash == before.cash
+    assert sum(st.bought.values()) == 0 and s.adoptable() == []   # not a buy against the day's limit
+
+
+def test_adopting_only_the_part_the_ledger_lacks(tmp_path):
+    s, ledger, link, fake, o = with_position(tmp_path)          # ledger holds 10
+    s.holdings = lambda: held(qty="14", avg="70500")
+    assert s.adoptable()[0]["quantity"] == 4
+    s.adopt("005930")
+    pos = ledger.state().positions["005930"]
+    assert pos.qty == 14 and pos.avg_price == (Decimal(70000) * 10 + Decimal(70500) * 4) / 14
+
+
+def test_adopting_is_refused_while_an_order_of_that_symbol_is_open(tmp_path):
+    s, ledger, link, fake, o, clock = setup(tmp_path)           # a BUY order is still open
+    s.holdings = lambda: held()
+    assert s.adoptable() == []
+    try:
+        s.adopt("005930")
+    except ValueError as e:
+        assert "주문" in str(e)
+    else:
+        raise AssertionError("must refuse")
+
+
+def test_adopting_a_symbol_toss_does_not_hold_is_refused(tmp_path):
+    s, ledger, link, fake, o, clock = setup(tmp_path)
+    ledger.append({"type": "order_canceled", "order_id": o.id, "at": NOW})
+    s.holdings = lambda: held(symbol="000660")
+    try:
+        s.adopt("005930")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("must refuse")
+    assert ledger.state().positions == {}

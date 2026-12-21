@@ -71,6 +71,47 @@ class LiveSyncer:
                                   "보다 많습니다. 토스 앱에서 확인해 주십시오")
         self._reconciled = now.date()
 
+    # -- shares bought in the Toss app: taken into the ledger only on the user's say-so
+    def _toss_holdings(self) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        if self.holdings is None:
+            return out
+        for item in self.holdings().get("items", []):
+            if item.get("marketCountry") != "KR":
+                continue
+            try:
+                qty = int(Decimal(str(item.get("quantity", "0"))))
+                avg = Decimal(str(item["averagePurchasePrice"]))
+            except (InvalidOperation, ValueError, KeyError):
+                continue                                # unreadable: never adopted
+            if qty > 0 and avg > 0 and avg.is_finite():
+                out[item["symbol"]] = {"symbol": item["symbol"], "name": item.get("name") or
+                                       item["symbol"], "toss_quantity": qty, "avg_price": avg}
+        return out
+
+    def adoptable(self) -> list[dict]:
+        """Toss holdings the ledger lacks (quantity = the missing part), without an open order
+        of that symbol (a fill still on its way would be counted twice)."""
+        state = self.ledger.state()
+        busy = {o.symbol for o in state.open_orders()}
+        out = []
+        for sym, h in self._toss_holdings().items():
+            have = state.positions[sym].qty if sym in state.positions else 0
+            if h["toss_quantity"] > have and sym not in busy:
+                out.append({**h, "quantity": h["toss_quantity"] - have})
+        return out
+
+    def adopt(self, symbol: str) -> None:
+        item = next((h for h in self.adoptable() if h["symbol"] == symbol), None)
+        if item is None:
+            state = self.ledger.state()
+            if any(o.symbol == symbol for o in state.open_orders()):
+                raise ValueError("이 종목에 아직 끝나지 않은 주문이 있어 가져올 수 없습니다")
+            raise ValueError("토스에 있고 장부에 없는 수량이 없습니다")
+        self.ledger.append({"type": "position_adopted", "symbol": symbol,
+                            "quantity": item["quantity"], "avg_price": str(item["avg_price"]),
+                            "at": self.clock()})
+
     # -- orders
     def _orders(self, now: datetime) -> None:
         for o in list(self.ledger.state().orders.values()):

@@ -91,3 +91,53 @@ def test_the_live_home_shows_the_real_buying_power_not_the_symbolic_ledger_cash(
     monkeypatch.setattr(paper_web, "app_mode", lambda: "live")
     s = web.http.get("/api/paper").json()["summary"]
     assert s["cash"] == 123456 and s["cash"] != 1_000_000_000
+
+
+class FakeSyncer:
+    def __init__(self, fresh=True):
+        self._fresh, self.adopted = fresh, []
+
+    def fresh(self):
+        return self._fresh
+
+    def adoptable(self):
+        from decimal import Decimal
+        return [{"symbol": "005930", "name": "삼성전자", "quantity": 3, "toss_quantity": 3,
+                 "avg_price": Decimal("71250.5")}]
+
+    def adopt(self, symbol):
+        if symbol != "005930":
+            raise ValueError("토스에 있고 장부에 없는 수량이 없습니다")
+        self.adopted.append(symbol)
+
+
+class FakeEngine:
+    def __init__(self, syncer):
+        self.syncer = syncer
+
+
+def with_engine(client, **kw):
+    client.app.state.engine = FakeEngine(FakeSyncer(**kw))
+    return client.app.state.engine.syncer
+
+
+def test_adoptable_lists_toss_holdings_the_ledger_lacks(client):
+    with_engine(client)
+    d = client.get("/api/live/adoptable").json()
+    assert d["items"] == [{"symbol": "005930", "name": "삼성전자", "quantity": 3,
+                           "avg_price": "71250.5"}]
+
+
+def test_adopting_needs_the_pin_and_live_on_and_a_fresh_look(client):
+    sy = with_engine(client)
+    assert post_(client, "/api/live/adopt", pin="000000", symbol="005930").status_code == 403
+    assert post_(client, "/api/live/adopt", pin="123456", symbol="005930").status_code == 409
+    post_(client, "/api/live/enable", pin="123456")
+    sy._fresh = False
+    assert post_(client, "/api/live/adopt", pin="123456", symbol="005930").status_code == 409
+    sy._fresh = True
+    assert post_(client, "/api/live/adopt", pin="123456", symbol="../x").status_code == 400
+    assert post_(client, "/api/live/adopt", pin="123456", symbol="000660").status_code == 409
+    assert sy.adopted == []
+    assert post_(client, "/api/live/adopt", pin="123456", symbol="005930").json()["ok"] is True
+    assert sy.adopted == ["005930"]

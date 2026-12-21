@@ -81,6 +81,11 @@ Event vocabulary (all carry `at`; the ledger fills it from its clock when missin
                                                  — WATCHING only; an ORDERED protection ends
                                                    only through its order (fill, or
                                                    order_canceled)
+- `position_adopted` symbol quantity avg_price   — live only: shares bought outside the app (the Toss
+                                                   app) taken into the ledger. No cash, no
+                                                   `bought` change, no order; the average price
+                                                   is Toss's own. The position then gets the
+                                                   engine's protection like any other
 - `position_status` symbol status                — `unprotected`, `out_of_range`,
                                                    `stop_unfilled`, `protection_failed`; the
                                                    flag wins over any protection until the next
@@ -634,6 +639,21 @@ def _on_position_status(s: State, ev: dict, at: datetime) -> None:
     pos.lost_at = at
 
 
+def _on_position_adopted(s: State, ev: dict, at: datetime) -> None:
+    symbol = _str(ev, "symbol")
+    q = _int(ev, "quantity")
+    avg = _money(ev, "avg_price")
+    if q <= 0 or avg <= 0:
+        raise _bad("an adopted position needs a positive quantity and average price")
+    pos = s.positions.get(symbol)
+    if pos is None:
+        pos = s.positions[symbol] = Position(symbol, 0, Decimal(0), Decimal(0))
+    pos.avg_price = (pos.avg_price * pos.qty + avg * q) / (pos.qty + q)
+    pos.qty += q
+    pos.cost += avg * q
+    pos.lost_at = at
+
+
 def _on_incident(s: State, ev: dict, at: datetime) -> None:
     kind = ev.get("kind")
     if kind not in INCIDENT_KINDS:
@@ -655,6 +675,7 @@ _HANDLERS: dict[str, Callable[[State, dict, datetime], None]] = {
     "protection_canceled": _on_protection_canceled,
     "protection_expired": _on_protection_expired,
     "position_status": _on_position_status,
+    "position_adopted": _on_position_adopted,
     "incident": _on_incident,
 }
 

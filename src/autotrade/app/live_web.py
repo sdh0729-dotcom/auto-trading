@@ -112,6 +112,45 @@ def register(app: FastAPI) -> None:
             return refuse(str(e))
         return {"ok": True}
 
+    @app.get("/api/live/adoptable")
+    async def adoptable():
+        engine = app.state.engine
+        if engine is None:
+            return {"ok": True, "items": [], "note": "실전 엔진이 없습니다"}
+        try:
+            items = await run_in_threadpool(engine.syncer.adoptable)
+        except Exception as e:                       # Toss unreachable: show nothing, not a guess
+            log.warning("adoptable failed: %s", type(e).__name__)
+            return {"ok": True, "items": [], "note": "토스 보유 종목을 읽지 못했습니다"}
+        return {"ok": True, "note": None,
+                "items": [{"symbol": h["symbol"], "name": h["name"], "quantity": h["quantity"],
+                           "avg_price": str(h["avg_price"])} for h in items]}
+
+    @app.post("/api/live/adopt")
+    async def adopt(request: Request):
+        """Take shares bought in the Toss app into the ledger (PIN). From then on the engine
+        registers its stop/take protection on Toss for them and the auto-sell rules see them,
+        so live trading must be on and the last look at Toss fresh."""
+        fields = await _fields(request)
+        bad = need_pin(fields)
+        if bad is not None:
+            return bad
+        engine = app.state.engine
+        if engine is None:
+            return refuse("실전 엔진이 없어 가져오지 않았습니다", 409)
+        if not settings.load_state()["enabled"]:
+            return refuse("실전이 꺼져 있습니다. 실전 설정에서 켠 뒤 가져와 주십시오", 409)
+        if not engine.syncer.fresh():
+            return refuse("토스 상태를 방금 확인하지 못했습니다. 잠시 뒤 다시 해 주십시오", 409)
+        symbol = fields.get("symbol", "")
+        if not re.fullmatch(r"[0-9A-Z]{1,12}", symbol):
+            return refuse("종목이 올바르지 않습니다")
+        try:
+            await run_in_threadpool(engine.syncer.adopt, symbol)
+        except ValueError as e:
+            return refuse(str(e), 409)
+        return {"ok": True}
+
     @app.post("/api/live/resume")
     async def resume(request: Request):
         """Lift the live emergency stop (PIN)."""

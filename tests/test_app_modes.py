@@ -67,7 +67,7 @@ def test_the_two_apps_have_their_own_passwords(monkeypatch, tmp_path):
 
 def test_the_run_command_refuses_an_unknown_mode():
     result = CliRunner().invoke(cli.app, ["app", "run", "--mode", "real"])
-    assert result.exit_code != 0 and "paper 또는 live" in result.output
+    assert result.exit_code != 0 and "both, paper, live" in result.output
 
 
 def test_live_starts_no_paper_engine_ai_or_auto_rules(monkeypatch, tmp_path):
@@ -93,3 +93,41 @@ def test_live_starts_no_paper_engine_ai_or_auto_rules(monkeypatch, tmp_path):
     assert served["engine_note"] == cli.LIVE_NOT_CONNECTED
     assert served["auto"] is None and served["buyer"] is None and served["ai"] is None
     assert "[실전]" in result.output
+
+
+def test_one_process_serves_two_apps_with_separate_everything(monkeypatch, tmp_path):
+    """The paper app at / and the live app at /live in one server: own password, own cookie,
+    own folder, and a login to one does not log in the other."""
+    from fastapi.testclient import TestClient
+
+    from autotrade.app.account import AccountCache
+    from autotrade.app.dual import DualApp
+    from autotrade.app.web import create_app
+    from autotrade.data.store import app_dir, use_mode
+
+    monkeypatch.setenv("AUTOTRADE_DATA", str(tmp_path))
+    monkeypatch.delenv("AUTOTRADE_APP_DIR", raising=False)
+    monkeypatch.delenv("AUTOTRADE_MODE", raising=False)
+    with use_mode("paper"):
+        security.set_password("paper-password-11")
+    with use_mode("live"):
+        security.set_password("live-password-22")
+    assert app_dir() == tmp_path / "app" and (tmp_path / "live" / "app" / "auth.json").exists()
+
+    def make(mode):
+        return create_app(AccountCache(lambda: None, first_wait=0), None, mode=mode)
+
+    client = TestClient(DualApp(make("paper"), make("live")), base_url="http://127.0.0.1",
+                        follow_redirects=False, headers={"origin": "http://127.0.0.1"})
+    assert client.get("/api/session").status_code == 401
+    assert client.get("/live/api/session").status_code == 401
+    r = client.post("/live/login", data={"password": "live-password-22"})
+    assert r.status_code == 303 and r.headers["location"].startswith("/live")
+    assert "session_live" in client.cookies and "session" not in client.cookies
+    assert client.get("/live/api/session").json()["mode"] == "live"
+    assert client.get("/api/session").status_code == 401           # paper is still logged out
+    r = client.post("/login", data={"password": "paper-password-11"})
+    assert r.status_code == 303 and client.get("/api/session").json()["mode"] == "paper"
+    assert client.get("/live/api/session").json()["mode"] == "live"  # both stay logged in
+    assert client.get("/api/live/settings").status_code == 404 or client.get(
+        "/api/live/settings").status_code == 401   # the paper app has no live settings

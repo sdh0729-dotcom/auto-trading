@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
 import tempfile
 from datetime import date
@@ -25,10 +27,31 @@ def data_root() -> Path:
 MODES = ("paper", "live")
 
 
+_MODE: contextvars.ContextVar[str | None] = contextvars.ContextVar("autotrade_mode", default=None)
+
+
+@contextlib.contextmanager
+def use_mode(mode: str):
+    """Run the code inside as the paper or the live app, whatever the process default is. One
+    process serves both (`lab app run`): each request of the live app, and the live engine's
+    thread, run inside `use_mode("live")`. A thread started inside inherits nothing: it must
+    enter the mode itself."""
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {', '.join(MODES)} (got {mode!r})")
+    token = _MODE.set(mode)
+    try:
+        yield
+    finally:
+        _MODE.reset(token)
+
+
 def app_mode() -> str:
-    """"paper" (default) or "live": which app this process is. Set by `lab app run --mode live`
-    or the environment variable AUTOTRADE_MODE; anything else is an error, never a silent
-    fallback to a different mode."""
+    """"paper" (default) or "live": which app the running code is. Set by `use_mode`, else by
+    `lab app run --mode live` / the environment variable AUTOTRADE_MODE; anything else is an
+    error, never a silent fallback to a different mode."""
+    chosen = _MODE.get()
+    if chosen is not None:
+        return chosen
     value = os.environ.get("AUTOTRADE_MODE", "").strip() or "paper"
     if value not in MODES:
         raise ValueError(f"AUTOTRADE_MODE must be one of {', '.join(MODES)} (got {value!r})")

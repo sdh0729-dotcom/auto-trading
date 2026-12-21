@@ -28,10 +28,16 @@ from starlette.exceptions import HTTPException
 from autotrade.app import (ai_web, dashboard, history, home_api, market, paper_web, security,
                            stocks, stocks_api, tossview)
 from autotrade.app.account import KST, LOADING, AccountCache
-from autotrade.data.store import app_mode
+from autotrade.data.store import app_mode, use_mode
 
 HERE = Path(__file__).parent
 COOKIE = "session"
+
+
+def cookie_name() -> str:
+    """The paper app keeps `session`; the live app `session_live`: one browser is logged in to
+    both at once without one login replacing the other."""
+    return COOKIE if app_mode() == "paper" else f"{COOKIE}_{app_mode()}"
 MAX_LOGIN_BODY = 4096
 MAX_FORM_BODY = 16_384       # any other form; the order forms are a few fields
 CSRF_FIELD = "csrf"
@@ -101,6 +107,18 @@ async def _read_body(request: Request, limit: int) -> bytes | None:
     return body
 
 
+class _ModeScope:
+    """Runs every request of this app as the paper or the live app (`use_mode`), so that one
+    process can serve both."""
+
+    def __init__(self, app, mode: str):
+        self.app, self.mode = app, mode
+
+    async def __call__(self, scope, receive, send):
+        with use_mode(self.mode):
+            await self.app(scope, receive, send)
+
+
 class _HttpOnly:
     """The outermost layer: lets HTTP requests and the server's lifespan through and nothing
     else. A websocket would pass by `_guard` (an HTTP middleware) without Host or session
@@ -141,7 +159,19 @@ def real_cards(snapshot) -> dict | None:
 
 def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = time.time,
                *, engine=None, engine_note: str | None = None, auto=None, buyer=None,
-               ai=None, gemini_ask=None) -> FastAPI:
+               ai=None, gemini_ask=None, mode: str | None = None) -> FastAPI:
+    """`mode` (default: the process's) makes the app the paper or the live one for every
+    request and for its own set-up."""
+    chosen = mode or app_mode()
+    with use_mode(chosen):
+        app = _build_app(cache, client, clock, engine=engine, engine_note=engine_note,
+                         auto=auto, buyer=buyer, ai=ai, gemini_ask=gemini_ask)
+    app.add_middleware(_ModeScope, mode=chosen)      # the outermost layer
+    return app
+
+
+def _build_app(cache: AccountCache, client, clock: Callable[[], float], *, engine, engine_note,
+               auto, buyer, ai, gemini_ask) -> FastAPI:
     """`engine`: the running paper engine, or None (then paper orders are refused and
     `engine_note` — e.g. `매매 엔진이 다른 곳에서 실행 중입니다` — says why)."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -166,7 +196,13 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
 
     # in the cache, so that a snapshot fetched in the background is kept even when no
     # page is asked for it afterwards
-    cache.on_fresh = history.record
+    built_as = app_mode()
+
+    def record_history(snapshot):                  # runs in the cache's own thread
+        with use_mode(built_as):
+            history.record(snapshot)
+
+    cache.on_fresh = record_history
 
     def page(request: Request, name: str, status: int = 200, **context) -> HTMLResponse:
         # only the login page and the plain notices are server-rendered; the rest is the app
@@ -199,7 +235,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         request._body = body
         fields = parse_qs(body.decode("utf-8", "replace"))
         token = fields.get(CSRF_FIELD, [None])[0]
-        if not security.check_csrf(request.cookies.get(COOKIE), token):
+        if not security.check_csrf(request.cookies.get(cookie_name()), token):
             return forged(request)
         return None
 
@@ -214,7 +250,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         path = request.scope["path"]
         if path == "/login" or path.startswith("/static/"):
             return None
-        if not security.valid_session(request.cookies.get(COOKIE), clock()):
+        if not security.valid_session(request.cookies.get(cookie_name()), clock()):
             if path.startswith("/api/"):            # the React app: it handles the 401 itself
                 return JSONResponse({"ok": False}, status_code=401)
             return RedirectResponse("/login", status_code=303)
@@ -252,7 +288,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     async def _http_error(request: Request, error: HTTPException):
         text = ("페이지를 찾을 수 없습니다" if error.status_code == 404
                 else "처리할 수 없는 요청입니다")
-        logged_in = security.valid_session(request.cookies.get(COOKIE), clock())
+        logged_in = security.valid_session(request.cookies.get(cookie_name()), clock())
         return message(request, "안내", text, error.status_code, logged_in=logged_in)
 
     @app.get("/login")
@@ -292,7 +328,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         except security.PasswordChanged:
             return failed("비밀번호가 방금 바뀌었습니다. 새 비밀번호로 로그인해 주십시오", 401)
         response = RedirectResponse("/", status_code=303)
-        response.set_cookie(COOKIE, cookie,
+        response.set_cookie(cookie_name(), cookie,
                             max_age=security.SESSION_S, **_cookie_flags(request))
         return response
 
@@ -301,7 +337,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         # every device: a copied or forgotten cookie ends here too
         security.revoke_sessions()
         response = RedirectResponse("/login", status_code=303)
-        response.delete_cookie(COOKIE, **_cookie_flags(request))
+        response.delete_cookie(cookie_name(), **_cookie_flags(request))
         return response
 
     # the old pages' addresses now lead to the same screen of the React app
@@ -335,7 +371,7 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
     # the React app (frontend/, built into static/app/): same login, same cookie
     @app.get("/api/session")
     def api_session(request: Request):
-        cookie = request.cookies.get(COOKIE)
+        cookie = request.cookies.get(cookie_name())
         return JSONResponse({"ok": True, "csrf": security.csrf_token(cookie),
                              "mode": app_mode()})
 

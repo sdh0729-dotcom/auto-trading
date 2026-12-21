@@ -873,24 +873,39 @@ def _use_mode(mode: str) -> None:
 
 @web_app.command("run")
 def app_run(port: Optional[int] = typer.Option(None, min=1, max=65535,
-                                                help="default 8765 (paper), 8766 (live)"),
-            mode: str = typer.Option("paper", help="paper (default) or live")):
-    """Serve the dashboard on 127.0.0.1. `--mode live` is the real-order app: a separate
-    folder, password and port; it never starts the paper engine, the AI paper accounts or the
-    paper auto rules."""
+                                                help="default 8765 (both, paper), 8766 (live)"),
+            mode: str = typer.Option("both", help="both (default): paper at /, live at /live; "
+                                                  "or paper / live alone")):
+    """Serve the dashboard on 127.0.0.1. Normally one server carries both apps: the paper app
+    at `/` and the real-order app at `/live/` (own password, PIN, ledger, limits, stop flag and
+    engine; the AI paper accounts and the auto rules belong to the paper app only)."""
+    import threading
+
     import uvicorn
 
-    _use_mode(mode)
+    if mode not in ("both", "paper", "live"):
+        _fail("--mode는 both, paper, live 중 하나여야 합니다")
+    if mode != "both":
+        _use_mode(mode)
     if port is None:
-        port = 8765 if mode == "paper" else 8766
+        port = 8766 if mode == "live" else 8765
 
     from autotrade.app import account, security
+    from autotrade.app.dual import DualApp
     from autotrade.app.web import create_app
+    from autotrade.data.store import use_mode
 
-    if not security.has_password():
-        _fail("비밀번호가 없습니다. 먼저 "
-              f"`uv run lab app set-password{' --mode live' if mode == 'live' else ''}`를 "
-              "실행해 주십시오")
+    modes = ("paper", "live") if mode == "both" else (mode,)
+    for m in modes:
+        with use_mode(m):
+            if not security.has_password():
+                if m == "live" and mode == "both":
+                    typer.echo("[실전] 비밀번호가 없어 /live 로그인은 `uv run lab app set-password "
+                               "--mode live` 뒤에 가능합니다")
+                    continue
+                _fail("비밀번호가 없습니다. 먼저 "
+                      f"`uv run lab app set-password{' --mode live' if m == 'live' else ''}`를 "
+                      "실행해 주십시오")
     try:
         # the daily jobs' token cache and lock: a second token would revoke theirs
         client = pipeline.make_client_from_env(pipeline.token_path(), **APP_LIMITS)
@@ -898,33 +913,47 @@ def app_run(port: Optional[int] = typer.Option(None, min=1, max=65535,
         _fail(str(e))
     except RuntimeError as e:
         _fail(f"토스 설정이 없습니다. .env 파일을 확인해 주십시오 ({e})")
-    cache = account.AccountCache(
-        lambda: account.fetch_snapshot(client, datetime.now(account.KST).date()),
-        first_wait=APP_FIRST_WAIT_S)
-    if mode == "live":
-        engine, note, stop_event, thread = _start_live_engine(client)
-        if note:
-            typer.echo(note)
-        seller = buyer = ai = None
-    else:
-        engine, note, stop_event, thread = _start_paper_engine(client)
-        if note:
-            typer.echo(note)
-        seller = _start_auto_sell(engine, stop_event)
-        buyer = _start_auto_buy(engine, stop_event)
-        ai = _start_ai(engine, stop_event)
-    typer.echo(f"http://{APP_HOST}:{port} 에서 실행합니다 [{'실전' if mode == 'live' else '모의'}] "
-               "(종료: Ctrl+C)")
+
+    def cache_for(m: str):
+        def fetch():
+            with use_mode(m):
+                return account.fetch_snapshot(client, datetime.now(account.KST).date())
+        c = account.AccountCache(fetch, first_wait=APP_FIRST_WAIT_S)
+        return c
+
+    apps, stops, threads, engines = {}, [], [], []
+    for m in modes:
+        with use_mode(m):
+            if m == "live":
+                engine, note, stop_event, thread = _start_live_engine(client)
+                seller = buyer = ai = None
+            else:
+                engine, note, stop_event, thread = _start_paper_engine(client)
+                seller = _start_auto_sell(engine, stop_event)
+                buyer = _start_auto_buy(engine, stop_event)
+                ai = _start_ai(engine, stop_event)
+            if note:
+                typer.echo(f"[{'실전' if m == 'live' else '모의'}] {note}")
+            apps[m] = create_app(cache_for(m), client, engine=engine, engine_note=note,
+                                 auto=seller, buyer=buyer, ai=ai, mode=m)
+        stops.append(stop_event)
+        threads.append(thread)
+        engines.append(engine)
+    root = DualApp(apps["paper"], apps["live"]) if mode == "both" else apps[modes[0]]
+    where = {"both": "모의(/) + 실전(/live)", "paper": "모의", "live": "실전"}[mode]
+    typer.echo(f"http://{APP_HOST}:{port} 에서 실행합니다 [{where}] (종료: Ctrl+C)")
     try:
-        uvicorn.run(create_app(cache, client, engine=engine, engine_note=note, auto=seller,
-                               buyer=buyer, ai=ai),
-                    host=APP_HOST, port=port, access_log=False, server_header=False, ws="none")
+        uvicorn.run(root, host=APP_HOST, port=port, access_log=False, server_header=False,
+                    ws="none")
     finally:
-        stop_event.set()
-        if thread is not None:
-            thread.join(timeout=30)
-        if engine is not None:
-            engine.release()
+        for ev in stops:
+            ev.set()
+        for t in threads:
+            if t is not None:
+                t.join(timeout=30)
+        for e in engines:
+            if e is not None:
+                e.release()
 
 
 def _start_auto_sell(engine, stop_event):
@@ -1025,8 +1054,13 @@ def _start_live_engine(client):
         engine.acquire()
     except EngineBusy as e:
         return None, str(e), stop_event, None
-    thread = threading.Thread(target=engine.run, args=(stop_event,), name="live-engine",
-                              daemon=True)
+    from autotrade.data.store import use_mode
+
+    def run_live():
+        with use_mode("live"):                  # a new thread inherits no mode
+            engine.run(stop_event)
+
+    thread = threading.Thread(target=run_live, name="live-engine", daemon=True)
     thread.start()
     return engine, None, stop_event, thread
 

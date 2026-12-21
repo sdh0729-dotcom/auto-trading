@@ -86,6 +86,10 @@ Event vocabulary (all carry `at`; the ledger fills it from its clock when missin
                                                    `bought` change, no order; the average price
                                                    is Toss's own. The position then gets the
                                                    engine's protection like any other
+- `position_reduced` symbol quantity             — live only: shares sold outside the app taken
+                                                   out of the ledger. No cash, no realized P/L,
+                                                   no order; refused while a protection is
+                                                   active (it would cover shares that are gone)
 - `position_status` symbol status                — `unprotected`, `out_of_range`,
                                                    `stop_unfilled`, `protection_failed`; the
                                                    flag wins over any protection until the next
@@ -654,6 +658,22 @@ def _on_position_adopted(s: State, ev: dict, at: datetime) -> None:
     pos.lost_at = at
 
 
+def _on_position_reduced(s: State, ev: dict, at: datetime) -> None:
+    symbol = _str(ev, "symbol")
+    q = _int(ev, "quantity")
+    pos = s.positions.get(symbol)
+    if pos is None or q > pos.qty:
+        raise _bad(f"cannot take {q} {symbol} out: {pos.qty if pos else 0} held")
+    if s.active_protection(symbol) is not None:
+        raise _bad(f"{symbol} has an active protection: end it before taking shares out")
+    remaining = pos.cost * (pos.qty - q) / pos.qty
+    pos.qty -= q
+    pos.cost = remaining
+    pos.lost_at = at
+    if pos.qty == 0:
+        del s.positions[symbol]
+
+
 def _on_incident(s: State, ev: dict, at: datetime) -> None:
     kind = ev.get("kind")
     if kind not in INCIDENT_KINDS:
@@ -676,6 +696,7 @@ _HANDLERS: dict[str, Callable[[State, dict, datetime], None]] = {
     "protection_expired": _on_protection_expired,
     "position_status": _on_position_status,
     "position_adopted": _on_position_adopted,
+    "position_reduced": _on_position_reduced,
     "incident": _on_incident,
 }
 

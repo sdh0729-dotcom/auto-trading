@@ -141,3 +141,14 @@ def test_adopting_needs_the_pin_and_live_on_and_a_fresh_look(client):
     assert sy.adopted == []
     assert post_(client, "/api/live/adopt", pin="123456", symbol="005930").json()["ok"] is True
     assert sy.adopted == ["005930"]
+
+
+def test_reduce_needs_the_pin_and_goes_to_the_syncer(client):
+    sy = with_engine(client)
+    sy.reducible = lambda: [{"symbol": "005930", "name": "삼성전자", "quantity": 2}]
+    sy.reduced = []
+    sy.reduce = lambda s: sy.reduced.append(s)
+    assert client.get("/api/live/reducible").json()["items"][0]["quantity"] == 2
+    assert post_(client, "/api/live/reduce", pin="000000", symbol="005930").status_code == 403
+    assert post_(client, "/api/live/reduce", pin="123456", symbol="005930").json()["ok"] is True
+    assert sy.reduced == ["005930"]

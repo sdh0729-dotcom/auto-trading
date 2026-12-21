@@ -151,6 +151,37 @@ def register(app: FastAPI) -> None:
             return refuse(str(e), 409)
         return {"ok": True}
 
+    @app.get("/api/live/reducible")
+    async def reducible():
+        engine = app.state.engine
+        if engine is None:
+            return {"ok": True, "items": [], "note": "실전 엔진이 없습니다"}
+        try:
+            items = await run_in_threadpool(engine.syncer.reducible)
+        except Exception as e:
+            log.warning("reducible failed: %s", type(e).__name__)
+            return {"ok": True, "items": [], "note": "토스 보유 종목을 읽지 못했습니다"}
+        return {"ok": True, "note": None, "items": items}
+
+    @app.post("/api/live/reduce")
+    async def reduce(request: Request):
+        """Take shares the user sold in the Toss app out of the ledger (PIN)."""
+        fields = await _fields(request)
+        bad = need_pin(fields)
+        if bad is not None:
+            return bad
+        engine = app.state.engine
+        if engine is None:
+            return refuse("실전 엔진이 없어 반영하지 않았습니다", 409)
+        symbol = fields.get("symbol", "")
+        if not re.fullmatch(r"[0-9A-Z]{1,12}", symbol):
+            return refuse("종목이 올바르지 않습니다")
+        try:
+            await run_in_threadpool(engine.syncer.reduce, symbol)
+        except ValueError as e:
+            return refuse(str(e), 409)
+        return {"ok": True}
+
     @app.post("/api/live/resume")
     async def resume(request: Request):
         """Lift the live emergency stop (PIN)."""

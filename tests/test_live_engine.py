@@ -312,3 +312,60 @@ def test_adopting_a_symbol_toss_does_not_hold_is_refused(tmp_path):
     else:
         raise AssertionError("must refuse")
     assert ledger.state().positions == {}
+
+
+# --- shares sold in the Toss app are taken out of the ledger the same way ---
+
+def test_reducible_lists_what_the_ledger_holds_beyond_toss(tmp_path):
+    s, ledger, link, fake, o = with_position(tmp_path)          # ledger holds 10
+    s.holdings = lambda: held(qty="4")
+    assert [(r["symbol"], r["quantity"]) for r in s.reducible()] == [("005930", 6)]
+    s.holdings = lambda: {"items": []}                          # sold everything
+    assert s.reducible()[0]["quantity"] == 10
+    s.holdings = lambda: held(qty="10")
+    assert s.reducible() == []
+
+
+def test_reducing_removes_the_shares_without_cash_or_profit(tmp_path):
+    s, ledger, link, fake, o = with_position(tmp_path)
+    s.holdings = lambda: held(qty="4")
+    before = ledger.state()
+    s.reduce("005930")
+    st = ledger.state()
+    assert st.positions["005930"].qty == 4 and st.cash == before.cash
+    assert st.positions["005930"].cost == before.positions["005930"].cost * 4 / 10
+    assert st.realized == before.realized
+    s.holdings = lambda: {"items": []}
+    s.reduce("005930")
+    assert "005930" not in ledger.state().positions
+
+
+def test_a_reduced_ledger_makes_the_sync_healthy_again(tmp_path):
+    s, ledger, link, fake, o = with_position(tmp_path)
+    s.holdings = lambda: held(qty="4")
+    s.sync_once()
+    assert s.problem and not s.fresh()
+    s.reduce("005930")
+    s.sync_once()
+    assert s.problem is None and s.fresh()
+
+
+def test_reducing_is_refused_with_nothing_to_reduce_or_an_open_order(tmp_path):
+    s, ledger, link, fake, o = with_position(tmp_path)
+    s.holdings = lambda: held(qty="10")
+    for call in (lambda: s.reduce("005930"), lambda: s.reduce("000660")):
+        try:
+            call()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("must refuse")
+    s.holdings = lambda: held(qty="4")
+    ledger.create_order("sell1", OrderRequest("005930", "SELL", "LIMIT", 2, 80000), at=NOW)
+    assert s.reducible() == []
+    try:
+        s.reduce("005930")
+    except ValueError as e:
+        assert "주문" in str(e)
+    else:
+        raise AssertionError("must refuse")

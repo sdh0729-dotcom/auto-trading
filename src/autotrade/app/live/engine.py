@@ -14,7 +14,7 @@ from typing import Callable
 from autotrade.app.live.link import LinkFile
 from autotrade.toss.auth import TossApiError
 from autotrade.app.live.sync import SyncProblem, order_events, protection_events
-from autotrade.app.paper.ledger import Ledger
+from autotrade.app.paper.ledger import Ledger, LedgerError
 
 FRESH = timedelta(seconds=60)
 UNKNOWN_WAIT = timedelta(minutes=10)
@@ -49,6 +49,7 @@ class LiveSyncer:
         except SyncProblem as e:
             self._incident(str(e))
             return
+        self.problem = None                  # a clean look: an earlier problem is over
         self.last_ok = now
 
     # -- once a day (and at start): does Toss hold what the ledger says it bought?
@@ -111,6 +112,43 @@ class LiveSyncer:
         self.ledger.append({"type": "position_adopted", "symbol": symbol,
                             "quantity": item["quantity"], "avg_price": str(item["avg_price"]),
                             "at": self.clock()})
+
+    def _toss_quantities(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for item in self.holdings().get("items", []) if self.holdings else []:
+            if item.get("marketCountry") != "KR":
+                continue
+            try:
+                out[item["symbol"]] = int(Decimal(str(item.get("quantity", "0"))))
+            except (InvalidOperation, ValueError, KeyError):
+                out[item.get("symbol", "")] = None      # unreadable: never reduced
+        return out
+
+    def reducible(self) -> list[dict]:
+        """Ledger positions holding more shares than Toss (sold in the Toss app); quantity =
+        the surplus. Not offered while an order of that symbol is open."""
+        state = self.ledger.state()
+        busy = {o.symbol for o in state.open_orders()}
+        toss = self._toss_quantities()
+        out = []
+        for sym, pos in state.positions.items():
+            have = toss.get(sym, 0)
+            if have is None or sym in busy or pos.qty <= have:
+                continue
+            out.append({"symbol": sym, "name": sym, "quantity": pos.qty - have})
+        return out
+
+    def reduce(self, symbol: str) -> None:
+        item = next((r for r in self.reducible() if r["symbol"] == symbol), None)
+        if item is None:
+            if any(o.symbol == symbol for o in self.ledger.state().open_orders()):
+                raise ValueError("이 종목에 아직 끝나지 않은 주문이 있어 반영할 수 없습니다")
+            raise ValueError("장부가 토스보다 많은 수량이 없습니다")
+        try:
+            self.ledger.append({"type": "position_reduced", "symbol": symbol,
+                                "quantity": item["quantity"], "at": self.clock()})
+        except LedgerError as e:
+            raise ValueError(str(e)) from None
 
     # -- orders
     def _orders(self, now: datetime) -> None:

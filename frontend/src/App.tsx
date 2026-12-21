@@ -23,12 +23,16 @@ const PAPER_NOTES = [
 export default function App() {
   const path = window.location.pathname
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [mode, setMode] = useState<'paper' | 'live'>('paper')
 
   useEffect(() => {
     getSession()
       .then((s) => {
         if (s === null) window.location.assign('/login')
-        else setState('ready')
+        else {
+          setMode(s.mode === 'live' ? 'live' : 'paper')
+          setState('ready')
+        }
       })
       .catch(() => setState('error'))
   }, [])
@@ -62,7 +66,7 @@ export default function App() {
     <SideNav
       aria-label="주요 메뉴"
       footer={<Button label="로그아웃" variant="ghost" onClick={logout} />}
-      header={<SideNavHeading heading="자동매매" subheading="모의 운용" />}
+      header={<SideNavHeading heading="자동매매" subheading={mode === 'live' ? '실전 운용' : '모의 운용'} />}
     >
       <SideNavSection title="메뉴" isHeaderHidden>
         {NAV.map((item) => (
@@ -80,10 +84,15 @@ export default function App() {
 
   return (
     <AppShell sideNav={side} mobileNav={false} contentPadding={0}>
+      {mode === 'live' && (
+        <div className="live-bar" role="status">
+          실전 계좌 앱입니다. 지금은 보기 전용이며 주문은 받지 않습니다.
+        </div>
+      )}
       <div className="page-pad-bottom">
         {body}
       </div>
-      {/^\/app\/(paper|orders|auto|ai)/.test(path) && (
+      {mode === 'paper' && /^\/app\/(paper|orders|auto|ai)/.test(path) && (
         <div className="page paper-notes">{PAPER_NOTES.map((n) => <p key={n}>{n}</p>)}</div>
       )}
       <div className="phone-logout"><Button label="로그아웃" variant="ghost" size="sm" onClick={logout} /></div>

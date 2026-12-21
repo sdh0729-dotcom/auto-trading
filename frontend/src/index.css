@@ -128,3 +128,7 @@ body { margin: 0; font-variant-numeric: tabular-nums; -webkit-font-smoothing: an
   .panel td:first-child::before { display: none; }
   .panel td > * { min-width: 0; }
 }
+
+/* the live app: a red strip at the top so it is never mistaken for the paper app */
+.live-bar{position:sticky;top:0;z-index:20;background:#c2272d;color:#fff;font-weight:600;
+  text-align:center;padding:8px 12px;font-size:14px}

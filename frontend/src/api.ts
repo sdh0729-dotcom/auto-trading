@@ -1,4 +1,4 @@
-export type Session = { ok: true; csrf: string }
+export type Session = { ok: true; csrf: string; mode: 'paper' | 'live' }
 
 /** The signed-in session, or null when the server answers 401 (then go to the login page). */
 export async function getSession(): Promise<Session | null> {

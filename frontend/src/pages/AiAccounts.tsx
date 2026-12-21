@@ -1,3 +1,4 @@
+import { goto } from '../base'
 import { useEffect, useState } from 'react'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Banner } from '@astryxdesign/core/Banner'
@@ -175,7 +176,7 @@ export default function AiAccounts({ state }: { state: 'loading' | 'ready' | 'er
   const [tab, setTab] = useState('ai1')
 
   const load = () => getAi()
-    .then((d) => { if (d === null) window.location.assign('/login'); else { setData(d); setFailed(false) } })
+    .then((d) => { if (d === null) goto('/login'); else { setData(d); setFailed(false) } })
     .catch(() => setFailed(true))
   useEffect(() => {
     if (state !== 'ready') return

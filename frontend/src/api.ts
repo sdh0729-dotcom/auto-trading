@@ -1,3 +1,4 @@
+import { goto } from './base'
 export type Session = { ok: true; csrf: string; mode: 'paper' | 'live' }
 
 /** The signed-in session, or null when the server answers 401 (then go to the login page). */
@@ -69,7 +70,7 @@ export async function getAi(): Promise<AiData | null> {
  *  session's csrf token. Returns null when done, else the reason. */
 export async function switchAi(account: string, action: 'on' | 'off'): Promise<string | null> {
   const session = await getSession()
-  if (session === null) { window.location.assign('/login'); return '로그인이 끝났습니다' }
+  if (session === null) { goto('/login'); return '로그인이 끝났습니다' }
   const res = await fetch('/api/ai/switch', {
     method: 'POST', credentials: 'same-origin',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -122,7 +123,7 @@ export async function getJson<T>(url: string): Promise<T | null | undefined> {
 /** Add to / remove from the watchlist or the basket. null = done, else the reason. */
 export async function changeList(list: 'watchlist' | 'basket', symbol: string, action: 'add' | 'remove'): Promise<string | null> {
   const session = await getSession()
-  if (session === null) { window.location.assign('/login'); return '로그인이 끝났습니다' }
+  if (session === null) { goto('/login'); return '로그인이 끝났습니다' }
   const res = await fetch(`/api/${list}`, {
     method: 'POST', credentials: 'same-origin',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -167,7 +168,7 @@ export async function getPaper(): Promise<PaperData | null> {
 /** The emergency stop: same server function as the old button. Returns the server's message. */
 export async function emergencyStop(): Promise<{ ok: boolean; message: string }> {
   const session = await getSession()
-  if (session === null) { window.location.assign('/login'); return { ok: false, message: '로그인이 끝났습니다' } }
+  if (session === null) { goto('/login'); return { ok: false, message: '로그인이 끝났습니다' } }
   const res = await fetch('/api/paper/stop', {
     method: 'POST', credentials: 'same-origin',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -185,7 +186,7 @@ export type ApiAnswer = { status: number; body: V }
 /** GET an /api path. 401 sends the browser to the login page. */
 export async function apiGet(path: string): Promise<ApiAnswer> {
   const res = await fetch(path, { credentials: 'same-origin' })
-  if (res.status === 401) { window.location.assign('/login'); return { status: 401, body: {} } }
+  if (res.status === 401) { goto('/login'); return { status: 401, body: {} } }
   return { status: res.status, body: await res.json().catch(() => ({})) }
 }
 
@@ -193,7 +194,7 @@ export async function apiGet(path: string): Promise<ApiAnswer> {
  *  sent as the key alone (a checked box), the way a browser form sends them. */
 export async function apiPost(path: string, fields: Record<string, string | true | undefined>): Promise<ApiAnswer> {
   const session = await getSession()
-  if (session === null) { window.location.assign('/login'); return { status: 401, body: {} } }
+  if (session === null) { goto('/login'); return { status: 401, body: {} } }
   const body = new URLSearchParams({ csrf: session.csrf })
   for (const [k, v] of Object.entries(fields)) {
     if (v === undefined) continue
@@ -222,5 +223,5 @@ export async function logout(): Promise<void> {
       body: new URLSearchParams({ csrf: session.csrf }),
     }).catch(() => undefined)
   }
-  window.location.assign('/login')
+  goto('/login')
 }

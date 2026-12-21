@@ -1,3 +1,4 @@
+import { goto } from '../base'
 import { useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -182,7 +183,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
       const fields: Record<string, string | true | undefined> = { ...confirm.hidden, agreed: confirm.agreed }
       const r = await apiPost('/api/auto/sell', fields)
       setBusy(false)
-      if (r.body?.redirect) window.location.assign(`/app${r.body.redirect}`)
+      if (r.body?.redirect) goto(`/app${r.body.redirect}`)
       else setErr(r.body?.sell_error ?? r.body?.error ?? '저장하지 못했습니다')
     }
     return (
@@ -203,7 +204,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
   }
 
   const off = (key: 'autosell' | 'autobuy') => !(v.live && v[key].ready)
-  const reloadWith = (kind: string) => () => window.location.assign(`/app/auto?saved=${kind}`)
+  const reloadWith = (kind: string) => () => goto(`/app/auto?saved=${kind}`)
   return (
     <Stack className="pg" gap={5}>
       <Heading level={1}>자동 매매</Heading>

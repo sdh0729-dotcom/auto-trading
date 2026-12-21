@@ -1,9 +1,10 @@
+import { goto, appPath } from './base'
 import { useEffect, useState } from 'react'
 import { AppShell } from '@astryxdesign/core/AppShell'
 import { SideNav, SideNavHeading, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav'
 import { Button } from '@astryxdesign/core/Button'
 import { getSession, logout } from './api'
-import { NAV, LIVE_NAV, isCurrent } from './nav'
+import { NAV, LIVE_ITEMS, isCurrent } from './nav'
 import BottomTabs from './BottomTabs'
 import Dashboard from './pages/Dashboard'
 import AiAccounts from './pages/AiAccounts'
@@ -22,14 +23,14 @@ const PAPER_NOTES = [
 ]
 
 export default function App() {
-  const path = window.location.pathname
+  const path = appPath()
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [mode, setMode] = useState<'paper' | 'live'>('paper')
 
   useEffect(() => {
     getSession()
       .then((s) => {
-        if (s === null) window.location.assign('/login')
+        if (s === null) goto('/login')
         else {
           setMode(s.mode === 'live' ? 'live' : 'paper')
           setState('ready')
@@ -62,6 +63,7 @@ export default function App() {
     : path.startsWith('/app/auto') ? <Auto state={state} />
     : detail && state === 'ready' ? <StockDetail symbol={decodeURIComponent(detail[1])} />
     : tab ? <Stocks state={state} tab={tab} />
+    : mode === 'live' ? <Paper state={state} />
     : <Dashboard state={state} />
 
   const side = (
@@ -71,7 +73,7 @@ export default function App() {
       header={<SideNavHeading heading="자동매매" subheading={mode === 'live' ? '실전 운용' : '모의 운용'} />}
     >
       <SideNavSection title="메뉴" isHeaderHidden>
-        {(mode === 'live' ? [...NAV, LIVE_NAV] : NAV).map((item) => (
+        {(mode === 'live' ? LIVE_ITEMS : NAV).map((item) => (
           <SideNavItem
             key={item.href}
             label={item.label}
@@ -86,6 +88,10 @@ export default function App() {
 
   return (
     <AppShell sideNav={side} mobileNav={false} contentPadding={0}>
+      <div className="mode-tabs" role="navigation" aria-label="모의와 실전">
+        <a data-mode-link href="/app" aria-current={mode === 'paper' ? 'page' : undefined}>모의</a>
+        <a data-mode-link href="/live/app" className="live" aria-current={mode === 'live' ? 'page' : undefined}>실전</a>
+      </div>
       {mode === 'live' && (
         <div className="live-bar" role="status">
           실전 계좌 앱입니다. 실제 돈이 오가며, 켜기·한도는 "실전 설정"에서 PIN으로 정합니다.

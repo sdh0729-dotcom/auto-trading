@@ -1,3 +1,4 @@
+import { goto } from '../base'
 import { useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -37,7 +38,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
   const [actionErr, setActionErr] = useState<string | null>(null)
 
   const load = () => getPaper()
-    .then((x) => { if (x === null) window.location.assign('/login'); else { setD(x); setFailed(false) } })
+    .then((x) => { if (x === null) goto('/login'); else { setD(x); setFailed(false) } })
     .catch(() => setFailed(true))
   useEffect(() => {
     if (state !== 'ready') return
@@ -61,12 +62,12 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
   const keep = async (symbol: string) => {
     setActionErr(null)
     const r = await apiPost('/api/paper/answer', { symbol })
-    if (r.body?.redirect) window.location.assign(toApp(r.body.redirect)); else setActionErr('처리하지 못했습니다')
+    if (r.body?.redirect) goto(toApp(r.body.redirect)); else setActionErr('처리하지 못했습니다')
   }
   const cancelOrder = async (id: string) => {
     setActionErr(null)
     const r = await apiPost('/api/orders/cancel', { order_id: id })
-    if (r.body?.redirect) window.location.assign(toApp(r.body.redirect))
+    if (r.body?.redirect) goto(toApp(r.body.redirect))
     else if (r.body?.kind === 'cancel') setReview(r.body)
     else setActionErr(r.body?.error ?? '취소하지 못했습니다')
   }
@@ -130,7 +131,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
             { key: 'p', header: '평가손익', align: 'end', renderCell: (h) => <span style={{ color: tone(h.pnl) }}>{signedWon(h.pnl)} {h.pnl_rate != null && `(${pct(h.pnl_rate)})`}</span> },
             { key: 's', header: '상태', renderCell: (h) => <Text color={h.status === 'protected' ? 'secondary' : 'primary'}>{stateText(h)}{h.auto ? ' · 자동 매도 켜짐' : ''}</Text> },
             { key: 'a', header: '', align: 'end', renderCell: (h) => !d.live ? null : <Stack direction="horizontal" gap={1} justify="end">
-              {h.sellable > 0 && !['stop_unfilled', 'exiting'].includes(h.status) && <Button label="매도" size="sm" variant="ghost" onClick={() => window.location.assign(`/app/orders?symbol=${h.symbol}&side=SELL`)} />}
+              {h.sellable > 0 && !['stop_unfilled', 'exiting'].includes(h.status) && <Button label="매도" size="sm" variant="ghost" onClick={() => goto(`/app/orders?symbol=${h.symbol}&side=SELL`)} />}
               {h.can_sell && <Button label="지금 팔기" size="sm" variant="destructive" onClick={() => askSell('sell_now', h.symbol)} />}
             </Stack> },
           ]} />
@@ -198,8 +199,8 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
           <Heading level={3}>주문과 자동 매매</Heading>
           <Text color="secondary">주문은 확인 화면(수수료·예상 금액·한도 확인)을 거쳐 한 번 더 눌러야 보내집니다.</Text>
           <Stack direction="horizontal" gap={2} wrap="wrap">
-            <Button label="주문하기" variant="primary" onClick={() => window.location.assign('/app/orders')} />
-            <Button label="자동 매매 설정" onClick={() => window.location.assign('/app/auto')} />
+            <Button label="주문하기" variant="primary" onClick={() => goto('/app/orders')} />
+            <Button label="자동 매매 설정" onClick={() => goto('/app/auto')} />
           </Stack>
         </Stack>
       </div>

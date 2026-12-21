@@ -1,3 +1,4 @@
+import { goto } from '../base'
 import { useEffect, useRef, useState } from 'react'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Banner } from '@astryxdesign/core/Banner'
@@ -69,7 +70,7 @@ export default function StockDetail({ symbol }: { symbol: string }) {
   const [asking, setAsking] = useState(false)
   const [askNote, setAskNote] = useState<string | null>(null)
   const load = () => getJson<StockData>(`/api/stocks/${encodeURIComponent(symbol)}`)
-    .then((x) => { if (x === null) window.location.assign('/login'); else if (x === undefined) setMissing(true); else setD(x) })
+    .then((x) => { if (x === null) goto('/login'); else if (x === undefined) setMissing(true); else setD(x) })
     .catch(() => setFailed(true))
   useEffect(() => { load() }, [symbol])
   const toggle = async (list: 'watchlist' | 'basket', on: boolean) => {
@@ -102,7 +103,7 @@ export default function StockDetail({ symbol }: { symbol: string }) {
           {s.price_at && <Text type="supporting" color="secondary">{s.price_at.slice(0, 16).replace('T', ' ')} 기준</Text>}
           {d.toss_failed && <Text color="secondary">시세를 받지 못했습니다</Text>}
           <Stack direction="horizontal" gap={2} wrap="wrap">
-            {!s.delisted && <Button label="모의 매수" variant="primary" onClick={() => window.location.assign(`/app/orders?symbol=${s.symbol}`)} />}
+            {!s.delisted && <Button label="모의 매수" variant="primary" onClick={() => goto(`/app/orders?symbol=${s.symbol}`)} />}
             <Button label={d.in_basket ? '바구니에서 빼기' : '바구니에 담기'} onClick={() => toggle('basket', d.in_basket)} />
             <Button label={d.in_watchlist ? '★ 관심 종목에서 빼기' : '☆ 관심 종목에 담기'} onClick={() => toggle('watchlist', d.in_watchlist)} />
           </Stack>

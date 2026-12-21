@@ -1,3 +1,4 @@
+import { goto } from '../base'
 import { useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -20,7 +21,7 @@ function useJson<T>(url: string, deps: unknown[] = []) {
     let live = true
     getJson<T>(url).then((d) => {
       if (!live) return
-      if (d === null) window.location.assign('/login'); else { setData(d); setFailed(false) }
+      if (d === null) goto('/login'); else { setData(d); setFailed(false) }
     }).catch(() => live && setFailed(true))
     return () => { live = false }
   }, [url, n, ...deps])
@@ -37,7 +38,7 @@ function Search({ rank, board, q }: { rank: string; board: string; q: string }) 
   const [text, setText] = useState(q)
   const url = `/api/stocks?${new URLSearchParams({ q, rank, board })}`
   const { data, failed } = useJson<StocksData>(url)
-  const go = (p: Record<string, string>) => window.location.assign(`/app/stocks?${new URLSearchParams({ rank, board, ...p })}`)
+  const go = (p: Record<string, string>) => goto(`/app/stocks?${new URLSearchParams({ rank, board, ...p })}`)
   return (
     <Stack gap={4}>
       <form onSubmit={(e) => { e.preventDefault(); go({ q: text.trim() }) }}>
@@ -126,7 +127,7 @@ function Lists({ list }: { list: 'watchlist' | 'basket' }) {
                     { key: 'p', header: '현재가', align: 'end', renderCell: (r) => <Text>{r.price == null ? '시세 대기' : won(r.price)}</Text> },
                     ...(list === 'basket' ? [{ key: 'c', header: '전일 대비', align: 'end' as const, renderCell: (r: ListRow) => <span style={{ color: tone(r.change) }}>{pct(r.change)}</span> }] : []),
                     { key: 'a', header: '', align: 'end', renderCell: (r) => <Stack direction="horizontal" gap={1} justify="end">
-                      {list === 'basket' && <Button label="모의 매수" size="sm" variant="ghost" onClick={() => window.location.assign(`/app/orders?symbol=${r.symbol}`)} />}
+                      {list === 'basket' && <Button label="모의 매수" size="sm" variant="ghost" onClick={() => goto(`/app/orders?symbol=${r.symbol}`)} />}
                       <Button label="빼기" size="sm" onClick={() => remove(r.symbol)} /></Stack> }]} />
       )}
       <Text type="supporting" color="secondary">최대 {data.limit}종목.{data.note ? ` ${data.note}.` : ''} 가격은 토스 시세이며 이 화면에서만 씁니다. 관심 종목과 바구니는 따로 저장됩니다.</Text>
@@ -164,7 +165,7 @@ export default function Stocks({ state, tab }: { state: 'loading' | 'ready' | 'e
   return (
     <Stack className="pg" gap={5}>
       <Heading level={1}>종목</Heading>
-      <SegmentedControl label="종목 메뉴" value={tab} onChange={(v) => window.location.assign(v === 'stocks' ? '/app/stocks' : `/app/${v}`)}>
+      <SegmentedControl label="종목 메뉴" value={tab} onChange={(v) => goto(v === 'stocks' ? '/app/stocks' : `/app/${v}`)}>
         {TABS.map(([v, l]) => <SegmentedControlItem key={v} value={v} label={l} />)}
       </SegmentedControl>
       <div className="panel">

@@ -1,3 +1,4 @@
+import { goto } from '../base'
 import { useEffect, useMemo, useState } from 'react'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Heading } from '@astryxdesign/core/Heading'
@@ -21,7 +22,7 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
   useEffect(() => {
     if (state !== 'ready') return
     const load = () => getDashboard()
-      .then((d) => { if (d === null) window.location.assign('/login'); else { setData(d); setFailed(false) } })
+      .then((d) => { if (d === null) goto('/login'); else { setData(d); setFailed(false) } })
       .catch(() => setFailed(true))
     load()
     const t = window.setInterval(load, 60_000)

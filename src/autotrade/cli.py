@@ -293,6 +293,34 @@ def v5_report():
     typer.echo(v5shadow.report())
 
 
+@app.command("v6-record")
+def v6_record(backfill: bool = typer.Option(False, "--backfill",
+                                            help="also record stored score days not yet recorded")):
+    """Record the V6 variant's top 10 (market state + sector inputs) beside the original score's
+    (record only: no order, no account, no AI input reads it). Once per scored day; run after
+    `lab bot score`."""
+    from autotrade.bot import v6shadow
+    from autotrade.bot.score import NotReady
+
+    if backfill:
+        for out in v6shadow.backfill():
+            typer.echo(f"{out['asof']}: {out['status']}")
+        return
+    try:
+        out = v6shadow.record()
+    except NotReady as e:
+        _fail(str(e))
+    typer.echo(f"{out['asof']}: {'기록함' if out['status'] == 'recorded' else '이미 기록돼 있어 건너뜀'}")
+
+
+@app.command("v6-report")
+def v6_report():
+    """V6 vs original top 10: 20-day excess return, once 20 trading days have passed."""
+    from autotrade.bot import v6shadow
+
+    typer.echo(v6shadow.report())
+
+
 @app.command("weekly")
 def weekly_report():
     """Weekly scorecard of the AI paper accounts beside KODEX200 (read only). Prints it and

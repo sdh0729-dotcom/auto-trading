@@ -21,6 +21,9 @@
 #                                 or left over)
 #   lab v5-record                (record only, after the plan: V5 top 10 beside the score's; own marker, 3
 #                                 tries a day, own log v5-DATE.log, never notifies or blocks)
+#   lab v6-record                (record only, after V5: V6 top 10 (market state + sector inputs)
+#                                 beside the score's; own marker v6-done, 3 tries a day, own log
+#                                 v6-DATE.log, never notifies or blocks)
 #   lab bot plan                 (last, after a score: AI-3's buys and sells, asked of Claude
 #                                 once a day and checked by code; uses the reads above when
 #                                 there are any. Exit 3 = AI-3 is off, asked again next hour;
@@ -138,12 +141,16 @@ SURGE_DUE=0
 V5_FAILS=$(cat "$LOGDIR/v5-fail-$TODAY" 2>/dev/null || echo 0)
 V5_DUE=0
 [ ! -e "$LOGDIR/v5-done-$TODAY" ] && [ "$V5_FAILS" -lt 3 ] && V5_DUE=1
+V6_FAILS=$(cat "$LOGDIR/v6-fail-$TODAY" 2>/dev/null || echo 0)
+V6_DUE=0
+[ ! -e "$LOGDIR/v6-done-$TODAY" ] && [ "$V6_FAILS" -lt 3 ] && V6_DUE=1
 FAILS=$(cat "$LOGDIR/kr-fail-$TODAY" 2>/dev/null || echo 0)
 if [ "$DONE" = 1 ]; then
   [ "$BOT_DUE" = 1 ] || { [ "$PICK_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || { [ "$PLAN_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || { [ "$SURGE_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || { [ "$V5_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
+    || { [ "$V6_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || [ "$READ_DUE" = 1 ] || exit 0
 else
   [ "$FAILS" -lt 3 ] || exit 0
@@ -241,5 +248,16 @@ if [ "$V5_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
     touch "$LOGDIR/v5-done-$TODAY"
   else
     echo $((V5_FAILS + 1)) >"$LOGDIR/v5-fail-$TODAY"
+  fi
+fi
+
+# V6 forward record (record only; nothing reads it): after V5, same rules: own marker, 3 tries a
+# day, own log; a failure is not notified and touches nothing above.
+if [ "$V6_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
+  echo "== $(date) v6-record" >>"$LOGDIR/v6-$TODAY.log"
+  if "$UV" run lab v6-record >>"$LOGDIR/v6-$TODAY.log" 2>&1; then
+    touch "$LOGDIR/v6-done-$TODAY"
+  else
+    echo $((V6_FAILS + 1)) >"$LOGDIR/v6-fail-$TODAY"
   fi
 fi

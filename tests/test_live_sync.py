@@ -108,3 +108,55 @@ def test_a_different_order_in_toss_is_a_problem():
         order_events(led(), toss(symbol="000660"), T1)
     with pytest.raises(SyncProblem):
         order_events(led(), toss(side="SELL"), T1)
+
+
+# --- protection ----------------------------------------------------------------------
+
+from datetime import date  # noqa: E402
+
+from autotrade.app.live.sync import protection_events  # noqa: E402
+from autotrade.app.paper.types import Leg  # noqa: E402
+from autotrade.app.paper.ledger import ProtectionRecord  # noqa: E402
+from autotrade.toss.orders import ConditionalInfo  # noqa: E402
+
+
+def prot(status="WATCHING"):
+    return ProtectionRecord("oco-5", "005930", 10, "p-1", date(2027, 6, 22),
+                            Leg("SELL", 74200, 74200), Leg("SELL", 67900, 67900), status, T0)
+
+
+def cinfo(status="WATCHING", fired=(None, None), qty=10, symbol="005930"):
+    legs = tuple({"status": "X", "side": "SELL", "trigger": 1, "price": 1, "order_id": oid}
+                 for oid in fired)
+    return ConditionalInfo("c1", "OCO", status, symbol, qty, legs, "2027-06-22")
+
+
+def test_a_watching_protection_with_nothing_fired_writes_nothing():
+    assert protection_events(prot(), cinfo(), T1) == ([], None)
+
+
+def test_a_fired_stop_leg_triggers_the_second_leg_and_names_the_toss_order():
+    evs, trig = protection_events(prot(), cinfo("ORDERED", (None, "9001")), T1)
+    assert evs[0]["type"] == "protection_triggered" and evs[0]["leg"] == "second"
+    assert trig == ("second", "9001")
+
+
+def test_a_fired_take_leg_triggers_the_first_leg():
+    evs, trig = protection_events(prot(), cinfo("ORDERING", ("77", None)), T1)
+    assert evs[0]["leg"] == "first" and trig == ("first", "77")
+
+
+def test_expired_in_toss_expires_in_the_ledger():
+    evs, trig = protection_events(prot(), cinfo("EXPIRED"), T1)
+    assert evs[0]["type"] == "protection_expired" and trig is None
+
+
+def test_two_fired_legs_or_a_different_quantity_is_a_problem():
+    with pytest.raises(SyncProblem):
+        protection_events(prot(), cinfo("ORDERED", ("1", "2")), T1)
+    with pytest.raises(SyncProblem):
+        protection_events(prot(), cinfo(qty=9), T1)
+
+
+def test_a_protection_already_ordered_is_left_alone():
+    assert protection_events(prot("ORDERED"), cinfo("ORDERED", (None, "9")), T1) == ([], None)

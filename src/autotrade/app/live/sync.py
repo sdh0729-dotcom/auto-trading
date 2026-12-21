@@ -61,3 +61,30 @@ def order_events(cur: Order, info: OrderInfo, at: datetime) -> list[dict]:
         events.append({"type": "order_rejected", "order_id": cur.id, "reason": "rejected",
                        "at": at})
     return events
+
+
+def protection_events(p, info, at: datetime) -> tuple[list[dict], tuple[str, str] | None]:
+    """Ledger events for one WATCHING protection given Toss's conditional order `info`.
+    Returns (events, trigger) where trigger = (leg, toss order id) when a leg fired: the caller
+    links the order Toss placed to the ledger order the `protection_triggered` event creates.
+    A protection that is no longer WATCHING in the ledger is left alone."""
+    from autotrade.toss.orders import ConditionalInfo
+    if p.status != "WATCHING":
+        return [], None
+    if not isinstance(info, ConditionalInfo):
+        raise TypeError("info must be a ConditionalInfo")
+    if (info.symbol, info.quantity) != (p.symbol, p.quantity):
+        raise SyncProblem(f"{p.id}: 토스의 조건주문({info.symbol} {info.quantity}주)이 "
+                          "장부의 보호와 다릅니다")
+    fired = [(("first", "second")[i], leg["order_id"]) for i, leg in enumerate(info.legs)
+             if leg.get("order_id")]
+    if len(fired) > 1:
+        raise SyncProblem(f"{p.id}: 두 조건이 모두 발동했다고 합니다")
+    if fired:
+        leg, toss_id = fired[0]
+        return [{"type": "protection_triggered", "protection_id": p.id, "leg": leg,
+                 "at": at}], (leg, str(toss_id))
+    if info.status == "EXPIRED":
+        return [{"type": "protection_expired", "protection_id": p.id, "reason": "expired",
+                 "at": at}], None
+    return [], None

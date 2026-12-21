@@ -174,6 +174,8 @@ def test_without_live_limits_every_buy_is_refused_and_nothing_is_sent(tmp_path, 
 def test_a_buy_needs_a_fresh_sync(tmp_path, monkeypatch):
     e, syncer, orders = engine(tmp_path, monkeypatch)
     e.acquire()
+    from autotrade.app.live import settings as st
+    st.set_enabled(True)
     r = e.request_buy("005930", 1, "LIMIT", 70000, "tok1")
     assert not r.ok and "60초" in r.message and orders.calls == []
 
@@ -183,3 +185,28 @@ def test_a_cycle_runs_without_bars_and_marks_the_sync_fresh(tmp_path, monkeypatc
     e.acquire()
     e.step()
     assert syncer.fresh()
+
+
+# --- switches ------------------------------------------------------------------------
+
+from autotrade.app.live import settings as live_settings  # noqa: E402
+
+
+def test_a_buy_is_refused_while_live_is_off(tmp_path, monkeypatch):
+    e, syncer, orders = engine(tmp_path, monkeypatch)
+    e.acquire()
+    syncer.sync_once()
+    r = e.request_buy("005930", 1, "LIMIT", 70000, "tok1")
+    assert not r.ok and "꺼져" in r.message
+
+
+def test_the_first_order_is_limited_to_one_share(tmp_path, monkeypatch):
+    e, syncer, orders = engine(tmp_path, monkeypatch)
+    e.acquire()
+    syncer.sync_once()
+    live_settings.set_enabled(True)
+    r = e.request_buy("005930", 2, "LIMIT", 70000, "tok1")
+    assert not r.ok and "1주" in r.message and orders.calls == []
+    live_settings.mark_first_order_done()
+    r = e.request_buy("005930", 2, "LIMIT", 70000, "tok2")
+    assert "1주" not in r.message          # now it fails later (no live limits), not on the 1-share rule

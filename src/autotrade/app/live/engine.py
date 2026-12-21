@@ -89,6 +89,7 @@ class LiveSyncer:
 
 
 # ------------------------------------------------------------------------------------------
+from autotrade.app.live import settings as live_settings  # noqa: E402
 from autotrade.app.paper.engine import Engine  # noqa: E402
 from autotrade.app.paper.ledger import kst_day  # noqa: E402
 from autotrade.app.paper.limits import Limits, limits_path, load_limits  # noqa: E402
@@ -96,6 +97,9 @@ from autotrade.app.paper.engine import Result  # noqa: E402
 
 NO_LIVE_LIMITS = ("실전 매수 한도가 아직 설정되지 않아 매수를 막았습니다. 설정 화면에서 "
                   "한도를 정해야 실주문이 나갑니다")
+NOT_ENABLED = "실전 매매가 꺼져 있어 매수를 받지 않습니다. 설정 화면에서 켜 주십시오(PIN 필요)"
+FIRST_ORDER_ONE = ("첫 실전 주문은 1주만 낼 수 있습니다. 체결과 보호 매도 등록이 확인되면 "
+                   "제한이 풀립니다")
 STALE_SYNC = ("토스와의 마지막 확인이 60초를 넘었거나 맞지 않는 부분이 있어 주문을 받을 수 없습니다. "
               "잠시 뒤 다시 시도해 주십시오")
 
@@ -132,6 +136,7 @@ class LiveEngine(Engine):
         for sym in sorted(self.ledger.state().positions):
             self._guard(f"protect:{sym}", lambda s=sym: self._protect(s))
         self._watch_unprotected(self.ledger.state(), now)
+        self._guard("first-order", self._first_order_check)
         self.file.step_done(now, in_session=self.session.phase(now) == "continuous")
         self._save()
 
@@ -141,7 +146,21 @@ class LiveEngine(Engine):
     def _apply_price(self, symbol, price, at, state) -> None:   # nothing simulates fills here
         return None
 
-    def request_buy(self, *args, **kw) -> Result:
+    def request_buy(self, symbol, qty, *args, **kw) -> Result:
+        state = live_settings.load_state()
+        if not state["enabled"]:
+            return Result(False, NOT_ENABLED, code="account-restricted")
+        if not state["first_order_done"] and qty != 1:
+            return Result(False, FIRST_ORDER_ONE, code="account-restricted")
         if not self.syncer.fresh():
             return Result(False, STALE_SYNC, code="invalid-request")
-        return super().request_buy(*args, **kw)
+        return super().request_buy(symbol, qty, *args, **kw)
+
+    def _first_order_check(self) -> None:
+        """The 1-share limit ends once a real buy filled and its protection is registered."""
+        if live_settings.load_state()["first_order_done"]:
+            return
+        state = self.ledger.state()
+        if any(p.status == "WATCHING" and state.positions.get(p.symbol) is not None
+               for p in state.protections.values()):
+            live_settings.mark_first_order_done()

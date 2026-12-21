@@ -1,0 +1,80 @@
+from urllib.parse import urlencode
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from autotrade.app import live_web, paper_web
+from autotrade.app.live import pin, settings
+from tests.test_app_orders_api import ORDER, orders, post, review  # noqa: F401
+from tests.test_app_paper_pages import env, meta  # noqa: F401
+from tests.test_app_ai import web  # noqa: F401
+
+FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+LIMITS = dict(total_invested="300000", per_order="100000", daily_buys="200000",
+              max_positions="3", daily_loss="10000")
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTOTRADE_APP_DIR", str(tmp_path))
+    app = FastAPI()
+    app.state.engine = None
+    live_web.register(app)
+    pin.set_pin("123456")
+    return TestClient(app)
+
+
+def post_(c, path, **f):
+    return c.post(path, content=urlencode(f), headers=FORM)
+
+
+def test_defaults_are_off_with_no_limits(client):
+    d = client.get("/api/live/settings").json()
+    assert d["enabled"] is False and d["limits"] is None and d["pin_set"] is True
+    assert d["first_order_done"] is False
+
+
+def test_enable_needs_the_right_pin_and_disable_does_not(client):
+    assert post_(client, "/api/live/enable", pin="000000").status_code == 403
+    assert client.get("/api/live/settings").json()["enabled"] is False
+    assert post_(client, "/api/live/enable", pin="123456").json()["ok"] is True
+    assert client.get("/api/live/settings").json()["enabled"] is True
+    assert post_(client, "/api/live/disable").json()["ok"] is True
+    assert client.get("/api/live/settings").json()["enabled"] is False
+
+
+def test_limits_need_the_pin_and_five_positive_whole_numbers(client):
+    assert post_(client, "/api/live/limits", pin="000000", **LIMITS).status_code == 403
+    assert client.get("/api/live/settings").json()["limits"] is None
+    assert post_(client, "/api/live/limits", pin="123456", **{**LIMITS, "per_order": "0"}
+                 ).status_code == 400
+    assert post_(client, "/api/live/limits", pin="123456", **LIMITS).json()["ok"] is True
+    got = client.get("/api/live/settings").json()["limits"]
+    assert got["per_order"] == 100000 and got["max_positions"] == 3
+
+
+def test_five_wrong_pins_lock_even_the_right_one(client):
+    for _ in range(5):
+        post_(client, "/api/live/enable", pin="999999")
+    assert post_(client, "/api/live/enable", pin="123456").status_code == 403
+    assert client.get("/api/live/settings").json()["pin_locked_for"] > 0
+
+
+def test_no_pin_set_means_nothing_can_be_switched_on(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTOTRADE_APP_DIR", str(tmp_path))
+    app = FastAPI()
+    app.state.engine = None
+    live_web.register(app)
+    c = TestClient(app)
+    assert post_(c, "/api/live/enable", pin="123456").status_code == 403
+
+
+def test_a_live_order_confirm_needs_the_pin_and_sends_nothing_without_it(env, web, monkeypatch):
+    r = review(web)                      # reviewed as in paper; only the confirm is live
+    assert r.status_code == 200, r.text
+    token = r.json()["token"]
+    monkeypatch.setattr(paper_web, "app_mode", lambda: "live")
+    before = orders(env)
+    r = post(web, "/api/orders/confirm", {"token": token})
+    assert r.status_code == 403 and orders(env) == before

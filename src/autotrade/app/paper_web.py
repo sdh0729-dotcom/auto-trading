@@ -30,6 +30,8 @@ from starlette.concurrency import run_in_threadpool
 from autotrade.app.ai_web import _plain
 from autotrade.app import basket as basket_store
 from autotrade.app import portfolio, quote, stocks
+from autotrade.app.live import pin as live_pin
+from autotrade.data.store import app_mode
 from autotrade.app.paper import auto as autosell
 from autotrade.app.paper import auto_buy, control, feed
 from autotrade.app.paper.engine import (NOT_RUNNING, STOP_ALERT_PREFIX,
@@ -58,6 +60,10 @@ RECORDS_SHOWN = 100
 ORDER_ID_RE = re.compile(r"paper-[0-9]{1,9}")
 from autotrade.bot import account as ai_account
 log = logging.getLogger(__name__)
+
+
+PIN_ERRORS = {"wrong": "PIN이 맞지 않습니다", "locked": "PIN을 여러 번 틀려 잠시 잠겼습니다",
+              "unset": "PIN이 아직 없습니다. Mac에서 `lab app set-pin --mode live`로 정해 주십시오"}
 
 
 class Invalid(ValueError):
@@ -91,6 +97,7 @@ def _percent(fraction: Decimal) -> str:
 def register(app: FastAPI, clock: Callable[[], float]) -> None:
     """Add the paper routes (JSON for the React app). `clock` is the app's (seconds), used for the age of a review."""
     lock = threading.Lock()
+    pin_guard = live_pin.PinGuard()
     reviews: dict[str, dict] = {}                 # token -> what the confirm page showed
     results: dict[str, Result | None] = {}        # handle -> outcome; None while running
     toss = stocks.TossCalls()
@@ -712,7 +719,12 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
 
     @app.post("/api/orders/confirm")
     async def confirm(request: Request):
-        token = (await _fields(request)).get("token", "")
+        fields = await _fields(request)
+        token = fields.get("token", "")
+        if app_mode() == "live":                  # every real order needs the PIN
+            res = pin_guard.verify(fields.get("pin", ""))
+            if res != "ok":
+                return JSONResponse({"ok": False, "error": PIN_ERRORS[res]}, status_code=403)
         if not token:
             return finished(Result(False, NOT_FOUND))
         handle = client_order_id_for(token)         # the order's own key: not the token

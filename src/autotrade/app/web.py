@@ -323,6 +323,9 @@ def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = ti
         app.get(f"/{old}/{{rest:path}}")(lead_to_app(old))
 
     paper_web.register(app, clock)
+    if app_mode() == "live":
+        from autotrade.app import live_web
+        live_web.register(app)
     ai_web.register(app)
     dashboard.register(app)
     home_api.register(app, clock=clock, real_cards=real_cards)

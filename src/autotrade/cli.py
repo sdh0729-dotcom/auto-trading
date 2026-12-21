@@ -838,6 +838,25 @@ def app_set_password(mode: str = typer.Option("paper", help="paper (default) or 
     typer.echo("비밀번호를 저장했습니다. 다시 로그인해 주십시오 (모든 기기, 로그인 잠금도 풀렸습니다)")
 
 
+@web_app.command("set-pin")
+def app_set_pin(mode: str = typer.Option("live", help="only the live app has a PIN")):
+    """Set the live app's 6-digit PIN (asked twice, never shown). It is asked when live
+    trading is switched on, when limits change and on every real order."""
+    if mode != "live":
+        _fail("PIN은 실전 앱에만 있습니다 (--mode live)")
+    _use_mode(mode)
+    from autotrade.app.live import pin
+
+    first = typer.prompt("새 PIN (숫자 6자리)", hide_input=True)
+    if typer.prompt("한 번 더 입력해 주십시오", hide_input=True) != first:
+        _fail("두 PIN이 서로 다릅니다")
+    try:
+        pin.set_pin(first)
+    except ValueError as e:
+        _fail(str(e))
+    typer.echo("PIN을 저장했습니다 (틀린 횟수 잠금도 풀렸습니다)")
+
+
 LIVE_NOT_CONNECTED = ("실전 주문 엔진을 시작하지 못했습니다. 보기 전용이며 주문은 받지 않습니다")
 LIVE_START_CASH = 1_000_000_000      # symbolic: the real limits, not this, bound what is bought
 

@@ -20,6 +20,35 @@ function Check({ checked, onChange, children, disabled }: { checked: boolean; on
 }
 const Note = ({ children }: { children: React.ReactNode }) => <Text type="supporting" color="secondary">{children}</Text>
 
+/** Live only: shares bought in the Toss app are not in the ledger, so no rule sees them until the user adopts them. */
+function Adopt({ pin, reload }: { pin: string; reload: () => void }) {
+  const [rows, setRows] = useState<V[] | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [busy, setBusy] = useState('')
+  const load = () => apiGet('/api/live/adoptable').then((r) => { setRows(r.body?.items ?? []); setNote(r.body?.note ?? null) })
+  useEffect(() => { load() }, [])
+  const adopt = async (symbol: string) => {
+    setBusy(symbol); setMsg(null)
+    const r = await apiPost('/api/live/adopt', { symbol, pin: pin || undefined })
+    setBusy('')
+    if (r.body?.ok) { await load(); reload() } else setMsg(r.body?.error ?? '가져오지 못했습니다')
+  }
+  return (
+    <Stack gap={2} className="panel">
+      <Heading level={3}>토스 앱에서 직접 산 종목 가져오기</Heading>
+      <Note>가져오면 이 앱이 그 종목에 보호 매도(손절·익절 감시)를 토스에 실제로 걸고, 자동 매도 규칙도 적용합니다. 위 PIN 칸에 PIN을 넣고 누르십시오. 실전이 켜져 있어야 합니다.</Note>
+      {msg && <Banner status="error" title={msg} />}
+      {note && <Banner status="warning" title={note} />}
+      <Table data={(rows ?? []).map((r) => ({ ...r, id: r.symbol }))} idKey="id" density="compact"
+        emptyState={<Text color="secondary">{rows === null ? '확인하는 중입니다' : '가져올 종목이 없습니다'}</Text>}
+        columns={[{ key: 'n', header: '종목', renderCell: (r: V) => <Text>{r.name} {r.quantity}주</Text> },
+                  { key: 'p', header: '평균 단가', align: 'end', renderCell: (r: V) => <Text>{won(r.avg_price)}</Text> },
+                  { key: 'b', header: '', renderCell: (r: V) => <Button label="가져오기" size="sm" isLoading={busy === r.symbol} onClick={() => adopt(r.symbol)} /> }]} />
+    </Stack>
+  )
+}
+
 function Log({ title, rows, empty }: { title: string; rows: V[]; empty: string }) {
   return (
     <Stack gap={2} className="panel">
@@ -228,6 +257,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
       {v.stop && <Banner status="error" title={`비상 정지 중: ${v.stop.reason}`} description="새 매수를 막았습니다. 해제는 Mac에서 uv run lab app resume 로만 합니다." />}
       {v.note && <Banner status="error" title={v.note} />}
       {v.ledger_error && <Banner status="error" title={v.ledger_error} />}
+      {live && <Adopt pin={pin} reload={load} />}
       <SellRules v={v} off={off('autosell')} flash={flash} reload={reloadWith('sell')} askConfirm={setConfirm} />
       <Log title="자동 매도 기록" rows={v.autosell.records} empty="자동 매도 기록이 없습니다" />
       <BuyRules v={v} off={off('autobuy')} flash={flash} reload={reloadWith('buy')} />

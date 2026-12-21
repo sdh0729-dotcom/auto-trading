@@ -138,6 +138,7 @@ NO_LIVE_LIMITS = ("실전 매수 한도가 아직 설정되지 않아 매수를 
 NOT_ENABLED = "실전 매매가 꺼져 있어 매수를 받지 않습니다. 설정 화면에서 켜 주십시오(PIN 필요)"
 FIRST_ORDER_ONE = ("첫 실전 주문은 1주만 낼 수 있습니다. 체결과 보호 매도 등록이 확인되면 "
                    "제한이 풀립니다")
+AUTO_NEEDS_FIRST = "첫 실전 주문(직접 낸 1주)이 끝나기 전에는 자동 매수를 하지 않습니다"
 STALE_SYNC = ("토스와의 마지막 확인이 60초를 넘었거나 맞지 않는 부분이 있어 주문을 받을 수 없습니다. "
               "잠시 뒤 다시 시도해 주십시오")
 
@@ -184,15 +185,23 @@ class LiveEngine(Engine):
     def _apply_price(self, symbol, price, at, state) -> None:   # nothing simulates fills here
         return None
 
-    def request_buy(self, symbol, qty, *args, **kw) -> Result:
+    def request_sell(self, symbol, qty, order_type, price, token) -> Result:
+        # a person may always sell; a rule (token "auto-...") only while live trading is on
+        if token.startswith("auto-") and not live_settings.load_state()["enabled"]:
+            return Result(False, NOT_ENABLED, code="account-restricted")
+        return super().request_sell(symbol, qty, order_type, price, token)
+
+    def request_buy(self, symbol, qty, order_type, price, token, **kw) -> Result:
         state = live_settings.load_state()
         if not state["enabled"]:
             return Result(False, NOT_ENABLED, code="account-restricted")
+        if token.startswith("auto-") and not state["first_order_done"]:
+            return Result(False, AUTO_NEEDS_FIRST, code="account-restricted")
         if not state["first_order_done"] and qty != 1:
             return Result(False, FIRST_ORDER_ONE, code="account-restricted")
         if not self.syncer.fresh():
             return Result(False, STALE_SYNC, code="invalid-request")
-        return super().request_buy(symbol, qty, *args, **kw)
+        return super().request_buy(symbol, qty, order_type, price, token, **kw)
 
     def _first_order_check(self) -> None:
         """The 1-share limit ends once a real buy filled and its protection is registered."""

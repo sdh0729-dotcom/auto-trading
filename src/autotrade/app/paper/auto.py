@@ -230,8 +230,10 @@ class AutoSeller:
     def __init__(self, engine, *, path: str | Path | None = None,
                  log_path: str | Path | None = None,
                  closes: Callable[[str], pd.Series | None] = stored_closes):
-        if not isinstance(engine.broker, PaperBroker):
-            raise TypeError("auto-sell works on the paper broker only")
+        from autotrade.app.live.broker import TossBroker
+
+        if not isinstance(engine.broker, (PaperBroker, TossBroker)):
+            raise TypeError("auto-sell works on the paper or the live broker only")
         self.engine = engine
         self.path = Path(path) if path is not None else default_path()
         self._log = RecordLog(log_path if log_path is not None else default_log_path())

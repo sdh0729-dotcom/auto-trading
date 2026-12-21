@@ -98,6 +98,13 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
     """Add the paper routes (JSON for the React app). `clock` is the app's (seconds), used for the age of a review."""
     lock = threading.Lock()
     pin_guard = live_pin.PinGuard()
+
+    def pin_refusal(fields: dict[str, str]) -> str | None:
+        """Live app only: why a change that can start real orders may not go on (PIN)."""
+        if app_mode() != "live":
+            return None
+        res = pin_guard.verify(fields.get("pin", ""))
+        return None if res == "ok" else PIN_ERRORS[res]
     reviews: dict[str, dict] = {}                 # token -> what the confirm page showed
     results: dict[str, Result | None] = {}        # handle -> outcome; None while running
     toss = stocks.TossCalls()
@@ -894,6 +901,9 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
             engine, _ = live()
             if engine is None:
                 return auto_page(request, 409, "매매 엔진이 없어 설정을 바꾸지 않았습니다")
+            why = pin_refusal(fields)
+            if why:
+                return auto_page(request, 403, why)
             stop_text, take_text = fields.get("stop", ""), fields.get("take", "")
             if not (PERCENT_RE.fullmatch(stop_text) and PERCENT_RE.fullmatch(take_text)):
                 return auto_page(request, 400, "손절 비율은 1~10%, 익절 비율은 2~30% 사이의 "
@@ -918,6 +928,10 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
             seller = app.state.auto
             if engine is None or seller is None:
                 return refused(409, "매매 엔진이 없어 자동 매도 설정을 바꾸지 않았습니다")
+            if "master" in fields or any(rule in fields for rule in autosell.RULES):
+                why = pin_refusal(fields)            # switching a rule on needs the PIN
+                if why:
+                    return refused(403, why)
             percent, days = fields.get("trail_percent", ""), fields.get("hold_days", "")
             if not (PERCENT_RE.fullmatch(percent) and days.isascii() and days.isdigit()
                     and len(days) <= 3):
@@ -964,6 +978,9 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
                 buyer.cancel(fields.get("id", ""))
                 return done()
             if action == "reserve":
+                why = pin_refusal(fields)
+                if why:
+                    return refused(403, why)
                 qty = fields.get("quantity", "")
                 if not (qty.isascii() and qty.isdigit() and len(qty) <= 4):
                     return refused(400, "수량은 정수로 넣어 주십시오")
@@ -977,6 +994,15 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
             if "master" in fields and control.stop_active():
                 return refused(409, "비상 정지 중에는 자동 매수를 켤 수 없습니다. Mac에서 "
                                "해제한 뒤 켜 주십시오")
+            if "master" in fields or any(rule in fields for rule in auto_buy.RULES):
+                why = pin_refusal(fields)
+                if why:
+                    return refused(403, why)
+            if app_mode() == "live":                 # one auto buy may not exceed the live per-order limit
+                limits = load_limits()
+                if limits.error or int(amount) > limits.per_order:
+                    return refused(400, "1회 매수 금액이 실전 1회 한도를 넘거나 한도가 없습니다. "
+                                   "실전 설정에서 한도를 먼저 정해 주십시오")
             try:
                 buyer.apply(auto_buy.Settings(
                     master="master" in fields, amount=int(amount),

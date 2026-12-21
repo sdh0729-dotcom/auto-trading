@@ -66,7 +66,7 @@ def test_the_run_command_refuses_an_unknown_mode():
     assert result.exit_code != 0 and "both, paper, live" in result.output
 
 
-def test_live_starts_no_paper_engine_ai_or_auto_rules(monkeypatch, tmp_path):
+def test_live_starts_no_paper_engine_or_ai_and_the_rules_only_in_live_mode(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTOTRADE_DATA", str(tmp_path))
     monkeypatch.delenv("AUTOTRADE_APP_DIR", raising=False)
     monkeypatch.delenv("AUTOTRADE_MODE", raising=False)
@@ -84,10 +84,10 @@ def test_live_starts_no_paper_engine_ai_or_auto_rules(monkeypatch, tmp_path):
     security.set_password("live-password-22")
     result = CliRunner().invoke(cli.app, ["app", "run", "--mode", "live"])
     assert result.exit_code == 0, result.output
-    assert started == []
+    assert started == ["_start_auto_sell", "_start_auto_buy"]    # live rules (engine is None here)
     assert served["port"] == 8766 and served["engine"] is None
     assert served["engine_note"] == cli.LIVE_NOT_CONNECTED
-    assert served["auto"] is None and served["buyer"] is None and served["ai"] is None
+    assert served["ai"] is None
     assert "[실전]" in result.output
 
 

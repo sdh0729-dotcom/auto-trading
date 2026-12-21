@@ -926,7 +926,9 @@ def app_run(port: Optional[int] = typer.Option(None, min=1, max=65535,
         with use_mode(m):
             if m == "live":
                 engine, note, stop_event, thread = _start_live_engine(client)
-                seller = buyer = ai = None
+                seller = _start_auto_sell(engine, stop_event, "live")
+                buyer = _start_auto_buy(engine, stop_event, "live")
+                ai = None                       # the AI paper accounts are paper only
             else:
                 engine, note, stop_event, thread = _start_paper_engine(client)
                 seller = _start_auto_sell(engine, stop_event)
@@ -956,7 +958,17 @@ def app_run(port: Optional[int] = typer.Option(None, min=1, max=65535,
                 e.release()
 
 
-def _start_auto_sell(engine, stop_event):
+def _in_mode(mode: str, target):
+    """`target` run as the paper or the live app: a new thread inherits no mode."""
+    from autotrade.data.store import use_mode
+
+    def run(*args):
+        with use_mode(mode):
+            return target(*args)
+    return run
+
+
+def _start_auto_sell(engine, stop_event, mode: str = "paper"):
     """The opt-in sell rules' thread (everything off until the user switches it on), or None
     without a running engine or when it cannot start: the app still runs."""
     import threading
@@ -970,12 +982,12 @@ def _start_auto_sell(engine, stop_event):
     except Exception as e:                       # names the problem, never a secret
         typer.echo(f"자동 매도를 시작하지 못했습니다({type(e).__name__})")
         return None
-    threading.Thread(target=seller.run, args=(stop_event,), name="paper-auto",
-                     daemon=True).start()
+    threading.Thread(target=_in_mode(mode, seller.run), args=(stop_event,),
+                     name=f"{mode}-auto", daemon=True).start()
     return seller
 
 
-def _start_auto_buy(engine, stop_event):
+def _start_auto_buy(engine, stop_event, mode: str = "paper"):
     """The opt-in buy rules' thread (everything off until the user switches it on), or None
     without a running engine or when it cannot start: the app still runs."""
     import threading
@@ -989,8 +1001,8 @@ def _start_auto_buy(engine, stop_event):
     except Exception as e:                       # names the problem, never a secret
         typer.echo(f"자동 매수를 시작하지 못했습니다({type(e).__name__})")
         return None
-    threading.Thread(target=buyer.run, args=(stop_event,), name="paper-auto-buy",
-                     daemon=True).start()
+    threading.Thread(target=_in_mode(mode, buyer.run), args=(stop_event,),
+                     name=f"{mode}-auto-buy", daemon=True).start()
     return buyer
 
 

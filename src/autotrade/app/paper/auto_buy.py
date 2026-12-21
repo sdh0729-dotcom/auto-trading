@@ -165,8 +165,10 @@ class AutoBuyer:
                  log_path: str | Path | None = None, orders_path: str | Path | None = None,
                  closes: Callable[[str], pd.Series | None] = stored_closes,
                  basket: Callable[[], list[str] | None] = basket_store.load):
-        if not isinstance(engine.broker, PaperBroker):
-            raise TypeError("auto-buy works on the paper broker only")
+        from autotrade.app.live.broker import TossBroker
+
+        if not isinstance(engine.broker, (PaperBroker, TossBroker)):
+            raise TypeError("auto-buy works on the paper or the live broker only")
         self.engine = engine
         self.path = Path(path) if path is not None else default_path()
         self.orders_path = (Path(orders_path) if orders_path is not None

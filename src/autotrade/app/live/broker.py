@@ -7,7 +7,7 @@ An order whose outcome is unknown is never sent again; it blocks that symbol and
 until `LiveEngine` has looked it up."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Callable
 
 from autotrade.app.live.link import LinkFile
@@ -22,10 +22,21 @@ from autotrade.toss.orders import OrderUnconfirmed, TossOrderClient
 class TossBroker:
     def __init__(self, ledger: Ledger, orders: TossOrderClient, link: LinkFile, *,
                  clock: Callable[[], datetime] | None = None,
-                 stop_active: Callable[[], bool] = control.stop_active):
+                 stop_active: Callable[[], bool] = control.stop_active,
+                 product: Callable[[str], str] | None = None):
         self.ledger, self.orders, self.link = ledger, orders, link
         self.clock = clock or ledger.clock
         self.stop_active = stop_active
+        self._limits: dict[tuple[str, date], tuple[int, int]] = {}
+        self.product = product or (lambda symbol: "stock")
+
+    def set_price_limits(self, symbol: str, day: date, *, lower: int, upper: int) -> None:
+        if not 0 < lower <= upper:
+            raise ValueError("price limits must satisfy 0 < lower <= upper")
+        self._limits[(symbol, day)] = (lower, upper)
+
+    def price_limits(self, symbol: str, day: date) -> tuple[int, int] | None:
+        return self._limits.get((symbol, day))
 
     # -- helpers
     def _unknown(self) -> list[tuple[str, dict]]:

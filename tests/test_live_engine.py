@@ -114,3 +114,72 @@ def test_a_fired_stop_creates_the_ledger_sell_and_binds_the_toss_order(tmp_path)
     new = st.protections["oco-9"].order_id
     assert st.protections["oco-9"].status == "ORDERED" and st.orders[new].side == "SELL"
     assert link.get("orders", new)["toss_order_id"] == "9001"
+
+
+# --- LiveEngine ----------------------------------------------------------------------
+
+import threading  # noqa: E402
+
+from autotrade.app.live.broker import TossBroker  # noqa: E402
+from autotrade.app.live.engine import LiveEngine, load_live_limits  # noqa: E402
+from autotrade.app.paper.limits import CostRates  # noqa: E402
+from autotrade.app.paper.market import KrSession  # noqa: E402
+
+
+class Client:
+    def get_warnings(self, symbol):
+        return []
+
+    def get_prices(self, symbols):
+        raise RuntimeError("no network in tests")
+
+    def get_price_limits(self, symbol):
+        raise RuntimeError("no network in tests")
+
+
+class Sent:
+    def __init__(self):
+        self.calls = []
+
+    def place_order(self, **kw):
+        self.calls.append(kw)
+        raise AssertionError("no order may be sent in this test")
+
+
+def engine(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTOTRADE_APP_DIR", str(tmp_path / "app"))
+    clock = lambda: NOW  # noqa: E731
+    ledger = Ledger(tmp_path / "l.jsonl", clock=clock, starting_cash=1_000_000_000)
+    link = LinkFile(tmp_path / "k.json")
+    orders = Sent()
+    broker = TossBroker(ledger, orders, link, clock=clock, stop_active=lambda: False)
+    syncer = LiveSyncer(ledger, Fake(), link, clock)
+    rates = CostRates(commission=Decimal("0.00015"), sell_tax={"stock": Decimal("0.0018")},
+                      slippage_ticks=1)
+    e = LiveEngine(broker, ledger, Client(), KrSession(), clock, threading.Event().wait,
+                   state_path=tmp_path / "e.json", lock_path=tmp_path / "e.lock", rates=rates,
+                   settings_path=tmp_path / "s.json", syncer=syncer)
+    return e, syncer, orders
+
+
+def test_without_live_limits_every_buy_is_refused_and_nothing_is_sent(tmp_path, monkeypatch):
+    e, syncer, orders = engine(tmp_path, monkeypatch)
+    assert load_live_limits().error
+    e.acquire()
+    syncer.sync_once()
+    r = e.request_buy("005930", 1, "LIMIT", 70000, "tok1")
+    assert not r.ok and orders.calls == []
+
+
+def test_a_buy_needs_a_fresh_sync(tmp_path, monkeypatch):
+    e, syncer, orders = engine(tmp_path, monkeypatch)
+    e.acquire()
+    r = e.request_buy("005930", 1, "LIMIT", 70000, "tok1")
+    assert not r.ok and "60초" in r.message and orders.calls == []
+
+
+def test_a_cycle_runs_without_bars_and_marks_the_sync_fresh(tmp_path, monkeypatch):
+    e, syncer, orders = engine(tmp_path, monkeypatch)
+    e.acquire()
+    e.step()
+    assert syncer.fresh()

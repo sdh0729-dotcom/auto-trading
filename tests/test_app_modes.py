@@ -77,6 +77,9 @@ def test_live_starts_no_paper_engine_ai_or_auto_rules(monkeypatch, tmp_path):
     started, served = [], {}
     for name in ("_start_paper_engine", "_start_auto_sell", "_start_auto_buy", "_start_ai"):
         monkeypatch.setattr(cli, name, lambda *a, _n=name, **k: started.append(_n))
+    import threading
+    monkeypatch.setattr(cli, "_start_live_engine", lambda c: (
+        None, cli.LIVE_NOT_CONNECTED, threading.Event(), None))
     monkeypatch.setattr(cli.pipeline, "make_client_from_env", lambda *a, **k: object())
     monkeypatch.setattr("autotrade.app.web.create_app",
                         lambda *a, **k: served.update(k, args=a) or object())

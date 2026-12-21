@@ -838,7 +838,8 @@ def app_set_password(mode: str = typer.Option("paper", help="paper (default) or 
     typer.echo("비밀번호를 저장했습니다. 다시 로그인해 주십시오 (모든 기기, 로그인 잠금도 풀렸습니다)")
 
 
-LIVE_NOT_CONNECTED = ("실전 주문은 아직 연결되지 않았습니다(1단계). 보기 전용이며 주문은 받지 않습니다")
+LIVE_NOT_CONNECTED = ("실전 주문 엔진을 시작하지 못했습니다. 보기 전용이며 주문은 받지 않습니다")
+LIVE_START_CASH = 1_000_000_000      # symbolic: the real limits, not this, bound what is bought
 
 
 def _use_mode(mode: str) -> None:
@@ -882,9 +883,9 @@ def app_run(port: Optional[int] = typer.Option(None, min=1, max=65535,
         lambda: account.fetch_snapshot(client, datetime.now(account.KST).date()),
         first_wait=APP_FIRST_WAIT_S)
     if mode == "live":
-        import threading
-
-        engine, note, stop_event, thread = None, LIVE_NOT_CONNECTED, threading.Event(), None
+        engine, note, stop_event, thread = _start_live_engine(client)
+        if note:
+            typer.echo(note)
         seller = buyer = ai = None
     else:
         engine, note, stop_event, thread = _start_paper_engine(client)
@@ -967,6 +968,48 @@ def _start_ai(engine, stop_event):
                          daemon=True).start()
         traders[name] = ai
     return traders
+
+
+def _start_live_engine(client):
+    """The live engine thread (real Toss orders), or (None, why). Buys stay refused until the
+    live folder holds a limits.json; nothing here sends an order by itself."""
+    import threading
+
+    from autotrade.app.live.broker import TossBroker
+    from autotrade.app.live.engine import LiveEngine, LiveSyncer
+    from autotrade.app.live.link import LinkFile
+    from autotrade.app.paper.engine import EngineBusy
+    from autotrade.app.paper.ledger import KST, Ledger
+    from autotrade.app.paper.limits import CostRates
+    from autotrade.app.paper.market import KrSession
+    from autotrade.config import load_market
+    from autotrade.data.store import load_meta
+    from autotrade.toss.orders import TossOrderClient
+
+    stop_event = threading.Event()
+    try:
+        meta = load_meta("kr")
+        product = meta["product"].to_dict() if "product" in meta.columns else {}
+        product_of = lambda s: product.get(s) if product.get(s) in ("stock", "etf") else "stock"  # noqa: E731
+        clock = lambda: datetime.now(KST)               # noqa: E731
+        ledger = Ledger(clock=clock, starting_cash=LIVE_START_CASH)
+        link = LinkFile()
+        orders = TossOrderClient(client)
+        broker = TossBroker(ledger, orders, link, clock=clock, product=product_of)
+        syncer = LiveSyncer(ledger, orders, link, clock)
+        rates = CostRates.from_market(load_market("kr"), product_of)
+        engine = LiveEngine(broker, ledger, client, KrSession(), clock, stop_event.wait,
+                            rates=rates, syncer=syncer)
+    except Exception as e:                       # names the problem, never a secret
+        return None, f"{LIVE_NOT_CONNECTED}({type(e).__name__})", stop_event, None
+    try:
+        engine.acquire()
+    except EngineBusy as e:
+        return None, str(e), stop_event, None
+    thread = threading.Thread(target=engine.run, args=(stop_event,), name="live-engine",
+                              daemon=True)
+    thread.start()
+    return engine, None, stop_event, thread
 
 
 def _start_paper_engine(client):

@@ -86,3 +86,62 @@ class LiveSyncer:
                 new = state.protections[p.id].order_id
                 self.link.put("orders", new, state="accepted", toss_order_id=trigger[1],
                               client_order_id=state.orders[new].client_order_id)
+
+
+# ------------------------------------------------------------------------------------------
+from autotrade.app.paper.engine import Engine  # noqa: E402
+from autotrade.app.paper.ledger import kst_day  # noqa: E402
+from autotrade.app.paper.limits import Limits, limits_path, load_limits  # noqa: E402
+from autotrade.app.paper.engine import Result  # noqa: E402
+
+NO_LIVE_LIMITS = ("실전 매수 한도가 아직 설정되지 않아 매수를 막았습니다. 설정 화면에서 "
+                  "한도를 정해야 실주문이 나갑니다")
+STALE_SYNC = ("토스와의 마지막 확인이 60초를 넘었거나 맞지 않는 부분이 있어 주문을 받을 수 없습니다. "
+              "잠시 뒤 다시 시도해 주십시오")
+
+
+def load_live_limits() -> Limits:
+    """The live app has NO default limits: until the user writes `limits.json` in the live
+    folder every buy is refused (the paper defaults must never apply to real money)."""
+    if not limits_path().exists():
+        return Limits.invalid(NO_LIVE_LIMITS)
+    return load_limits()
+
+
+class LiveEngine(Engine):
+    """The paper `Engine` with its bar-replay cycle replaced by one look at Toss. User requests
+    (`request_buy`, `request_sell`, `cancel_order`, protection upkeep) run unchanged on the live
+    broker. A buy needs a fresh, problem-free sync."""
+
+    def __init__(self, *args, syncer: LiveSyncer, **kw):
+        kw.setdefault("limits_loader", load_live_limits)
+        super().__init__(*args, **kw)
+        self.syncer = syncer
+
+    def _cycle(self) -> None:
+        now = self.clock()
+        self._guard("sync", self.syncer.sync_once)
+        state = self._state()
+        if state is None:
+            return
+        symbols = self._watched(state)
+        for sym in symbols:
+            self._guard(f"limits:{sym}", lambda s=sym: self._limits_today(s, now))
+            self._guard(f"quote:{sym}", lambda s=sym: self._fetch_quote(s))
+        self._watch_unprotected(self.ledger.state(), now)
+        for sym in sorted(self.ledger.state().positions):
+            self._guard(f"protect:{sym}", lambda s=sym: self._protect(s))
+        self._watch_unprotected(self.ledger.state(), now)
+        self.file.step_done(now, in_session=self.session.phase(now) == "continuous")
+        self._save()
+
+    def _bars_ready(self, symbol, now) -> bool:      # no bar replay in the live app
+        return True
+
+    def _apply_price(self, symbol, price, at, state) -> None:   # nothing simulates fills here
+        return None
+
+    def request_buy(self, *args, **kw) -> Result:
+        if not self.syncer.fresh():
+            return Result(False, STALE_SYNC, code="invalid-request")
+        return super().request_buy(*args, **kw)

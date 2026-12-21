@@ -1,16 +1,18 @@
 import { goto } from '../base'
-import { useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
 import { Text } from '@astryxdesign/core/Text'
-import { apiGet, apiPost, type V } from '../api'
+import { apiGet, apiPost, getSession, type V } from '../api'
 import { won } from '../format'
 
 const field: React.CSSProperties = { padding: '10px 12px', fontSize: 16, width: '100%', boxSizing: 'border-box',
   border: '1px solid var(--color-border-secondary, #d1d5db)', borderRadius: 8 }
+/** The live app asks for the PIN when a rule is switched on or the ratios change. */
+const PinCtx = createContext('')
 const kst = (iso: string) => iso.slice(5, 19).replace('T', ' ')
 
 function Check({ checked, onChange, children, disabled }: { checked: boolean; onChange: (b: boolean) => void; children: React.ReactNode; disabled?: boolean }) {
@@ -32,6 +34,7 @@ function Log({ title, rows, empty }: { title: string; rows: V[]; empty: string }
 }
 
 function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; flash?: string; reload: () => void; askConfirm: (c: V) => void }) {
+  const pin = useContext(PinCtx)
   const s = v.autosell.settings
   const [f, setF] = useState({ master: !!s.master, trailing: !!s.trailing, dead_cross: !!s.dead_cross, holding: !!s.holding,
     trail_percent: String(s.trail_percent), hold_days: String(s.hold_days) })
@@ -40,7 +43,7 @@ function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; 
   const [busy, setBusy] = useState(false)
   const save = async () => {
     setBusy(true); setErr(null)
-    const fields: Record<string, string | true | undefined> = { trail_percent: f.trail_percent, hold_days: f.hold_days }
+    const fields: Record<string, string | true | undefined> = { trail_percent: f.trail_percent, hold_days: f.hold_days, pin: pin || undefined }
     for (const k of ['master', 'trailing', 'dead_cross', 'holding'] as const) if (f[k]) fields[k] = true
     for (const [sym, on] of Object.entries(syms)) if (on) fields[`symbol_${sym}`] = true
     const r = await apiPost('/api/auto/sell', fields)
@@ -81,6 +84,7 @@ function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; 
 }
 
 function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: string; reload: () => void }) {
+  const pin = useContext(PinCtx)
   const b = v.autobuy.settings
   const [f, setF] = useState({ master: !!b.master, reserve: !!b.reserve, golden: !!b.golden, amount: String(b.amount) })
   const [sym, setSym] = useState<string>(v.autobuy.basket[0]?.symbol ?? '')
@@ -88,7 +92,7 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
   const [err, setErr] = useState<string | null>(null)
   const act = async (fields: Record<string, string | true | undefined>) => {
     setErr(null)
-    const r = await apiPost('/api/auto/buy', fields)
+    const r = await apiPost('/api/auto/buy', { ...fields, pin: pin || undefined })
     if (r.body?.redirect) reload(); else setErr(r.body?.buy_error ?? r.body?.error ?? '저장하지 못했습니다')
   }
   const save = () => act({ action: 'save', amount: f.amount, ...(f.master ? { master: true as const } : {}),
@@ -139,12 +143,13 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
 }
 
 function Ratios({ v, flash, reload }: { v: V; flash?: string; reload: () => void }) {
+  const pin = useContext(PinCtx)
   const [stop, setStop] = useState<string>(v.stop_percent)
   const [take, setTake] = useState<string>(v.take_percent)
   const [err, setErr] = useState<string | null>(null)
   const save = async () => {
     setErr(null)
-    const r = await apiPost('/api/auto', { stop, take })
+    const r = await apiPost('/api/auto', { stop, take, pin: pin || undefined })
     if (r.body?.redirect) reload(); else setErr(r.body?.error ?? '저장하지 못했습니다')
   }
   return (
@@ -170,6 +175,9 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
   const [confirm, setConfirm] = useState<V>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [pin, setPin] = useState('')
+  const [live, setLive] = useState(false)
+  useEffect(() => { getSession().then((x) => setLive(x?.mode === 'live')) }, [])
   const flash = new URLSearchParams(window.location.search).get('saved') ?? undefined
   const load = () => apiGet('/api/auto').then((r) => setV(r.body))
   useEffect(() => { if (state === 'ready') load() }, [state])
@@ -206,8 +214,17 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
   const off = (key: 'autosell' | 'autobuy') => !(v.live && v[key].ready)
   const reloadWith = (kind: string) => () => goto(`/app/auto?saved=${kind}`)
   return (
+    <PinCtx.Provider value={live ? pin : ''}>
     <Stack className="pg" gap={5}>
       <Heading level={1}>자동 매매</Heading>
+      {live && (
+        <div className="panel"><Stack gap={2}>
+          <Banner status="warning" title="실전 자동 규칙은 사람이 보지 않는 동안 실제 돈으로 주문합니다."
+            description="규칙을 켜거나 비율·예약을 바꿀 때 PIN이 필요합니다. 앱과 Mac이 꺼져 있으면 동작하지 않습니다. 자동 매수는 첫 직접 주문(1주) 뒤에만 동작하고 실전 한도를 따릅니다. 골든크로스는 과거 시험이 나빴습니다(−40%대)." />
+          <input style={field} type="password" inputMode="numeric" maxLength={6} autoComplete="off" value={pin}
+            onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} aria-label="PIN 6자리" placeholder="PIN 6자리" />
+        </Stack></div>
+      )}
       {v.stop && <Banner status="error" title={`비상 정지 중: ${v.stop.reason}`} description="새 매수를 막았습니다. 해제는 Mac에서 uv run lab app resume 로만 합니다." />}
       {v.note && <Banner status="error" title={v.note} />}
       {v.ledger_error && <Banner status="error" title={v.ledger_error} />}
@@ -249,5 +266,6 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
                     { key: 'd', header: '내용', renderCell: (e: V) => <Text color="secondary">{e.name ?? ''}{e.name && e.text ? ' · ' : ''}{e.text}</Text> }]} />
       </Stack>
     </Stack>
+    </PinCtx.Provider>
   )
 }

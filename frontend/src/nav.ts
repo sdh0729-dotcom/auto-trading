@@ -28,6 +28,7 @@ export const LIVE_NAV: NavItem = { label: '실전 설정', href: '/app/live', Ic
 export const LIVE_ITEMS: NavItem[] = [
   NAV[1], NAV[3],
   { ...NAV[4], label: '실전 주문' },
+  { ...NAV[5], label: '실전 자동' },
   LIVE_NAV,
 ]
 

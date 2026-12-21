@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 import httpx
@@ -59,7 +60,8 @@ class OrderInfo:
     price: int | None
     quantity: int
     filled_quantity: int
-    average_price: int | None
+    average_price: Decimal | None        # a weighted average: may carry a fraction
+    filled_amount: int | None            # whole won, the total of quantity x price
     commission: int | None
     tax: int | None
     ordered_at: str
@@ -92,6 +94,18 @@ def _whole(value, name: str) -> int:
     if not re.fullmatch(r"\d+(\.0+)?", text):
         raise ValueError(f"{name} is not a whole number: {text!r}")
     return int(text.split(".")[0])
+
+
+def _decimal_or_none(value, name: str) -> Decimal | None:
+    if value in (None, ""):
+        return None
+    try:
+        d = Decimal(str(value))
+    except InvalidOperation:
+        raise ValueError(f"{name} is not a number: {value!r}") from None
+    if not d.is_finite() or d < 0:
+        raise ValueError(f"{name} is not usable: {value!r}")
+    return d
 
 
 def _whole_or_none(value, name: str) -> int | None:
@@ -178,13 +192,18 @@ class TossOrderClient:
     @staticmethod
     def _order(raw: dict) -> OrderInfo:
         ex = raw.get("execution") or {}
+        filled = _whole(ex.get("filledQuantity", "0"), "filledQuantity")
+        amount = _whole_or_none(ex.get("filledAmount"), "filledAmount")
+        if filled and amount is None:
+            raise ValueError("filledAmount is missing for a filled order")
         return OrderInfo(
             order_id=str(raw["orderId"]), symbol=raw["symbol"], side=raw["side"],
             order_type=raw["orderType"], status=raw["status"],
             price=_whole_or_none(raw.get("price"), "price"),
             quantity=_whole(raw["quantity"], "quantity"),
-            filled_quantity=_whole(ex.get("filledQuantity", "0"), "filledQuantity"),
-            average_price=_whole_or_none(ex.get("averageFilledPrice"), "averageFilledPrice"),
+            filled_quantity=filled,
+            average_price=_decimal_or_none(ex.get("averageFilledPrice"), "averageFilledPrice"),
+            filled_amount=amount,
             commission=_whole_or_none(ex.get("commission"), "commission"),
             tax=_whole_or_none(ex.get("tax"), "tax"), ordered_at=raw["orderedAt"])
 

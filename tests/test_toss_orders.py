@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from decimal import Decimal
 from datetime import date
 from pathlib import Path
 
@@ -208,10 +209,35 @@ def test_get_order_reads_the_fill(tmp_path, respx_mock):
     oc, limiter = make(tmp_path)
     info = oc.get_order("o-1")
     assert (info.status, info.quantity, info.filled_quantity) == ("PARTIAL_FILLED", 5, 2)
-    assert (info.price, info.average_price, info.commission, info.tax) == (70000, 69950, 21, 0)
+    assert (info.price, info.commission, info.tax) == (70000, 21, 0)
+    assert info.average_price == Decimal("69950.0") and info.filled_amount == 139900
     assert info.is_open and not info.is_filled
     assert limiter.groups == ["ORDER_HISTORY"]
     assert route.calls.last.request.headers["X-Tossinvest-Account"] == "7"
+
+
+def test_a_fractional_average_price_is_normal_but_a_fractional_amount_is_not(tmp_path,
+                                                                           respx_mock):
+    ex = {**ORDER["execution"], "averageFilledPrice": "69950.5", "filledAmount": "139901"}
+    respx_mock.get(f"{BASE}/api/v1/orders/o-1").mock(
+        return_value=ok(**{**ORDER, "execution": ex}))
+    oc, _ = make(tmp_path)
+    info = oc.get_order("o-1")
+    assert info.average_price == Decimal("69950.5") and info.filled_amount == 139901
+    bad = {**ex, "filledAmount": "139900.5"}
+    respx_mock.get(f"{BASE}/api/v1/orders/o-1").mock(
+        return_value=ok(**{**ORDER, "execution": bad}))
+    with pytest.raises(ValueError, match="whole"):
+        oc.get_order("o-1")
+
+
+def test_a_fill_without_an_amount_is_an_error(tmp_path, respx_mock):
+    ex = {**ORDER["execution"], "filledAmount": None}
+    respx_mock.get(f"{BASE}/api/v1/orders/o-1").mock(
+        return_value=ok(**{**ORDER, "execution": ex}))
+    oc, _ = make(tmp_path)
+    with pytest.raises(ValueError, match="filledAmount"):
+        oc.get_order("o-1")
 
 
 def test_a_fractional_quantity_is_an_error_not_a_rounding(tmp_path, respx_mock):

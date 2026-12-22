@@ -182,6 +182,64 @@ def register(app: FastAPI) -> None:
             return refuse(str(e), 409)
         return {"ok": True}
 
+    def us_of():
+        engine = app.state.engine
+        return getattr(engine, "us", None) if engine is not None else None
+
+    @app.get("/api/live/us")
+    async def us_view():
+        us = us_of()
+        if us is None:
+            return {"ok": True, "items": [], "note": "실전 엔진이 없습니다"}
+        stop, take, _ = load_exit_rates()
+        try:
+            items = await run_in_threadpool(us.view, stop, take)
+        except Exception as e:                       # Toss unreachable or a broken record file
+            log.warning("us view failed: %s", type(e).__name__)
+            return {"ok": True, "items": [], "note": "해외 보유 종목을 읽지 못했습니다"}
+        return {"ok": True, "note": None, "items": items,
+                "stop": str(stop * 100), "take": str(take * 100)}
+
+    @app.post("/api/live/us/protect")
+    async def us_protect(request: Request):
+        """Put a take-profit / stop OCO on one US holding (PIN; live on; fresh sync not needed:
+        Toss is the source of truth for these shares)."""
+        fields = await _fields(request)
+        bad = need_pin(fields)
+        if bad is not None:
+            return bad
+        us = us_of()
+        if us is None:
+            return refuse("실전 엔진이 없어 보호를 걸지 않았습니다", 409)
+        if not settings.load_state()["enabled"]:
+            return refuse("실전이 꺼져 있습니다. 실전 설정에서 켠 뒤 걸어 주십시오", 409)
+        symbol = fields.get("symbol", "")
+        if not re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", symbol):
+            return refuse("종목이 올바르지 않습니다")
+        stop, take, unusable = load_exit_rates()
+        if unusable:
+            return refuse(unusable, 409)
+        try:
+            await run_in_threadpool(us.protect, symbol, stop, take)
+        except ValueError as e:
+            return refuse(str(e), 409)
+        return {"ok": True}
+
+    @app.post("/api/live/us/cancel")
+    async def us_cancel(request: Request):
+        fields = await _fields(request)
+        us = us_of()
+        if us is None:
+            return refuse("실전 엔진이 없습니다", 409)
+        symbol = fields.get("symbol", "")
+        if not re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", symbol):
+            return refuse("종목이 올바르지 않습니다")
+        try:
+            await run_in_threadpool(us.cancel, symbol)
+        except ValueError as e:
+            return refuse(str(e), 409)
+        return {"ok": True}
+
     @app.post("/api/live/resume")
     async def resume(request: Request):
         """Lift the live emergency stop (PIN)."""

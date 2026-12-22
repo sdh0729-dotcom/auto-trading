@@ -29,6 +29,7 @@ from autotrade.toss.client import TossClient
 
 CLIENT_ORDER_ID_RE = re.compile(r"[A-Za-z0-9_\-]{1,36}")
 SYMBOL_RE = re.compile(r"[A-Za-z0-9]{6}")
+US_SYMBOL_RE = re.compile(r"[A-Z][A-Z0-9.\-]{0,9}")
 MAX_EXPIRE_DAYS = 365
 
 Side = Literal["BUY", "SELL"]
@@ -81,7 +82,7 @@ class ConditionalInfo:
     type: str
     status: str
     symbol: str
-    quantity: int
+    quantity: int | Decimal
     legs: tuple[dict, ...]            # {"status", "side", "trigger", "price", "order_id"}
     expire_date: str | None
 
@@ -106,6 +107,14 @@ def _decimal_or_none(value, name: str) -> Decimal | None:
     if not d.is_finite() or d < 0:
         raise ValueError(f"{name} is not usable: {value!r}")
     return d
+
+
+def _num_or_none(value, name: str) -> int | Decimal | None:
+    """A price or quantity from Toss: an int when whole (KRW), else a Decimal (US dollars)."""
+    d = _decimal_or_none(value, name)
+    if d is None:
+        return None
+    return int(d) if d == d.to_integral_value() else d
 
 
 def _whole_or_none(value, name: str) -> int | None:
@@ -249,6 +258,40 @@ class TossOrderClient:
                           client_order_id=client_order_id)
         return Placed(str(res["conditionalOrderId"]), res.get("clientOrderId"))
 
+    def place_us_protection(self, *, client_order_id: str, symbol: str, quantity: int,
+                            take_trigger: Decimal, take_price: Decimal,
+                            stop_trigger: Decimal, stop_price: Decimal,
+                            expire_date: date, today: date) -> Placed:
+        """The same OCO sell for a US ticker: whole shares, dollar prices in whole cents."""
+        if not isinstance(client_order_id, str) or not CLIENT_ORDER_ID_RE.fullmatch(client_order_id):
+            raise ValueError("client_order_id is required: 1-36 of letters, digits, '-' and '_'")
+        if not isinstance(symbol, str) or not US_SYMBOL_RE.fullmatch(symbol):
+            raise ValueError("symbol must be a US ticker")
+        _int_arg(quantity, "quantity")
+        for name, value in (("take_trigger", take_trigger), ("take_price", take_price),
+                            ("stop_trigger", stop_trigger), ("stop_price", stop_price)):
+            if (not isinstance(value, Decimal) or not value.is_finite() or value <= 0
+                    or value != value.quantize(Decimal("0.01"))):
+                raise ValueError(f"{name} must be a positive dollar price in whole cents")
+        if not take_trigger > stop_trigger:
+            raise ValueError("the take-profit trigger must be above the stop trigger")
+        if stop_price > stop_trigger:
+            raise ValueError("the stop's sell price must not be above its trigger")
+        if take_price > take_trigger * 2 or take_price < stop_trigger:
+            raise ValueError("the take-profit's sell price is out of range")
+        if not today <= expire_date <= today + timedelta(days=MAX_EXPIRE_DAYS):
+            raise ValueError("expire_date must be within a year from today")
+        body = {"clientOrderId": client_order_id, "symbol": symbol, "type": "OCO",
+                "quantity": str(quantity), "orderType": "LIMIT",
+                "expireDate": expire_date.isoformat(),
+                "first": {"orderSide": "SELL", "triggerPrice": f"{take_trigger:.2f}",
+                          "orderPrice": f"{take_price:.2f}"},
+                "second": {"orderSide": "SELL", "triggerPrice": f"{stop_trigger:.2f}",
+                           "orderPrice": f"{stop_price:.2f}"}}
+        res = self._write("POST", "/api/v1/conditional-orders", "CONDITIONAL_ORDER", body=body,
+                          client_order_id=client_order_id)
+        return Placed(str(res["conditionalOrderId"]), res.get("clientOrderId"))
+
     def cancel_protection(self, conditional_id: str) -> None:
         self._check_id(conditional_id)
         self._write("DELETE", f"/api/v1/conditional-orders/{conditional_id}",
@@ -257,14 +300,14 @@ class TossOrderClient:
     @staticmethod
     def _conditional(raw: dict) -> ConditionalInfo:
         legs = tuple({"status": leg["status"], "side": leg["orderSide"],
-                      "trigger": _whole_or_none(leg.get("triggerPrice"), "triggerPrice"),
-                      "price": _whole_or_none(leg.get("orderPrice"), "orderPrice"),
+                      "trigger": _num_or_none(leg.get("triggerPrice"), "triggerPrice"),
+                      "price": _num_or_none(leg.get("orderPrice"), "orderPrice"),
                       "order_id": leg.get("triggeredOrderId")}
                      for leg in (raw.get("first"), raw.get("second")) if leg)
         return ConditionalInfo(
             conditional_id=str(raw["conditionalOrderId"]), type=raw["type"],
             status=raw["status"], symbol=raw["symbol"],
-            quantity=_whole(raw["quantity"], "quantity"), legs=legs,
+            quantity=_num_or_none(raw["quantity"], "quantity"), legs=legs,
             expire_date=raw.get("expireDate"))
 
     def get_protection(self, conditional_id: str) -> ConditionalInfo:

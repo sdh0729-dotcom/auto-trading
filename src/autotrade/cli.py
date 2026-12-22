@@ -1060,6 +1060,11 @@ def _start_live_engine(client):
         rates = CostRates.from_market(load_market("kr"), product_of)
         engine = LiveEngine(broker, ledger, client, KrSession(), clock, stop_event.wait,
                             rates=rates, syncer=syncer)
+        from autotrade.app.live.us import UsProtector
+        from autotrade.app.paper import control
+        engine.us = UsProtector(orders=orders, holdings=client.get_holdings,
+                                prices=client.get_prices, path=None, clock=clock,
+                                stop_active=control.stop_active)
     except Exception as e:                       # names the problem, never a secret
         return None, f"{LIVE_NOT_CONNECTED}({type(e).__name__})", stop_event, None
     try:

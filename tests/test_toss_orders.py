@@ -383,3 +383,56 @@ def test_only_the_orders_module_writes():
             continue
         assert not re.search(r"\.(post|put|patch|delete)\(", path.read_text(encoding="utf-8")), \
             path.name
+
+
+# --- US protection: dollar prices with cents, a US ticker ------------------------------
+
+def us_protect(oc, **over):
+    args = dict(client_order_id="us-1", symbol="NVDA", quantity=1,
+                take_trigger=Decimal("145.10"), take_price=Decimal("145.10"),
+                stop_trigger=Decimal("132.79"), stop_price=Decimal("131.46"),
+                expire_date=date(2027, 3, 21), today=TODAY)
+    return oc.place_us_protection(**args | over)
+
+
+def test_a_us_protection_is_an_oco_sell_with_cent_prices(tmp_path, respx_mock):
+    route = respx_mock.post(f"{BASE}/api/v1/conditional-orders").mock(
+        return_value=ok(conditionalOrderId="u-1", clientOrderId="us-1"))
+    oc, limiter = make(tmp_path)
+    assert us_protect(oc) == Placed("u-1", "us-1")
+    assert body_of(route) == {
+        "clientOrderId": "us-1", "symbol": "NVDA", "type": "OCO", "quantity": "1",
+        "orderType": "LIMIT", "expireDate": "2027-03-21",
+        "first": {"orderSide": "SELL", "triggerPrice": "145.10", "orderPrice": "145.10"},
+        "second": {"orderSide": "SELL", "triggerPrice": "132.79", "orderPrice": "131.46"}}
+    assert limiter.groups == ["CONDITIONAL_ORDER"]
+
+
+@pytest.mark.parametrize("over", [
+    dict(symbol="005930"), dict(symbol="nv da"), dict(quantity=0), dict(quantity=1.5),
+    dict(take_trigger=Decimal("145.123")), dict(stop_trigger=Decimal("0")),
+    dict(take_trigger=Decimal("130")),                        # take below stop
+    dict(stop_price=Decimal("133")),                          # stop sells above its trigger
+    dict(take_price=Decimal("1000")),                         # absurd take price
+    dict(expire_date=date(2028, 3, 21))])
+def test_a_bad_us_protection_is_refused_before_anything_is_sent(tmp_path, respx_mock, over):
+    route = respx_mock.post(f"{BASE}/api/v1/conditional-orders")
+    oc, _ = make(tmp_path)
+    with pytest.raises(ValueError):
+        us_protect(oc, **over)
+    assert not route.called
+
+
+def test_open_protections_with_dollar_prices_are_listed(tmp_path, respx_mock):
+    raw = {"conditionalOrderId": "u-1", "type": "OCO", "status": "WATCHING", "symbol": "NVDA",
+           "quantity": "1", "expireDate": "2027-03-21",
+           "first": {"status": "WATCHING", "orderSide": "SELL", "triggerPrice": "145.10",
+                     "orderPrice": "145.10", "triggeredOrderId": None},
+           "second": {"status": "WATCHING", "orderSide": "SELL", "triggerPrice": "132.79",
+                      "orderPrice": "131.46", "triggeredOrderId": None}}
+    respx_mock.get(f"{BASE}/api/v1/conditional-orders").mock(
+        return_value=ok(conditionalOrders=[raw], nextCursor=None, hasNext=False))
+    oc, _ = make(tmp_path)
+    [info] = oc.list_open_protections()
+    assert info.symbol == "NVDA" and info.legs[0]["trigger"] == Decimal("145.10")
+    assert info.quantity == 1

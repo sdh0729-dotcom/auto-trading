@@ -152,3 +152,36 @@ def test_reduce_needs_the_pin_and_goes_to_the_syncer(client):
     assert post_(client, "/api/live/reduce", pin="000000", symbol="005930").status_code == 403
     assert post_(client, "/api/live/reduce", pin="123456", symbol="005930").json()["ok"] is True
     assert sy.reduced == ["005930"]
+
+
+class FakeUs:
+    def __init__(self):
+        self.calls = []
+
+    def view(self, stop, take):
+        return [{"symbol": "NVDA", "plan": {"take_trigger": "145.10"}}]
+
+    def protect(self, symbol, stop, take):
+        if symbol == "BAD":
+            raise ValueError("이미 열린 조건 주문이 있습니다")
+        self.calls.append(("protect", symbol, str(stop), str(take)))
+
+    def cancel(self, symbol):
+        self.calls.append(("cancel", symbol))
+
+
+def test_us_protect_needs_pin_live_on_and_goes_to_the_protector(client):
+    us = FakeUs()
+    client.app.state.engine = FakeEngine(FakeSyncer())
+    client.app.state.engine.us = us
+    assert client.get("/api/live/us").json()["items"][0]["symbol"] == "NVDA"
+    assert post_(client, "/api/live/us/protect", pin="000000", symbol="NVDA").status_code == 403
+    assert post_(client, "/api/live/us/protect", pin="123456", symbol="NVDA").status_code == 409
+    post_(client, "/api/live/enable", pin="123456")
+    assert post_(client, "/api/live/us/protect", pin="123456", symbol="../x").status_code == 400
+    assert post_(client, "/api/live/us/protect", pin="123456", symbol="BAD").status_code == 409
+    assert us.calls == []
+    assert post_(client, "/api/live/us/protect", pin="123456", symbol="NVDA").json()["ok"] is True
+    assert us.calls == [("protect", "NVDA", "0.03", "0.06")]
+    assert post_(client, "/api/live/us/cancel", symbol="NVDA").json()["ok"] is True
+    assert us.calls[-1] == ("cancel", "NVDA")

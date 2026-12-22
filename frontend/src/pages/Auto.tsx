@@ -66,6 +66,40 @@ function Adopt({ pin, reload }: { pin: string; reload: () => void }) {
   )
 }
 
+/** Live only: US shares bought in the Toss app. One OCO (take-profit + stop) per symbol, put on at the user's say-so. */
+function UsProtect({ pin }: { pin: string }) {
+  const [rows, setRows] = useState<V[] | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [busy, setBusy] = useState('')
+  const load = () => apiGet('/api/live/us').then((r) => { setRows(r.body?.items ?? []); setNote(r.body?.note ?? null) })
+  useEffect(() => { load() }, [])
+  const act = async (path: string, symbol: string) => {
+    setBusy(symbol); setMsg(null)
+    const r = await apiPost(path, { symbol, pin: pin || undefined })
+    setBusy('')
+    if (r.body?.ok) await load(); else setMsg(r.body?.error ?? '처리하지 못했습니다')
+  }
+  const usd = (x?: string | null) => (x ? `$${x}` : '-')
+  return (
+    <Stack gap={2} className="panel">
+      <Heading level={3}>해외 보유 종목 손절·익절 걸기</Heading>
+      <Note>누르면 토스에 익절·손절 한 쌍(지정가 매도)이 실제로 걸립니다. 앱이 꺼져도 토스가 감시합니다. 해외 주문은 프리마켓·시간외를 포함해 거래 가능한 모든 시간에 발동하므로, 손절이 얇은 호가에서 불리하게 체결될 수 있습니다. 손절 주문가는 손절 가격의 1% 아래입니다. 위 PIN 칸에 PIN을 넣고 누르십시오. 실전이 켜져 있어야 합니다.</Note>
+      {msg && <Banner status="error" title={msg} />}
+      {note && <Banner status="warning" title={note} />}
+      <Table data={(rows ?? []).map((r) => ({ ...r, id: r.symbol }))} idKey="id" density="compact"
+        emptyState={<Text color="secondary">{rows === null ? '확인하는 중입니다' : '해외 보유 종목이 없습니다'}</Text>}
+        columns={[{ key: 'n', header: '종목', renderCell: (r: V) => <Text>{r.name} ({r.symbol}) {r.quantity}주</Text> },
+                  { key: 'p', header: '평균 / 현재', align: 'end', renderCell: (r: V) => <Text>{usd(r.avg_price)} / {usd(r.last_price)}</Text> },
+                  { key: 'g', header: '익절 / 손절 가격', align: 'end', renderCell: (r: V) => <Text>{r.protection ? `${usd(r.protection.take)} / ${usd(r.protection.stop)}` : r.plan ? `${usd(r.plan.take_trigger)} / ${usd(r.plan.stop_trigger)}` : '-'}</Text> },
+                  { key: 's', header: '상태', renderCell: (r: V) => <Text color="secondary">{r.protection ? (r.protection.source === 'app' ? '이 앱이 건 보호 있음' : '토스 앱에서 건 조건 주문 있음') : (r.problem ?? '보호 없음')}</Text> },
+                  { key: 'b', header: '', renderCell: (r: V) => r.protection
+                    ? (r.protection.source === 'app' ? <Button label="보호 취소" size="sm" isLoading={busy === r.symbol} onClick={() => act('/api/live/us/cancel', r.symbol)} /> : <Text color="secondary">-</Text>)
+                    : <Button label="보호 걸기" size="sm" isDisabled={!r.plan} isLoading={busy === r.symbol} onClick={() => act('/api/live/us/protect', r.symbol)} /> }]} />
+    </Stack>
+  )
+}
+
 function Log({ title, rows, empty }: { title: string; rows: V[]; empty: string }) {
   return (
     <Stack gap={2} className="panel">
@@ -275,6 +309,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
       {v.note && <Banner status="error" title={v.note} />}
       {v.ledger_error && <Banner status="error" title={v.ledger_error} />}
       {live && <Adopt pin={pin} reload={load} />}
+      {live && <UsProtect pin={pin} />}
       <SellRules v={v} off={off('autosell')} flash={flash} reload={reloadWith('sell')} askConfirm={setConfirm} />
       <Log title="자동 매도 기록" rows={v.autosell.records} empty="자동 매도 기록이 없습니다" />
       <BuyRules v={v} off={off('autobuy')} flash={flash} reload={reloadWith('buy')} />

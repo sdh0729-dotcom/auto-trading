@@ -258,6 +258,21 @@ class LiveEngine(Engine):
         self.file.step_done(now, in_session=self.session.phase(now) == "continuous")
         self._save()
 
+    def _exit_rates(self, symbol):
+        """Live: the saved ratios rule every holding (also shares adopted from the Toss app)."""
+        return self.exit_rates()
+
+    def _rates_changed(self, symbol, pos, protection) -> bool:
+        """A protection made at other ratios (the user changed them) is remade at the new ones."""
+        from autotrade.app.paper.market import protection_prices
+        stop, take = self._exit_rates(symbol)
+        try:
+            want = protection_prices(pos.avg_price, self.broker.product(symbol), stop, take, None)
+        except ValueError:
+            return False                        # `_protect` reports a price it cannot set
+        return (protection.first.trigger_price != want.take_trigger
+                or protection.second.trigger_price != want.stop_trigger)
+
     def _bars_ready(self, symbol, now) -> bool:      # no bar replay in the live app
         return True
 

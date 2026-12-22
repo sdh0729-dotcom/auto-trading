@@ -386,3 +386,43 @@ def test_a_sell_filled_in_toss_is_applied_before_holdings_are_compared(tmp_path)
     s.sync_once()
     assert s.problem is None and s.fresh()
     assert "005930" not in ledger.state().positions
+
+
+# --- the live exit rates apply to every holding, not only to new buys -------------------
+
+def protected_engine(tmp_path, monkeypatch, take_trigger, stop_trigger):
+    from types import SimpleNamespace
+    e, syncer, orders = engine(tmp_path, monkeypatch)
+    e.ledger.append({"type": "position_adopted", "symbol": "005930", "quantity": 3,
+                     "avg_price": "177700", "at": NOW})
+    e.ledger.append({"type": "protection_registered", "protection_id": "oco-9",
+                     "symbol": "005930", "quantity": 3, "client_order_id": "p-1",
+                     "expire_date": date(2027, 3, 22),
+                     "first": {"order_side": "SELL", "trigger_price": take_trigger,
+                               "order_price": take_trigger},
+                     "second": {"order_side": "SELL", "trigger_price": stop_trigger,
+                                "order_price": stop_trigger - 500}, "at": NOW})
+    e._quotes["005930"] = (178600, NOW)
+    seen = {"cancel": [], "place": []}
+    e.broker.price_limits = lambda s, d: None
+    e.broker.product = lambda s: "stock"
+    e.broker.cancel_conditional = lambda pid: seen["cancel"].append(pid)
+    e.broker.place_conditional = lambda req, current: (
+        seen["place"].append(req) or SimpleNamespace(status="WATCHING"))
+    return e, seen
+
+
+def test_a_protection_made_at_old_rates_is_remade_at_the_new_ones(tmp_path, monkeypatch):
+    e, seen = protected_engine(tmp_path, monkeypatch, 188300, 172400)   # +6% / -3%
+    e.set_exit_rates(Decimal("0.03"), Decimal("0.03"))
+    e._protect("005930")
+    assert seen["cancel"] == ["oco-9"]
+    [req] = seen["place"]
+    assert 177700 < req.first.trigger_price < 188300 and req.quantity == 3
+
+
+def test_a_protection_already_at_the_rates_is_left_alone(tmp_path, monkeypatch):
+    e, seen = protected_engine(tmp_path, monkeypatch, 183000, 172400)
+    e.set_exit_rates(Decimal("0.03"), Decimal("0.03"))
+    e._protect("005930")
+    assert seen == {"cancel": [], "place": []}

@@ -711,6 +711,11 @@ class Engine:
             return Decimal(v["stop"]), Decimal(v["take"])
         return self.exit_rates()
 
+    def _rates_changed(self, symbol: str, pos, protection) -> bool:
+        """True when a held protection no longer matches the exit rates in force (the live
+        engine remakes it; the paper engine keeps each position's own buy-time rates)."""
+        return False
+
     def set_exit_rates(self, stop: Decimal, take: Decimal) -> None:
         """Stop / take fractions for NEW buys (the 자동 tab): stop 1–10%, take 2–30%. Stored
         in `data/app/settings.json` (mode 0600, tmp + fsync + rename)."""
@@ -756,7 +761,8 @@ class Engine:
         now = self.clock()
         today = kst_day(now)
         renew = p is not None and (p.expire_date - today).days <= RENEW_DAYS
-        if p is not None and p.quantity == want and pos.flag is None and not renew:
+        if (p is not None and p.quantity == want and pos.flag is None and not renew
+                and not self._rates_changed(symbol, pos, p)):
             self._alerts.pop(key, None)
             return
         quote = self._quote(symbol, now)

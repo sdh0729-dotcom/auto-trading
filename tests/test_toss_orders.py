@@ -189,9 +189,20 @@ def test_cancel_posts_to_the_order_and_returns_the_new_id(tmp_path, respx_mock):
 
 def test_an_odd_order_id_never_reaches_the_url(tmp_path, respx_mock):
     oc, _ = make(tmp_path)
-    for bad in ("", "../x", "a b", "a/b", "x" * 81):
+    for bad in ("", "../x", "a b", "a/b", "x" * 201):
         with pytest.raises(ValueError):
             oc.cancel_order(bad)
+
+
+def test_a_long_toss_order_id_of_a_triggered_order_is_accepted(tmp_path, respx_mock):
+    """Toss gives a triggered protection order an id of 86 characters (seen 2026-12-22): it
+    must be readable, or the live sync stops on it for good."""
+    oc, _ = make(tmp_path)
+    long_id = "CHmZJd-HzVVID26WtEmGA-B9G2puUzrG1liiDxc1eAXbZXglm_E70Mma7w_4u1PZhYlqADI-59Fuz3v0J5gOww"
+    assert len(long_id) == 86
+    respx_mock.get(re.compile(rf".*/api/v1/orders/{long_id}$")).mock(
+        return_value=httpx.Response(200, json={"result": {**ORDER, "orderId": long_id}}))
+    assert oc.get_order(long_id).order_id == long_id
 
 
 # --- reading orders -------------------------------------------------------------------

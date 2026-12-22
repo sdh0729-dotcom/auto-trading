@@ -369,3 +369,20 @@ def test_reducing_is_refused_with_nothing_to_reduce_or_an_open_order(tmp_path):
         assert "주문" in str(e)
     else:
         raise AssertionError("must refuse")
+
+
+def test_a_sell_filled_in_toss_is_applied_before_holdings_are_compared(tmp_path):
+    """Toss already holds 0 of a symbol whose sell filled; the ledger only learns it in this
+    same look. The comparison must come after the fill, or the sync stops for good."""
+    s, ledger, link, fake, o = with_position(tmp_path)           # ledger holds 10
+    sell, _ = ledger.create_order("sell9", OrderRequest("005930", "SELL", "LIMIT", 10, 69000),
+                                  at=NOW)
+    link.put("orders", sell.id, state="accepted", client_order_id=sell.client_order_id,
+             toss_order_id="s9")
+    fake.order["s9"] = info(order_id="s9", side="SELL", status="FILLED", price=69000,
+                            quantity=10, filled_quantity=10, average_price=Decimal(69500),
+                            filled_amount=695000, commission=104, tax=1251)
+    s.holdings = lambda: {"items": []}
+    s.sync_once()
+    assert s.problem is None and s.fresh()
+    assert "005930" not in ledger.state().positions

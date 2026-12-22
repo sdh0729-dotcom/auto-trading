@@ -43,9 +43,9 @@ class LiveSyncer:
         now = self.clock()
         try:
             self._resolve_unknown(now)
-            self._reconcile(now)
             self._orders(now)
             self._protections(now)
+            self._reconcile(now)          # last: a fill still on its way would look like a gap
         except SyncProblem as e:
             self._incident(str(e))
             return

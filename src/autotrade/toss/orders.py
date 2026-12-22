@@ -186,7 +186,7 @@ class TossOrderClient:
 
     @staticmethod
     def _check_id(value: str) -> None:
-        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_\-:.]{1,80}", value):
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_\-:.]{1,200}", value):
             raise ValueError("an order id is letters, digits and - _ : .")
 
     @staticmethod

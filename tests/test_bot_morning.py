@@ -70,3 +70,45 @@ def test_none_and_duplicates(tmp_path):
 
 def test_missing_file_is_none(tmp_path):
     assert morning.read_morning(tmp_path / "nope.md", TODAY, OK) is None
+
+
+def mm():
+    return morning.Morning(TODAY, time(8, 50), (), {}, "시장 본문\n가격 원본 없음", "abc", None)
+
+
+def answer(rows, cost=0.12):
+    return lambda prompt: {"reply": {"picks": rows}, "cost_usd": cost}
+
+
+def test_claude_picks_are_checked():
+    ok, why, cost = morning.ask_claude(
+        mm(), OK, answer([{"symbol": "005930", "reason": "수급"},
+                          {"symbol": "005930", "reason": "중복"}]))
+    assert ok == [("005930", "수급")] and why is None and cost == 0.12
+
+
+@pytest.mark.parametrize("rows", [
+    [{"symbol": "069500", "reason": "ETF"}],
+    [{"symbol": "5930", "reason": "x"}],
+    [{"symbol": "005930"}],
+    "005930",
+    [{"symbol": "005930", "reason": "a"}, {"symbol": "000660", "reason": "b"},
+     {"symbol": "035420", "reason": "c"}, {"symbol": "051910", "reason": "d"}],
+])
+def test_a_wrong_claude_answer_is_dropped_whole(rows):
+    got, why, _ = morning.ask_claude(mm(), OK, answer(rows))
+    assert got == [] and why
+
+
+def test_claude_failure_means_no_picks():
+    def boom(prompt):
+        raise RuntimeError("down")
+
+    got, why, cost = morning.ask_claude(mm(), OK, boom)
+    assert got == [] and "실패" in why and cost is None
+
+
+def test_claude_prompt_has_only_the_morning_text():
+    seen = []
+    morning.ask_claude(mm(), OK, lambda p: seen.append(p) or {"reply": {"picks": []}})
+    assert "시장 본문" in seen[0] and "token" not in seen[0].lower()

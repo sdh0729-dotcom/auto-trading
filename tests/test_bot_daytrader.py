@@ -276,3 +276,91 @@ def test_d3_needs_the_fall_and_net_buying_and_stops_at_1030(world):
     world.at(10, 31)
     bot3.step()
     assert held(bot3) == []
+
+
+# ---------------------------------------------------------------- d4 / d5: picks of others
+def muse_log(tmp_path, picks="picks: 000001, 000002", hm="08:50", day="2026-12-02"):
+    p = tmp_path / "muse.md"
+    p.write_text(f"[{day} {hm}] 뮤즈 d4 아침 자료\n기준일: x\n{picks}\n"
+                 "- 000001 가 | 이유 하나\n- 000002 나 | 이유 둘\n\n본문\n", encoding="utf-8")
+    return p
+
+
+def pick_bot(world, tmp_path, name="d4", prev=10_000, **kw):
+    bot = world.trader(name)
+    bot.muse = lambda: muse_log(tmp_path, **kw)
+    bot.valid = lambda c: c.startswith("0000")
+    bot._closes = lambda s: pd.Series([prev], index=[pd.Timestamp("2026-12-01")])
+    world.at(18, 0, day=BEFORE)
+    bot.switch(True)
+    return bot
+
+
+def test_d4_buys_the_muse_picks_at_the_open(world, tmp_path):
+    bot = pick_bot(world, tmp_path)
+    world.at(9, 1, 10)
+    bot.step()
+    assert held(bot) == ["000001", "000002"]
+    assert any("뮤즈 자료를 읽었습니다" in x for x in texts(bot, "read"))
+    assert any("이유 하나" in x for x in texts(bot, "buy"))
+
+
+def test_d4_skips_a_name_that_opened_over_five_percent_up(world, tmp_path):
+    bot = pick_bot(world, tmp_path, prev=9_400)       # open 10,000 = +6.4%
+    world.at(9, 1, 10)
+    bot.step()
+    assert held(bot) == [] and texts(bot, "skip")
+
+
+def test_d4_without_a_morning_block_does_not_trade(world, tmp_path):
+    bot = pick_bot(world, tmp_path, hm="09:05")
+    world.at(9, 1, 10)
+    bot.step()
+    world.at(15, 15)
+    bot.step()
+    assert held(bot) == []
+    assert "뮤즈" in account.load("d4")[0].days[DAY.isoformat()]
+
+
+def test_d4_reads_the_log_once(world, tmp_path):
+    bot = pick_bot(world, tmp_path)
+    world.at(9, 1, 10)
+    bot.step()
+    muse_log(tmp_path, picks="picks: none")
+    bot._cache[("pick", DAY, "000003")] = True
+    world.at(9, 2)
+    bot.step()
+    assert len(texts(bot, "read")) == 1
+
+
+def test_d4_late_after_0930_buys_nothing(world, tmp_path):
+    bot = pick_bot(world, tmp_path)
+    world.at(9, 31)
+    bot.step()
+    assert held(bot) == []
+
+
+def test_d5_buys_what_claude_chose_and_nothing_when_it_fails(world, tmp_path):
+    bot = pick_bot(world, tmp_path, name="d5")
+    bot.ask = lambda prompt: {"reply": {"picks": [{"symbol": "000002", "reason": "수급"}]},
+                              "cost_usd": 0.1}
+    world.at(9, 1, 10)
+    bot.step()
+    assert held(bot) == ["000002"]
+    assert any("Claude 선택" in x for x in texts(bot, "buy"))
+
+
+
+def test_d5_claude_failure_means_no_trade_that_day(world, tmp_path):
+    bot = pick_bot(world, tmp_path, name="d5")
+
+    def boom(prompt):
+        raise RuntimeError("x")
+
+    bot.ask = boom
+    world.at(9, 1, 10)
+    bot.step()
+    assert held(bot) == []
+    world.at(15, 15)
+    bot.step()
+    assert "실패" in account.load("d5")[0].days[DAY.isoformat()]

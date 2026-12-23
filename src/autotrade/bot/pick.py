@@ -51,12 +51,13 @@ def _binary() -> str:
     return str(own) if own.exists() else (shutil.which("claude") or str(own))
 
 
-def call_claude(prompt: str, runner=subprocess.run) -> dict:
+def call_claude(prompt: str, runner=subprocess.run, *, system: str = SYSTEM,
+                schema: dict = SCHEMA) -> dict:
     """One tool-less, setting-less call of the `claude` CLI: {reply, models, cost_usd}."""
     args = [_binary(), "-p", "--safe-mode", "--tools", "", "--strict-mcp-config",
             "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands",
-            "--model", MODEL, "--system-prompt", SYSTEM, "--output-format", "json",
-            "--json-schema", json.dumps(SCHEMA)]
+            "--model", MODEL, "--system-prompt", system, "--output-format", "json",
+            "--json-schema", json.dumps(schema)]
     env = {"HOME": str(Path.home()), "USER": os.environ.get("USER", ""),
            "PATH": "/usr/bin:/bin"}             # no keys of ours reach it
     try:

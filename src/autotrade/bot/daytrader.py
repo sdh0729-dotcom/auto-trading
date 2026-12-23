@@ -19,7 +19,7 @@ from autotrade.app.paper import control, feed
 from autotrade.app.paper.auto import lots
 from autotrade.app.paper.broker import PaperBroker
 from autotrade.app.paper.ledger import State, kst_day
-from autotrade.bot import account, daystrat, intraday, refresh, surge
+from autotrade.bot import account, daystrat, intraday, morning, refresh, surge
 from autotrade.bot.daystrat import NO_BUY_AFTER
 from autotrade.bot.trader import BUY_AFTER, AiTrader, _fills, _Wait
 
@@ -66,12 +66,26 @@ def load_daily(today: date) -> Daily:
     return Daily(panel.close, panel.volume, foreign, inst, mask)
 
 
+def _common_stock(symbol: str) -> bool:
+    from autotrade.data.store import load_meta
+
+    meta = load_meta("kr")
+    if symbol not in meta.index:
+        return False
+    row = meta.loc[symbol]
+    return (row["security_type"] == "STOCK" and bool(row["is_common_share"])
+            and not bool(row["delisted"]))
+
+
 class DayTrader(AiTrader):
     def __init__(self, broker: PaperBroker, ledger, client, session, clock, *, name: str,
-                 daily=load_daily, **kwargs):
+                 daily=load_daily, muse=None, valid=None, ask=None, **kwargs):
         if name not in account.DAY_NAMES:
             raise ValueError("not a same-day account")
         self.daily = daily
+        self.muse = muse or morning.log_path       # the shared log (read only), d4 and d5
+        self.valid = valid or _common_stock        # domestic common stock?
+        self.ask = ask                             # d5's Claude call (None: the real one)
         self._cache: dict[tuple, object] = {}
         super().__init__(broker, ledger, client, session, clock, name=name, **kwargs)
 
@@ -267,3 +281,84 @@ class DayTrader(AiTrader):
             return
         self._scan(today, now, opened, found, "낙폭 수급 반등",
                    lambda s, cs, price: daystrat.d3_signal(cs, price))
+
+    # ------------------------------------------------------------ d4 / d5: the morning block
+    def _morning(self, today: date):
+        """The day's block of the shared log, read once: a Morning, None (no block), or an
+        error message."""
+        def make():
+            m = morning.read_morning(self.muse(), today, self.valid)
+            if m is None:
+                self._record("", "read", "뮤즈의 오늘 아침 자료가 없습니다")
+            else:
+                note = f" ({m.problem})" if m.problem else ""
+                self._record("", "read", f"뮤즈 자료를 읽었습니다: 코드 {', '.join(m.picks) or '없음'}"
+                             f", 해시 {m.digest}, 작성 {m.at:%H:%M}{note}")
+            return m
+        return self._once("morning", today, make)
+
+    def _enter_picks(self, today: date, now: datetime, opened: datetime,
+                     picks: list[tuple[str, str]], who: str) -> None:
+        """Buy at the open each name whose open is at most 5% above yesterday's close."""
+        if now.time() > daystrat.D4_WINDOW[1]:
+            self._why.setdefault(today, "매수 시간(09:30)이 지나 사지 않았습니다")
+            return
+        for n, (symbol, reason) in enumerate(picks, 1):
+            key = ("pick", today, symbol)
+            if key in self._cache:
+                continue
+            try:
+                cs = intraday.day_candles(self.client, symbol, today)
+                series = self._closes(symbol)
+                prev = None
+                if series is not None:
+                    before = series[series.index < pd.Timestamp(today)].dropna()
+                    prev = int(before.iloc[-1]) if len(before) else None
+                opening = intraday.day_open(cs)
+            except Exception as e:
+                self._why[today] = f"자료를 읽지 못했습니다({type(e).__name__})"
+                continue
+            if opening is None:
+                self._why[today] = "아직 오늘 거래가 없습니다"
+                continue
+            self._cache[key] = True
+            if prev is None:
+                self._record(symbol, "skip", f"{who} {n}번째: 전일 종가를 몰라 사지 않습니다")
+                continue
+            if not daystrat.d4_gap_ok(opening, prev):
+                self._record(symbol, "skip", f"{who} {n}번째: 시초가가 전일보다 5% 넘게 올라 "
+                             "사지 않습니다")
+                continue
+            self._try_buy(symbol, f"{who} {n}번째", reason, today, now, opened)
+
+    def _entries_d4(self, settings, today: date, now: datetime, opened: datetime) -> None:
+        m = self._morning(today)
+        if m is None or isinstance(m, str):
+            self._why[today] = "뮤즈의 아침 자료가 없었습니다" if m is None else m
+            return
+        if not m.picks:
+            self._why[today] = m.problem or "뮤즈가 고른 종목이 없었습니다"
+            return
+        self._enter_picks(today, now, opened, [(c, m.reasons.get(c, "")) for c in m.picks],
+                          "뮤즈 추천")
+
+    def _entries_d5(self, settings, today: date, now: datetime, opened: datetime) -> None:
+        m = self._morning(today)
+        if m is None or isinstance(m, str):
+            self._why[today] = "아침 자료가 없었습니다" if m is None else m
+            return
+
+        def make():
+            picks, why, cost = morning.ask_claude(m, self.valid, self.ask)
+            self._record("", "read", f"Claude 선택 {len(picks)}종목" + (f": {why}" if why else "")
+                         + (f" (비용 ${cost:.2f})" if cost else ""))
+            return picks, why
+        got = self._once("claude", today, make)
+        if isinstance(got, str):
+            self._why[today] = got
+            return
+        picks, why = got
+        if not picks:
+            self._why[today] = why or "Claude가 고른 종목이 없었습니다"
+            return
+        self._enter_picks(today, now, opened, picks, "Claude 선택")

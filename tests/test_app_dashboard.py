@@ -22,7 +22,7 @@ def test_every_account_is_listed_even_when_nothing_was_bought(env, web):
     body = r.json()
     assert body["ok"] is True
     names = [a["name"] for a in body["accounts"]]
-    assert names == ["ai1", "ai2", "ai3", "ai4", "ai5"]
+    assert names == ["ai1", "ai2", "ai3", "ai4", "ai5", "d1", "d2", "d3", "d4", "d5"]
     first = body["accounts"][0]
     assert first["on"] is False and first["value"] == 5_000_000 and first["rate"] == 0 and first["curve"] == []
     assert body["start"] == 5_000_000 and body["judge_after"] == 60

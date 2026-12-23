@@ -16,10 +16,10 @@ from decimal import Decimal
 import pandas as pd
 
 from autotrade.app.paper import control, feed
-from autotrade.app.paper.auto import lots
+from autotrade.app.paper.auto import lots, previous_session
 from autotrade.app.paper.broker import PaperBroker
 from autotrade.app.paper.ledger import State, kst_day
-from autotrade.bot import account, daystrat, intraday, morning, refresh, surge
+from autotrade.bot import account, daystrat, intraday, morning, premarket, refresh, surge
 from autotrade.bot.daystrat import NO_BUY_AFTER
 from autotrade.bot.trader import BUY_AFTER, AiTrader, _fills, _Wait
 
@@ -66,6 +66,12 @@ def load_daily(today: date) -> Daily:
     return Daily(panel.close, panel.volume, foreign, inst, mask)
 
 
+def _make_dart():
+    from autotrade.disclosure.dart import make_dart_client_from_env
+
+    return make_dart_client_from_env()
+
+
 def _common_stock(symbol: str) -> bool:
     from autotrade.data.store import load_meta
 
@@ -79,12 +85,13 @@ def _common_stock(symbol: str) -> bool:
 
 class DayTrader(AiTrader):
     def __init__(self, broker: PaperBroker, ledger, client, session, clock, *, name: str,
-                 daily=load_daily, muse=None, valid=None, ask=None, **kwargs):
+                 daily=load_daily, muse=None, valid=None, ask=None, dart=None, **kwargs):
         if name not in account.DAY_NAMES:
             raise ValueError("not a same-day account")
         self.daily = daily
         self.muse = muse or morning.log_path       # the shared log (read only), d4 and d5
         self.valid = valid or _common_stock        # domestic common stock?
+        self.dart = dart or _make_dart            # d2's DART client factory
         self.ask = ask                             # d5's Claude call (None: the real one)
         self._cache: dict[tuple, object] = {}
         super().__init__(broker, ledger, client, session, clock, name=name, **kwargs)
@@ -170,6 +177,11 @@ class DayTrader(AiTrader):
         settings, error = account.load(self.name)
         if error or today.isoformat() in settings.days:
             return
+        if self.name == "d2":
+            try:
+                premarket.save_seen(account.root(self.name), self.dart(), today)
+            except Exception as e:
+                log.info("d2 could not save the day's filings: %s", type(e).__name__)
         count = len(_fills(self.ledger.state(), "BUY", today))
         why = self._why.get(today, NO_SIGNAL)
         text = f"{count}종목 매수" if count else f"거래 없음: {why}"
@@ -362,3 +374,43 @@ class DayTrader(AiTrader):
             self._why[today] = why or "Claude가 고른 종목이 없었습니다"
             return
         self._enter_picks(today, now, opened, picks, "Claude 선택")
+
+    # ------------------------------------------------------------ d2: filing, pullback to VWAP
+    def _d2_list(self, today: date):
+        def make():
+            previous = previous_session(self.session, today)
+            seen = premarket.load_seen(account.root(self.name), previous)
+            found = premarket.candidates(self.dart(), today, previous, seen)
+            if seen is None:
+                self._record("", "read", "어제 저장한 공시 목록이 없어 오늘 공시만 봅니다")
+            return found
+        return self._once("d2", today, make)
+
+    def _prev_close(self, symbol: str, today: date) -> int | None:
+        series = self._closes(symbol)
+        if series is None:
+            return None
+        before = series[series.index < pd.Timestamp(today)].dropna()
+        return int(before.iloc[-1]) if len(before) else None
+
+    def _entries_d2(self, settings, today: date, now: datetime, opened: datetime) -> None:
+        if not daystrat.D2_WINDOW[0] <= now.time() <= daystrat.D2_WINDOW[1]:
+            return
+        found = self._d2_list(today)
+        if isinstance(found, str):
+            self._why[today] = found
+            return
+        if not found:
+            self._why[today] = "장 시작 전 좋은 공시가 있는 종목이 없었습니다"
+            return
+        titles = {c["symbol"]: c["title"] for c in found}
+
+        def signal(symbol, cs, price) -> bool:
+            prev, opening = self._prev_close(symbol, today), intraday.day_open(cs)
+            if prev is None or opening is None or not daystrat.d2_gap_ok(opening, prev):
+                return False
+            if daystrat.d2_state(cs, prev) == "buy":
+                self._why[today] = f"{titles[symbol]}"
+                return True
+            return False
+        self._scan(today, now, opened, [c["symbol"] for c in found], "공시 확인 눌림", signal)

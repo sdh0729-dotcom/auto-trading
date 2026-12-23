@@ -3,6 +3,7 @@ The ledger and the paper broker are the real ones; the Toss client and the clock
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -364,3 +365,68 @@ def test_d5_claude_failure_means_no_trade_that_day(world, tmp_path):
     world.at(15, 15)
     bot.step()
     assert "실패" in account.load("d5")[0].days[DAY.isoformat()]
+
+
+# ---------------------------------------------------------------- d2: filing + VWAP pullback
+class FakeDart:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def list_day(self, day, kind):
+        return self.rows if (day == DAY and kind == "B") else []
+
+
+def d2_bot(world, rows):
+    bot = world.trader("d2")
+    bot.dart = lambda: FakeDart(rows)
+    bot._closes = lambda s: pd.Series([10_000.0], index=[pd.Timestamp("2026-12-01")])
+    world.at(18, 0, day=BEFORE)
+    bot.switch(True)
+    return bot
+
+
+def d2_path(world, symbol, closes):
+    """One bar per minute from 09:01 with these closes; the rest of the day flat after."""
+    world.client.flat(symbol, at(9, 0), at(15, 31), closes[-1])
+    for i, c in enumerate(closes):
+        end = at(9, 1) + timedelta(minutes=i)
+        world.client.bar(symbol, end, c, c, c, c)
+    world.client.price[symbol] = closes[-1]
+
+
+def test_d2_buys_after_surge_pullback_and_reclaim(world):
+    rows = [{"rcept_no": "1", "stock_code": SYM, "report_nm": "자기주식취득결정"}]
+    bot = d2_bot(world, rows)
+    path = [10_400] * 10 + [10_370, 10_440]                   # 09:01 .. 09:12
+    d2_path(world, SYM, path)
+    world.at(9, 12, 30)
+    bot.step()
+    assert held(bot) == [SYM]
+
+
+def test_d2_ignores_stocks_without_a_good_filing_and_big_gaps(world):
+    rows = [{"rcept_no": "1", "stock_code": SYM, "report_nm": "유상증자결정"},
+            {"rcept_no": "2", "stock_code": SYMBOLS[1], "report_nm": "무상증자결정"}]
+    bot = d2_bot(world, rows)
+    path = [10_700] * 8 + [10_900, 10_900, 10_900, 10_840, 10_940]      # opened +7%
+    for s in (SYM, SYMBOLS[1]):
+        d2_path(world, s, path)
+    world.at(9, 12, 30)
+    bot.step()
+    assert held(bot) == []
+
+
+def test_d2_no_dart_means_no_trade_and_a_note(world):
+    bot = world.trader("d2")
+
+    def broken():
+        raise RuntimeError("no key")
+
+    bot.dart = broken
+    world.at(18, 0, day=BEFORE)
+    bot.switch(True)
+    world.at(9, 12)
+    bot.step()
+    world.at(15, 15)
+    bot.step()
+    assert held(bot) == [] and "자료" in account.load("d2")[0].days[DAY.isoformat()]

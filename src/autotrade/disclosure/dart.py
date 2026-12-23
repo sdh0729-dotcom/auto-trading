@@ -131,6 +131,11 @@ class DartClient:
         return self._paged("list.json", {"corp_code": corp_code, "bgn_de": _ymd(start),
                                          "end_de": _ymd(end), "pblntf_ty": kind})
 
+    def list_day(self, day: date, kind: str) -> list[dict]:
+        """Every listed company's filings of one day and type (no company filter)."""
+        return self._paged("list.json", {"bgn_de": _ymd(day), "end_de": _ymd(day),
+                                         "pblntf_ty": kind})
+
     def detail(self, endpoint: str, corp_code: str, start: date, end: date) -> list[dict]:
         body = self._json(endpoint, {"corp_code": corp_code, "bgn_de": _ymd(start),
                                      "end_de": _ymd(end)})

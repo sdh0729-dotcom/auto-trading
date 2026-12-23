@@ -245,3 +245,25 @@ class DayTrader(AiTrader):
         avg = dict(found)
         self._scan(today, now, opened, [s for s, _ in found], "수급 확인 돌파",
                    lambda s, cs, price: daystrat.d1_signal(cs, price, avg[s]))
+
+    # ------------------------------------------------------------ d3: big fall, rebound
+    def _d3_list(self, today: date):
+        def make():
+            d = self.daily(today)
+            asof = d.close.index[-1]
+            found = daystrat.d3_candidates(d.close, d.volume, d.foreign, d.inst, asof)
+            return [str(s) for s in found]
+        return self._once("d3", today, make)
+
+    def _entries_d3(self, settings, today: date, now: datetime, opened: datetime) -> None:
+        if not daystrat.D3_WINDOW[0] <= now.time() <= daystrat.D3_WINDOW[1]:
+            return
+        found = self._d3_list(today)
+        if isinstance(found, str):
+            self._why[today] = found
+            return
+        if not found:
+            self._why[today] = "낙폭 후보 종목이 없었습니다"
+            return
+        self._scan(today, now, opened, found, "낙폭 수급 반등",
+                   lambda s, cs, price: daystrat.d3_signal(cs, price))

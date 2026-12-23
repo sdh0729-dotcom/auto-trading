@@ -224,3 +224,55 @@ def test_d1_not_ready_data_means_no_trade_for_the_day(world):
     world.at(15, 15)
     bot.step()
     assert "수급" in account.load("d1")[0].days[DAY.isoformat()]
+
+
+# ---------------------------------------------------------------- d3: big fall, rebound
+def fallen_inputs(symbols, fall=-0.10, net=1.0):
+    d = daily_inputs(symbols, recent=100.0, base=100.0, net=net)
+    d.close.iloc[-1] = 10_000.0 * (1 + fall)
+    return d
+
+
+def d3_bot(world, symbols, **kw):
+    bot = world.trader("d3")
+    bot.daily = lambda today: fallen_inputs(symbols, **kw)
+    world.at(18, 0, day=BEFORE)
+    bot.switch(True)
+    for s in symbols:
+        world.client.flat(s, at(9, 0), at(15, 31), 10_000)
+        world.client.bar(s, at(9, 3), 10_000, 10_000, 9_500, 9_500)
+    return bot
+
+
+def test_d3_buys_the_rebound_after_a_big_fall(world):
+    bot = d3_bot(world, [SYM])
+    world.client.price[SYM] = 10_100
+    world.at(9, 6, 30)
+    bot.step()
+    assert held(bot) == [SYM]
+
+
+def test_d3_waits_while_below_open_or_barely_off_the_low(world):
+    bot = d3_bot(world, [SYM])
+    world.client.price[SYM] = 9_560                 # under +1% of the 9,500 low
+    world.at(9, 6, 30)
+    bot.step()
+    assert held(bot) == []
+    world.client.price[SYM] = 9_900                 # +4% off the low, still under the open
+    bot.step()
+    assert held(bot) == []
+
+
+def test_d3_needs_the_fall_and_net_buying_and_stops_at_1030(world):
+    bot = d3_bot(world, [SYM], fall=-0.03)
+    world.client.price[SYM] = 10_100
+    world.at(9, 6, 30)
+    bot.step()
+    assert held(bot) == []
+    bot2 = d3_bot(world, [SYM], net=-1.0)
+    bot2.step()
+    assert held(bot2) == []
+    bot3 = d3_bot(world, [SYM])
+    world.at(10, 31)
+    bot3.step()
+    assert held(bot3) == []

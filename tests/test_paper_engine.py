@@ -50,6 +50,7 @@ class FakeClient:
         self.limits = {STOCK: (7000, 13000), ETF: (7000, 13000)}
         self.warnings: dict[str, list[str]] = {}
         self.broken: set[str] = set()
+        self.volume: dict[str, float] = {}
         self.calls: list[tuple] = []
         for day in (DAY, DAY2):
             for sym in (STOCK, ETF):
@@ -82,7 +83,8 @@ class FakeClient:
         page = ends[-count:]
         rows = [{"timestamp": pd.Timestamp(e), "open": float(self.bars[symbol][e][0]),
                  "high": float(self.bars[symbol][e][1]), "low": float(self.bars[symbol][e][2]),
-                 "close": float(self.bars[symbol][e][3]), "volume": 1.0} for e in page]
+                 "close": float(self.bars[symbol][e][3]),
+                 "volume": float(self.volume.get(symbol, 1.0))} for e in page]
         df = pd.DataFrame(rows, columns=CANDLE_COLS)
         nb = page[0] - timedelta(minutes=1) if len(ends) > len(page) else None
         return CandlePage(df, nb)

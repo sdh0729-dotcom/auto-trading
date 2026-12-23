@@ -143,3 +143,84 @@ def test_day_summary_written_at_1515(world):
     assert account.load("d1")[0].days[DAY.isoformat()].startswith("거래 없음")
     s = account.load("d1")[0]
     assert replace(s).on
+
+
+# ---------------------------------------------------------------- d1: the surge stocks
+import pandas as pd
+
+from autotrade.bot import surge
+from tests.test_paper_engine import t as at
+
+
+def daily_inputs(symbols, recent=1000.0, base=100.0, net=1.0):
+    idx = pd.bdate_range(end=pd.Timestamp("2026-12-01"), periods=70)
+    vol = pd.DataFrame(base, index=idx, columns=symbols)
+    vol.iloc[-5:] = recent
+    close = pd.DataFrame(10_000.0, index=idx, columns=symbols)
+    flow = pd.DataFrame(net, index=idx, columns=symbols)
+    mask = pd.DataFrame(True, index=idx, columns=symbols)
+    return dt.Daily(close=close, volume=vol, foreign=flow, inst=flow.copy(), mask=mask)
+
+
+def d1_bot(world, symbols, **kw):
+    bot = world.trader("d1")
+    bot.daily = lambda today: daily_inputs(symbols, **kw)
+    world.at(18, 0, day=BEFORE)
+    bot.switch(True)
+    for s in symbols:
+        world.client.flat(s, at(9, 0), at(9, 15), 10_000)       # the opening 15 minutes
+    return bot
+
+
+def breakout(world, symbol, price=10_100):
+    world.client.flat(symbol, at(9, 15), at(15, 31), price)
+    world.client.price[symbol] = price
+
+
+def test_d1_buys_a_surge_stock_that_breaks_its_opening_high(world):
+    bot = d1_bot(world, [SYM])
+    world.client.volume[SYM] = 10.0
+    breakout(world, SYM)
+    world.at(9, 16, 30)
+    bot.step()
+    assert held(bot) == [SYM]
+
+
+def test_d1_waits_without_a_breakout_or_enough_volume(world):
+    bot = d1_bot(world, [SYM])
+    world.client.volume[SYM] = 10.0
+    world.at(9, 16, 30)
+    bot.step()
+    assert held(bot) == []                       # no breakout
+    breakout(world, SYM)
+    world.client.volume[SYM] = 1.0               # 16 of ~32 needed
+    bot.step()
+    assert held(bot) == []
+
+
+def test_d1_window_ends_at_1100_and_buys_at_most_three(world):
+    syms = SYMBOLS[:5]
+    bot = d1_bot(world, syms)
+    for s in syms:
+        world.client.volume[s] = 10.0
+        breakout(world, s)
+    world.at(11, 1)
+    bot.step()
+    assert held(bot) == []
+    world.at(9, 16, 30)
+    bot.step()
+    assert len(held(bot)) == 3
+
+
+def test_d1_not_ready_data_means_no_trade_for_the_day(world):
+    bot = d1_bot(world, [SYM])
+
+    def broken(today):
+        raise surge.NotReady("수급이 덜 들어왔어요")
+
+    bot.daily = broken
+    world.at(9, 16, 30)
+    bot.step()
+    world.at(15, 15)
+    bot.step()
+    assert "수급" in account.load("d1")[0].days[DAY.isoformat()]

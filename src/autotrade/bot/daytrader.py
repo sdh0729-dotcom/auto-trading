@@ -9,14 +9,17 @@ left overnight by a switch-off, an emergency stop or an app that was down at 15:
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, time
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+
+import pandas as pd
 
 from autotrade.app.paper import control, feed
 from autotrade.app.paper.auto import lots
 from autotrade.app.paper.broker import PaperBroker
 from autotrade.app.paper.ledger import State, kst_day
-from autotrade.bot import account
+from autotrade.bot import account, daystrat, intraday, refresh, surge
 from autotrade.bot.daystrat import NO_BUY_AFTER
 from autotrade.bot.trader import BUY_AFTER, AiTrader, _fills, _Wait
 
@@ -28,11 +31,48 @@ FLATTEN_AT = time(15, 15)
 NO_SIGNAL = "신호가 나온 종목이 없었습니다"
 
 
+@dataclass(frozen=True)
+class Daily:
+    """Daily data through the last session before today (what d1 and d3 rank on)."""
+    close: pd.DataFrame
+    volume: pd.DataFrame
+    foreign: pd.DataFrame
+    inst: pd.DataFrame
+    mask: pd.DataFrame
+
+
+def load_daily(today: date) -> Daily:
+    """Like `surge._inputs`, plus the closes. Raises `surge.NotReady` when not complete."""
+    from autotrade.flows import data
+
+    panel, flows = data.load(until=today - timedelta(days=1))
+    index = panel.close.index
+    if len(index) < surge.RECENT + surge.BASE:
+        raise surge.NotReady("일봉이 모자라요")
+    covered = set(refresh.flow_symbols())
+    mask = pd.DataFrame(False, index=index, columns=panel.close.columns)
+    mask.loc[:, mask.columns.isin(covered)] = True
+
+    def net(column: str) -> pd.DataFrame:
+        return pd.DataFrame({s: f[column].reindex(index) for s, f in flows.items()
+                             if column in f}, index=index)
+
+    foreign, inst = net(surge.FOREIGN), net(surge.INSTITUTION)
+    inside = mask.loc[index[-1]]
+    have = foreign.loc[index[-1]].notna().reindex(inside.index, fill_value=False)
+    share = float((have & inside).sum() / max(int(inside.sum()), 1))
+    if share < surge.MIN_SHARE:
+        raise surge.NotReady(f"{index[-1].date()} 수급이 덜 들어왔어요 ({share:.0%})")
+    return Daily(panel.close, panel.volume, foreign, inst, mask)
+
+
 class DayTrader(AiTrader):
     def __init__(self, broker: PaperBroker, ledger, client, session, clock, *, name: str,
-                 **kwargs):
+                 daily=load_daily, **kwargs):
         if name not in account.DAY_NAMES:
             raise ValueError("not a same-day account")
+        self.daily = daily
+        self._cache: dict[tuple, object] = {}
         super().__init__(broker, ledger, client, session, clock, name=name, **kwargs)
 
     # ------------------------------------------------------------ the loop
@@ -138,3 +178,70 @@ class DayTrader(AiTrader):
             self._wait(today, symbol, str(e))
             return False
         return len(_fills(self.ledger.state(), "BUY", today)) > before
+
+    def _once(self, key: str, today: date, make):
+        """`make()` once a day; a failure is remembered as its message (a string)."""
+        k = (key, today)
+        if k not in self._cache:
+            try:
+                self._cache[k] = make()
+            except surge.NotReady as e:
+                self._cache[k] = str(e)
+            except Exception as e:
+                self._cache[k] = f"자료를 읽지 못했습니다({type(e).__name__})"
+        return self._cache[k]
+
+    def _prices(self, symbols: list[str]) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for i in range(0, len(symbols), 20):
+            chunk = symbols[i:i + 20]
+            try:
+                out.update(feed.prices(self.client.get_prices(chunk), chunk))
+            except Exception as e:
+                log.info("%s prices unavailable: %s", self.name, type(e).__name__)
+        return out
+
+    def _scan(self, today: date, now: datetime, opened: datetime, symbols: list[str],
+              label: str, signal) -> None:
+        """Buy, in list order, the names whose `signal(symbol, candles, price)` is true now."""
+        if not symbols:
+            return
+        prices = self._prices(symbols)
+        for symbol in symbols:
+            state = self.ledger.state()
+            if len(_fills(state, "BUY", today)) >= 3:
+                return
+            if symbol in prices and symbol not in _fills(state, "BUY", today) \
+                    and not state.held(symbol) and symbol not in _fills(state, "SELL", today):
+                try:
+                    cs = intraday.day_candles(self.client, symbol, today)
+                except Exception as e:
+                    self._why[today] = f"분봉을 받지 못했습니다({type(e).__name__})"
+                    continue
+                if signal(symbol, cs, prices[symbol]):
+                    self._try_buy(symbol, label, "", today, now, opened)
+
+    # ------------------------------------------------------------ d1: surge + breakout
+    def _d1_list(self, today: date):
+        def make():
+            d = self.daily(today)
+            asof = d.volume.index[-1]
+            found = surge.candidates(d.volume, d.foreign, d.inst, d.mask, asof)
+            turn = (d.close.iloc[-1] * d.volume.iloc[-1]).reindex(found.index).fillna(0)
+            order = turn.sort_values(ascending=False, kind="stable").index
+            return [(str(s), float(d.volume[s].iloc[-20:].mean())) for s in order]
+        return self._once("d1", today, make)
+
+    def _entries_d1(self, settings, today: date, now: datetime, opened: datetime) -> None:
+        if not daystrat.D1_WINDOW[0] <= now.time() <= daystrat.D1_WINDOW[1]:
+            return
+        found = self._d1_list(today)
+        if isinstance(found, str):
+            self._why[today] = found
+            return
+        if not found:
+            self._why[today] = "수급 후보 종목이 없었습니다"
+            return
+        avg = dict(found)
+        self._scan(today, now, opened, [s for s, _ in found], "수급 확인 돌파",
+                   lambda s, cs, price: daystrat.d1_signal(cs, price, avg[s]))

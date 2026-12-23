@@ -28,7 +28,7 @@ def test_ai_api_lists_accounts_with_settings_records_and_the_stored_files(env, w
     assert r.status_code == 200
     body = r.json()
     json.dumps(body)
-    assert [a["name"] for a in body["accounts"]] == ["ai1", "ai2", "ai3", "ai4", "ai5"]
+    assert [a["name"] for a in body["accounts"]] == ["ai1", "ai2", "ai3", "ai4", "ai5", "d1", "d2", "d3", "d4", "d5"]
     ai1 = body["accounts"][0]
     assert ai1["on"] is True and ai1["ready"] is True and ai1["from_day"]
     assert ai1["records"] and {"at", "name", "text"} <= set(ai1["records"][0])

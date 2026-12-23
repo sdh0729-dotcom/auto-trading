@@ -17,7 +17,10 @@ from autotrade.disclosure.store import write_json
 
 START = 5_000_000
 ACCOUNTS = {"ai1": "AI-1 (모델)", "ai2": "AI-2 (모델+Claude)", "ai3": "AI-3 (Claude 매수·매도)",
-            "ai4": "AI-4 (거래량 급증)", "ai5": "AI-5 (모델+손절)"}
+            "ai4": "AI-4 (거래량 급증)", "ai5": "AI-5 (모델+손절)",
+            "d1": "D-1 (수급 돌파)", "d2": "D-2 (공시 눌림)", "d3": "D-3 (낙폭 반등)",
+            "d4": "D-4 (뮤즈 추천)", "d5": "D-5 (클로드 판단)"}
+DAY_NAMES = ("d1", "d2", "d3", "d4", "d5")          # same-day accounts (bot.daytrader)
 UNREADABLE = "AI 계좌 설정 파일을 읽을 수 없어 꺼 두었습니다"
 
 

@@ -81,6 +81,10 @@ class AiTrader:
             from autotrade.bot.trader3 import Ai3Trader
 
             return Ai3Trader.for_engine(engine, **kwargs)
+        if cls is AiTrader and name in account.DAY_NAMES:     # same-day accounts
+            from autotrade.bot.daytrader import DayTrader
+
+            return DayTrader.for_engine(engine, **kwargs)
         mine = account.ledger(name, clock=engine.clock)
         broker = PaperBroker(mine, engine.broker.costs, engine.session, clock=engine.clock,
                              restricted=engine.broker.restricted)

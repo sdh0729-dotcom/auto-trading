@@ -89,15 +89,15 @@ def test_stop_at_minus_two_percent(world):
     assert held(bot) == [] and any("손절" in x for x in texts(bot, "sell"))
 
 
-def test_flat_at_1515_not_before(world):
+def test_flat_at_1150_not_before(world):
     bot = world.trader()
     world.hold(bot)
-    world.at(15, 14)
+    world.at(11, 49)
     bot.step()
     assert held(bot) == [SYM]
-    world.at(15, 15)
+    world.at(11, 50)
     bot.step()
-    assert held(bot) == [] and any("15:15" in x for x in texts(bot, "sell"))
+    assert held(bot) == [] and any("11:50" in x for x in texts(bot, "sell"))
 
 
 def test_overnight_holding_is_sold_first_chance_even_when_off(world):
@@ -122,7 +122,7 @@ def test_emergency_stop_still_flattens(world, monkeypatch):
     bot = world.trader()
     world.hold(bot)
     monkeypatch.setattr(control, "stop_active", lambda: True)
-    world.at(15, 16)
+    world.at(11, 51)
     bot.step()
     assert held(bot) == []
 
@@ -135,11 +135,11 @@ def test_per_name_is_500k_and_switch_starts_next_session(world):
     assert account.load("d1")[0].from_day == DAY.isoformat()
 
 
-def test_day_summary_written_at_1515(world):
+def test_day_summary_written_at_1150(world):
     bot = world.trader()
     world.at(18, 0, day=BEFORE)
     bot.switch(True)
-    world.at(15, 15)
+    world.at(11, 50)
     bot.step()
     assert account.load("d1")[0].days[DAY.isoformat()].startswith("거래 없음")
     s = account.load("d1")[0]
@@ -222,7 +222,7 @@ def test_d1_not_ready_data_means_no_trade_for_the_day(world):
     bot.daily = broken
     world.at(9, 16, 30)
     bot.step()
-    world.at(15, 15)
+    world.at(11, 50)
     bot.step()
     assert "수급" in account.load("d1")[0].days[DAY.isoformat()]
 
@@ -317,7 +317,7 @@ def test_d4_without_a_morning_block_does_not_trade(world, tmp_path):
     bot = pick_bot(world, tmp_path, hm="09:05")
     world.at(9, 1, 10)
     bot.step()
-    world.at(15, 15)
+    world.at(11, 50)
     bot.step()
     assert held(bot) == []
     assert "뮤즈" in account.load("d4")[0].days[DAY.isoformat()]
@@ -362,7 +362,7 @@ def test_d5_claude_failure_means_no_trade_that_day(world, tmp_path):
     world.at(9, 1, 10)
     bot.step()
     assert held(bot) == []
-    world.at(15, 15)
+    world.at(11, 50)
     bot.step()
     assert "실패" in account.load("d5")[0].days[DAY.isoformat()]
 
@@ -427,6 +427,95 @@ def test_d2_no_dart_means_no_trade_and_a_note(world):
     bot.switch(True)
     world.at(9, 12)
     bot.step()
-    world.at(15, 15)
+    world.at(11, 50)
     bot.step()
     assert held(bot) == [] and "자료" in account.load("d2")[0].days[DAY.isoformat()]
+
+
+# ---------------------------------------------------------------- trading all morning
+def test_take_profit_at_plus_three_percent(world):
+    bot = world.trader()
+    world.hold(bot)
+    world.client.price[SYM] = 10_200
+    world.at(9, 30)
+    bot.step()
+    assert held(bot) == [SYM]                      # +2%: kept
+    world.client.price[SYM] = 10_400
+    world.at(9, 31)
+    bot.step()
+    assert held(bot) == [] and any("익절" in x for x in texts(bot, "sell"))
+
+
+def surge_world(world, symbols):
+    bot = d1_bot(world, symbols)
+    for s in symbols:
+        world.client.volume[s] = 10.0
+        breakout(world, s)
+    return bot
+
+
+def test_re_enters_after_a_profit_sale_once_the_cooldown_passed(world):
+    bot = surge_world(world, [SYM])
+    world.at(9, 16, 30)
+    bot.step()
+    assert held(bot) == [SYM]
+    breakout(world, SYM, 10_500)                   # +3.4% on the cost: sold
+    world.at(9, 20)
+    bot.step()
+    assert held(bot) == []
+    world.at(9, 25)
+    bot.step()
+    assert held(bot) == []                         # inside the 15 minutes
+    world.at(9, 36)
+    bot.step()
+    assert held(bot) == [SYM]
+    assert len(texts(bot, "buy")) == 2
+
+
+def test_no_re_entry_after_a_stop_loss(world):
+    bot = surge_world(world, [SYM])
+    world.at(9, 16, 30)
+    bot.step()
+    breakout(world, SYM, 9_700)                    # stopped out (and under the high)
+    world.at(9, 20)
+    bot.step()
+    assert held(bot) == []
+    breakout(world, SYM, 10_100)
+    world.at(10, 30)
+    bot.step()
+    assert held(bot) == []
+
+
+def test_at_most_three_held_at_once_and_ten_buys_a_day(world):
+    syms = SYMBOLS[:5]
+    bot = surge_world(world, syms)
+    world.at(9, 16, 30)
+    bot.step()
+    assert len(held(bot)) == 3
+    assert bot._daily_buys() == 10 and bot._max_positions() == 3
+
+
+def test_day_traders_that_follow_picks_do_not_re_enter(world, tmp_path):
+    bot = pick_bot(world, tmp_path, name="d4")
+    world.at(9, 1, 10)
+    bot.step()
+    assert held(bot) == ["000001", "000002"]
+    world.hold  # (sold below by hand through the exit rule)
+    state = bot.ledger.state()
+    assert not bot._can_enter("000001", DAY, world.clock())      # held
+    bot._sell_one(state, "000001", DAY, "test")
+    world.at(10, 30)
+    assert not bot._can_enter("000001", DAY, world.clock())      # bought already today
+
+
+def test_the_day_summary_counts_trades_and_profit(world):
+    bot = surge_world(world, [SYM])
+    world.at(9, 16, 30)
+    bot.step()
+    breakout(world, SYM, 10_500)
+    world.at(9, 20)
+    bot.step()
+    world.at(11, 50)
+    bot.step()
+    text = account.load("d1")[0].days[DAY.isoformat()]
+    assert "1회 매수" in text and "1회 매도" in text and "1승" in text and "원" in text

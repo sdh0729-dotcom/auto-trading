@@ -1,10 +1,13 @@
-"""The same-day AI paper accounts d1-d5 (spec 2026-12-23-day-trade-ai-accounts-design.md).
+"""The same-day AI paper accounts d1-d5 (spec 2026-12-23-day-trade-ai-accounts-design.md,
+changed 2026-12-24: they trade all morning).
 
-What they share: 500,000 won a name, at most 3 new names a day, market orders on the paper
-broker of their own ledger, a -2% stop, no take profit, everything sold from 15:15, nothing
-bought after 15:00, off until the user switches them on. Only the entry differs by account
-(`_entries_<name>`). The exits run whether the account is on or not, so a position is never
-left overnight by a switch-off, an emergency stop or an app that was down at 15:15.
+What they share: 500,000 won a buy, at most 3 names held at once and 10 buys a day, market
+orders on the paper broker of their own ledger, a -2% stop, a +3% take profit, everything
+sold at 11:50, nothing bought after 11:30, off until the user switches them on. d1-d3 may buy
+a name again 15 minutes after selling it (never after a stop loss that day); d4/d5 buy each
+chosen name once. Only the entry differs by account (`_entries_<name>`). The exits run
+whether the account is on or not, so a position is never left overnight by a switch-off, an
+emergency stop or an app that was down at 11:50.
 """
 from __future__ import annotations
 
@@ -27,7 +30,12 @@ log = logging.getLogger(__name__)
 
 PER_NAME = 500_000                  # won spent on one position, commission included
 STOP = Decimal("0.02")              # sold when worth this much less than it cost
-FLATTEN_AT = time(15, 15)
+TAKE = Decimal("0.03")              # sold when worth this much more than it cost
+FLATTEN_AT = time(11, 50)           # everything is sold before noon
+MAX_HELD = 3                        # at the same time
+DAILY_BUYS = 10                     # buys a day (a name may be bought again)
+COOLDOWN = timedelta(minutes=15)    # after selling a name, before it may be bought again
+REENTRY = ("d1", "d2", "d3")        # d4/d5 buy a chosen name once
 NO_SIGNAL = "신호가 나온 종목이 없었습니다"
 
 
@@ -158,7 +166,7 @@ class DayTrader(AiTrader):
                                " (어제 못 판 종목을 처음 기회에 팔았습니다)")
                 continue
             if now.time() >= FLATTEN_AT:
-                self._sell_one(self.ledger.state(), symbol, today, "15:15 전량 청산")
+                self._sell_one(self.ledger.state(), symbol, today, "11:50 전량 청산")
                 continue
             if quotes is None:
                 try:
@@ -169,9 +177,13 @@ class DayTrader(AiTrader):
             price, position = quotes.get(symbol), state.positions[symbol]
             if price is None or position.cost <= 0:
                 continue
-            if Decimal(price) * position.qty <= position.cost * (1 - STOP):
+            value = Decimal(price) * position.qty
+            if value <= position.cost * (1 - STOP):
                 self._sell_one(self.ledger.state(), symbol, today,
-                               f"원가 대비 {STOP:.0%} 하락 손절(코드)")
+                               f"원가 대비 {STOP:.0%} 하락 손절(코드)", f" {now:%H:%M}")
+            elif value >= position.cost * (1 + TAKE):
+                self._sell_one(self.ledger.state(), symbol, today,
+                               f"원가 대비 {TAKE:.0%} 상승 익절(코드)", f" {now:%H:%M}")
 
     def _summary(self, today: date) -> None:
         settings, error = account.load(self.name)
@@ -182,28 +194,111 @@ class DayTrader(AiTrader):
                 premarket.save_seen(account.root(self.name), self.dart(), today)
             except Exception as e:
                 log.info("d2 could not save the day's filings: %s", type(e).__name__)
-        count = len(_fills(self.ledger.state(), "BUY", today))
+        stats = self._day_stats(self.ledger.state(), today)
         why = self._why.get(today, NO_SIGNAL)
-        text = f"{count}종목 매수" if count else f"거래 없음: {why}"
+        text = stats if stats else f"거래 없음: {why}"
         self._note(days={today.isoformat(): text})
+
+    def _day_stats(self, state: State, today: date) -> str | None:
+        """One line on the day's trades (None when there were none): buys, sells, wins and
+        losses (a sale above its average cost, after its own fees), profit after all fees."""
+        qty: dict[str, int] = {}
+        cost: dict[str, Decimal] = {}
+        buys = sells = wins = losses = 0
+        gross = fees = Decimal(0)
+        names: set[str] = set()
+        for oid, q, price, comm, tax, at in sorted(state.fill_ids.values(), key=lambda f: f[5]):
+            order, price = state.orders[oid], Decimal(str(price))
+            fee = Decimal(str(comm)) + Decimal(str(tax))
+            mine = kst_day(at) == today
+            if order.side == "BUY":
+                qty[order.symbol] = qty.get(order.symbol, 0) + q
+                cost[order.symbol] = cost.get(order.symbol, Decimal(0)) + price * q
+                if mine:
+                    buys += 1
+                    names.add(order.symbol)
+                    fees += fee
+                continue
+            held = qty.get(order.symbol, 0)
+            avg = cost.get(order.symbol, Decimal(0)) / held if held else price
+            qty[order.symbol] = held - q
+            cost[order.symbol] = avg * (held - q)
+            if mine:
+                sells += 1
+                fees += fee
+                made = (price - avg) * q
+                gross += made
+                wins, losses = (wins + 1, losses) if made - fee > 0 else (wins, losses + 1)
+        if not buys and not sells:
+            return None
+        return (f"{len(names)}종목 {buys}회 매수·{sells}회 매도, {wins}승 {losses}패, "
+                f"손익 {gross - fees:+,.0f}원 (수수료·세금 {fees:,.0f}원)")
+
+    # ------------------------------------------------------------ limits and re-entry
+    def _max_positions(self) -> int:
+        return MAX_HELD
+
+    def _daily_buys(self) -> int:
+        return DAILY_BUYS
+
+    def _buy_orders(self, state: State, today: date, symbol: str | None = None) -> int:
+        ids = {f[0] for f in state.fill_ids.values()
+               if state.orders[f[0]].side == "BUY" and kst_day(f[5]) == today
+               and (symbol is None or state.orders[f[0]].symbol == symbol)}
+        return len(ids)
+
+    def _buys_today(self, state: State, today: date) -> int:
+        return self._buy_orders(state, today)
+
+    def _buy_token(self, symbol: str, today: date) -> str:
+        n = self._buy_orders(self.ledger.state(), today, symbol)
+        return f"{self.name}-buy-{symbol}-{today:%Y%m%d}-{n + 1}"
+
+    def _sell_token(self, symbol: str, today: date) -> str:
+        n = self._buy_orders(self.ledger.state(), today, symbol)
+        return f"{self.name}-sell-{symbol}-{today:%Y%m%d}-{n}"
+
+    def _last_sell(self, state: State, symbol: str, today: date) -> datetime | None:
+        times = [f[5] for f in state.fill_ids.values()
+                 if state.orders[f[0]].side == "SELL" and state.orders[f[0]].symbol == symbol
+                 and kst_day(f[5]) == today]
+        if not times:
+            return None
+        last = max(times)
+        return last if isinstance(last, datetime) else datetime.fromisoformat(last)
+
+    def _stopped_today(self, symbol: str, today: date) -> bool:
+        return any(r["symbol"] == symbol and r["rule"] == "sell" and "손절" in r["text"]
+                   and kst_day(r["at"]) == today for r in self._log.latest(500))
+
+    def _can_enter(self, symbol: str, today: date, now: datetime) -> bool:
+        """No: held, full (3 held, 10 buys), stopped out today, still cooling down, or (d4/d5)
+        bought once today already."""
+        state = self.ledger.state()
+        if state.held(symbol) or len(state.positions) >= MAX_HELD:
+            return False
+        if self._buy_orders(state, today) >= DAILY_BUYS:
+            return False
+        if self.name not in REENTRY:
+            return self._buy_orders(state, today, symbol) == 0
+        if self._stopped_today(symbol, today):
+            return False
+        last = self._last_sell(state, symbol, today)
+        return last is None or now - last >= COOLDOWN
 
     # ------------------------------------------------------------ entry helpers
     def _try_buy(self, symbol: str, label: str, reason: str, today: date, now: datetime,
                  opened: datetime) -> bool:
-        """Buy one name unless today's limits or an earlier trade say no. True when bought."""
-        state = self.ledger.state()
-        bought = _fills(state, "BUY", today)
-        if symbol in bought or len(bought) >= 3:
+        """Buy one name unless the day's rules say no. True when bought."""
+        if not self._can_enter(symbol, today, now):
             return False
-        if state.held(symbol) or symbol in _fills(state, "SELL", today):
-            return False
-        before = len(bought)
+        before = self._buys_today(self.ledger.state(), today)
         try:
-            self._buy(symbol, label, reason, today, now, opened, PER_NAME)
+            self._buy(symbol, f"{label} {now:%H:%M}", reason, today, now, opened, PER_NAME)
         except _Wait as e:
             self._wait(today, symbol, str(e))
             return False
-        return len(_fills(self.ledger.state(), "BUY", today)) > before
+        return self._buys_today(self.ledger.state(), today) > before
 
     def _once(self, key: str, today: date, make):
         """`make()` once a day; a failure is remembered as its message (a string)."""
@@ -234,11 +329,9 @@ class DayTrader(AiTrader):
             return
         prices = self._prices(symbols)
         for symbol in symbols:
-            state = self.ledger.state()
-            if len(_fills(state, "BUY", today)) >= 3:
+            if self._buys_today(self.ledger.state(), today) >= DAILY_BUYS:
                 return
-            if symbol in prices and symbol not in _fills(state, "BUY", today) \
-                    and not state.held(symbol) and symbol not in _fills(state, "SELL", today):
+            if symbol in prices and self._can_enter(symbol, today, now):
                 try:
                     cs = intraday.day_candles(self.client, symbol, today)
                 except Exception as e:

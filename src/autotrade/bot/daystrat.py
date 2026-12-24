@@ -13,10 +13,10 @@ from autotrade.bot.intraday import (Candle, cum_volume, day_open, low_since_open
                                     opening_high, vwap)
 
 D1_WINDOW = (time(9, 15), time(11, 0))
-D2_WINDOW = (time(9, 10), time(14, 0))
+D2_WINDOW = (time(9, 10), time(11, 30))
 D3_WINDOW = (time(9, 5), time(10, 30))
 D4_WINDOW = (time(9, 1), time(9, 30))
-NO_BUY_AFTER = time(15, 0)
+NO_BUY_AFTER = time(11, 30)         # all trading is over before noon
 
 D1_VOL_SHARE = Decimal("0.10")
 D2_STRONG = Decimal("0.03")

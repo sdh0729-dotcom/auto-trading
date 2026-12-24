@@ -90,6 +90,21 @@ class AiTrader:
                              restricted=engine.broker.restricted)
         return cls(broker, mine, engine.client, engine.session, engine.clock, **kwargs)
 
+    def _max_positions(self) -> int:          # a same-day account has its own limits
+        return MAX_POSITIONS
+
+    def _daily_buys(self) -> int:
+        return DAILY_BUYS
+
+    def _buys_today(self, state: State, today: date) -> int:
+        return len(_fills(state, "BUY", today))
+
+    def _buy_token(self, symbol: str, today: date) -> str:
+        return f"{self.name}-buy-{symbol}-{today:%Y%m%d}"
+
+    def _sell_token(self, symbol: str, today: date) -> str:
+        return f"{self.name}-sell-{symbol}-{today:%Y%m%d}"
+
     def records(self, n: int) -> list[dict]:
         return self._log.latest(n)
 
@@ -287,7 +302,7 @@ class AiTrader:
     def _sell_one(self, state: State, symbol: str, today: date, label: str,
                   note: str = "") -> bool:
         """Sell all of it at market, once a day: True when sold now."""
-        token = f"{self.name}-sell-{symbol}-{today:%Y%m%d}"
+        token = self._sell_token(symbol, today)
         if client_order_id_for(token) in state.used_tokens or not state.held(symbol):
             return False
         quantity = state.positions[symbol].qty
@@ -415,7 +430,7 @@ class AiTrader:
     def _buy(self, symbol: str, label: str, reason: str, today: date, now: datetime,
              opened: datetime, limit: int = PER_NAME) -> None:
         """Buy it for at most `limit` won, record why it is passed over, or _Wait."""
-        token = f"{self.name}-buy-{symbol}-{today:%Y%m%d}"
+        token = self._buy_token(symbol, today)
         if client_order_id_for(token) in self.ledger.state().used_tokens:
             return
 
@@ -448,9 +463,9 @@ class AiTrader:
             reasons = []
             if state.held(symbol):
                 reasons.append("이미 가진 종목입니다")
-            if len(state.positions) >= MAX_POSITIONS:
+            if len(state.positions) >= self._max_positions():
                 reasons.append("보유 종목 수 한도입니다")
-            if len(_fills(state, "BUY", today)) >= DAILY_BUYS:
+            if self._buys_today(state, today) >= self._daily_buys():
                 reasons.append("하루 매수 종목 수 한도입니다")
             if cost > PER_NAME:
                 reasons.append("1종목 금액 한도입니다")

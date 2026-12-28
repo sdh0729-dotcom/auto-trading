@@ -75,6 +75,23 @@ def test_d3_candidates_filters_and_orders():
     assert got == ["000001", "000050"]                  # 000110 is outside the top 100
 
 
+def test_d3_candidates_skips_names_without_flow_data():
+    """Top-turnover names the flow tables do not cover (new codes, ETFs) cannot qualify;
+    they must be skipped, not crash the whole list (12-28: KeyError '0158J0')."""
+    idx = pd.bdate_range("2026-11-01", periods=22)
+    names = [f"{i:06d}" for i in range(1, 11)] + ["0158J0"]
+    close = pd.DataFrame(1000.0, index=idx, columns=names)
+    volume = pd.DataFrame({n: 1000.0 * (100 - i) for i, n in enumerate(names)}, index=idx)
+    volume["0158J0"] = 1e9                              # biggest turnover, no flow data
+    covered = [n for n in names if n != "0158J0"]
+    foreign = pd.DataFrame(1.0, index=idx, columns=covered)
+    inst = pd.DataFrame(1.0, index=idx, columns=covered)
+    asof = idx[-1]
+    close.loc[asof, "0158J0"] = 900.0
+    close.loc[asof, "000002"] = 900.0
+    assert s.d3_candidates(close, volume, foreign, inst, asof) == ["000002"]
+
+
 def test_d3_signal():
     cs = [cd(9, 1, 100, 101, 95, 96, 5), cd(9, 6, 96, 97, 95, 97, 5)]
     assert s.d3_signal(cs, 101)                      # >= 95*1.01 and > open 100

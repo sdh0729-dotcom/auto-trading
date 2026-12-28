@@ -92,6 +92,8 @@ def d3_candidates(close: pd.DataFrame, volume: pd.DataFrame, foreign: pd.DataFra
     top = turn.dropna().sort_values(ascending=False).head(D3_TOP)
     out = []
     for sym in top.index:
+        if sym not in foreign.columns or sym not in inst.columns:
+            continue                # no flow data for this name (new codes, ETFs): cannot qualify
         c1, c0 = close.at[asof, sym], close.iloc[pos - 1][sym]
         net = foreign.at[asof, sym] + inst.at[asof, sym]
         if pd.isna(c1) or pd.isna(c0) or pd.isna(net) or c0 <= 0:

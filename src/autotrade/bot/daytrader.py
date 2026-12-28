@@ -392,8 +392,11 @@ class DayTrader(AiTrader):
         """The day's block of the shared log, read once: a Morning, None (no block), or an
         error message."""
         def make():
-            m = morning.read_morning(self.muse(), today, self.valid)
-            if m is None:
+            path = self.muse()
+            m = morning.read_morning(path, today, self.valid)
+            if m is None and not path.exists():
+                self._record("", "read", f"뮤즈 로그 파일이 없습니다 ({path.name}): 지워졌는지 확인하세요")
+            elif m is None:
                 self._record("", "read", "뮤즈의 오늘 아침 자료가 없습니다")
             else:
                 note = f" ({m.problem})" if m.problem else ""

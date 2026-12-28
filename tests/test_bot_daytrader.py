@@ -323,6 +323,17 @@ def test_d4_without_a_morning_block_does_not_trade(world, tmp_path):
     assert "뮤즈" in account.load("d4")[0].days[DAY.isoformat()]
 
 
+def test_d4_says_so_when_the_muse_log_file_is_missing(world, tmp_path):
+    """The shared log was deleted once (12-25); that must read differently from 'no block
+    today' so a missing file is noticed at once."""
+    bot = pick_bot(world, tmp_path)
+    bot.muse = lambda: tmp_path / "gone.md"
+    world.at(9, 1, 10)
+    bot.step()
+    assert held(bot) == []
+    assert any("로그 파일이 없습니다" in t for t in texts(bot, "read"))
+
+
 def test_d4_reads_the_log_once(world, tmp_path):
     bot = pick_bot(world, tmp_path)
     world.at(9, 1, 10)

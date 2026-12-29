@@ -157,8 +157,11 @@ def _account(name: str, runner, client, session, now) -> dict:
         left = None
         if bought is not None:
             passed = len(_sessions(session, bought + timedelta(days=1), today))
-            hold = trader3.MAX_HOLD if name == trader3.NAME else trader.HOLD_DAYS
-            left = 0 if holding_due(session, bought, today, hold) else hold - passed
+            if name in account.DAY_NAMES:           # same-day accounts: out before noon
+                left = 0
+            else:
+                hold = trader3.MAX_HOLD if name == trader3.NAME else trader.HOLD_DAYS
+                left = 0 if holding_due(session, bought, today, hold) else hold - passed
         quote = quotes.get(symbol)
         holdings.append({"symbol": symbol, "name": _name(symbol), "quantity": position.qty,
                          "cost": position.cost, "price": quote, "bought": bought, "left": left,

@@ -859,6 +859,12 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
         elif kind == "position_status":
             title = "보호 상태"
             parts = [STATUS_LABELS.get(event["status"], event["status"])]
+        elif kind == "position_adopted":
+            title = "앱 밖 매수 반영"
+            parts = [f"{event['quantity']}주", f"평균 {int(float(event.get('avg_price') or 0)):,}원"]
+        elif kind == "position_reduced":
+            title = "앱 밖 매도 반영"
+            parts = [f"{event['quantity']}주"]
         elif kind == "incident":
             title = f"사고 기록 · {INCIDENT_LABELS.get(event['kind'], event['kind'])}"
             parts = [_detail(event.get("detail", ""))]

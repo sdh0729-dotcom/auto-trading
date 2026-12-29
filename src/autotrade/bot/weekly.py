@@ -126,5 +126,7 @@ def write(today: date) -> Path:
     out = data_root() / "logs"
     out.mkdir(parents=True, exist_ok=True)
     for name in (f"weekly-{today.isoformat()}.txt", "weekly-latest.txt"):
-        (out / name).write_text(text, encoding="utf-8")
+        tmp = out / f".{name}.tmp"              # whole file or the old one, never half
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(out / name)
     return out / "weekly-latest.txt"

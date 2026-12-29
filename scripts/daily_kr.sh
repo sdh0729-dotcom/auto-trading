@@ -79,10 +79,13 @@ pick() {                                        # needs PICK_FAILS and LOG
 # touches nothing else (a stale rate only shows the warning at the app's start).
 SYNC_FAILS=$(cat "$LOGDIR/sync-fail-$TODAY" 2>/dev/null || echo 0)
 if [ ! -e "$LOGDIR/sync-done-$TODAY" ] && [ "$SYNC_FAILS" -lt 3 ]; then
+  if take_lock "$LOGDIR/.sync-lock"; then
   if (cd "$ROOT" && "$UV" run lab sync >>"$LOGDIR/sync-$TODAY.log" 2>&1); then
     touch "$LOGDIR/sync-done-$TODAY"
   else
     echo $((SYNC_FAILS + 1)) >"$LOGDIR/sync-fail-$TODAY"
+  fi
+  drop_lock "$LOGDIR/.sync-lock"
   fi
 fi
 
@@ -91,10 +94,13 @@ fi
 WEEK=$(TZ=Asia/Seoul date +%G-W%V)
 SECTORS_FAILS=$(cat "$LOGDIR/sectors-fail-$TODAY" 2>/dev/null || echo 0)
 if [ ! -e "$LOGDIR/sectors-done-$WEEK" ] && [ "$SECTORS_FAILS" -lt 3 ]; then
+  if take_lock "$LOGDIR/.sectors-lock"; then
   if (cd "$ROOT" && "$UV" run lab sectors >>"$LOGDIR/sectors-$TODAY.log" 2>&1); then
     touch "$LOGDIR/sectors-done-$WEEK"
   else
     echo $((SECTORS_FAILS + 1)) >"$LOGDIR/sectors-fail-$TODAY"
+  fi
+  drop_lock "$LOGDIR/.sectors-lock"
   fi
 fi
 
@@ -103,11 +109,14 @@ fi
 # weekly marker, 3 tries a day, own log; read only, it touches nothing else.
 WEEKLY_FAILS=$(cat "$LOGDIR/weekly-fail-$TODAY" 2>/dev/null || echo 0)
 if [ ! -e "$LOGDIR/weekly-done-$WEEK" ] && [ "$WEEKLY_FAILS" -lt 3 ]; then
+  if take_lock "$LOGDIR/.weekly-lock"; then
   if (cd "$ROOT" && "$UV" run lab weekly >>"$LOGDIR/weekly-$TODAY.log" 2>&1); then
     touch "$LOGDIR/weekly-done-$WEEK"
     notify "AI 계좌 주간 성적표 — data/logs/weekly-latest.txt"
   else
     echo $((WEEKLY_FAILS + 1)) >"$LOGDIR/weekly-fail-$TODAY"
+  fi
+  drop_lock "$LOGDIR/.weekly-lock"
   fi
 fi
 
@@ -167,7 +176,7 @@ FAILS=$(cat "$LOGDIR/kr-fail-$TODAY" 2>/dev/null || echo 0)
 if [ "$DONE" = 1 ]; then
   [ "$BOT_DUE" = 1 ] || { [ "$PICK_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || { [ "$PLAN_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
-    || { [ "$SURGE_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
+    || [ "$SURGE_DUE" = 1 ] \
     || { [ "$V5_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || { [ "$V6_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || [ "$READ_DUE" = 1 ] || exit 0
@@ -232,7 +241,7 @@ fi
 
 # AI-4 ranking: right after the score, before the pick, because it buys at 09:01 from this file.
 # Best effort: own marker, 3 tries a day, own log; a failure is not notified and blocks nothing.
-if [ "$SURGE_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
+if [ "$SURGE_DUE" = 1 ] && [ "$DONE" = 1 ]; then   # needs the day's bars, not the score
   echo "== $(date) bot surge" >>"$LOGDIR/surge-$TODAY.log"
   if "$UV" run lab bot surge >>"$LOGDIR/surge-$TODAY.log" 2>&1; then
     touch "$LOGDIR/surge-done-$TODAY"

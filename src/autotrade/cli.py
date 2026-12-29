@@ -928,16 +928,18 @@ def app_run(port: Optional[int] = typer.Option(None, min=1, max=65535,
                 engine, note, stop_event, thread = _start_live_engine(client)
                 seller = _start_auto_sell(engine, stop_event, "live")
                 buyer = _start_auto_buy(engine, stop_event, "live")
+                follower = _start_ai_mirror(engine, stop_event)
                 ai = None                       # the AI paper accounts are paper only
             else:
                 engine, note, stop_event, thread = _start_paper_engine(client)
                 seller = _start_auto_sell(engine, stop_event)
                 buyer = _start_auto_buy(engine, stop_event)
+                follower = None
                 ai = _start_ai(engine, stop_event)
             if note:
                 typer.echo(f"[{'실전' if m == 'live' else '모의'}] {note}")
             apps[m] = create_app(cache_for(m), client, engine=engine, engine_note=note,
-                                 auto=seller, buyer=buyer, ai=ai, mode=m)
+                                 auto=seller, buyer=buyer, ai=ai, mirror=follower, mode=m)
         stops.append(stop_event)
         threads.append(thread)
         engines.append(engine)
@@ -1004,6 +1006,25 @@ def _start_auto_buy(engine, stop_event, mode: str = "paper"):
     threading.Thread(target=_in_mode(mode, buyer.run), args=(stop_event,),
                      name=f"{mode}-auto-buy", daemon=True).start()
     return buyer
+
+
+def _start_ai_mirror(engine, stop_event):
+    """The live app's AI-follow thread (every account off until the user raises it), or None
+    without a running engine or when it cannot start: the app still runs."""
+    import threading
+
+    if engine is None:
+        return None
+    from autotrade.app.live.mirror import AiMirror
+
+    try:
+        follower = AiMirror(engine)
+    except Exception as e:                       # names the problem, never a secret
+        typer.echo(f"AI 따라하기를 시작하지 못했습니다({type(e).__name__})")
+        return None
+    threading.Thread(target=_in_mode("live", follower.run), args=(stop_event,),
+                     name="live-ai-mirror", daemon=True).start()
+    return follower
 
 
 def _start_ai(engine, stop_event):

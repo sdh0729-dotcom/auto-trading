@@ -160,19 +160,19 @@ def real_cards(snapshot) -> dict | None:
 
 def create_app(cache: AccountCache, client=None, clock: Callable[[], float] = time.time,
                *, engine=None, engine_note: str | None = None, auto=None, buyer=None,
-               ai=None, gemini_ask=None, mode: str | None = None) -> FastAPI:
+               ai=None, gemini_ask=None, mirror=None, mode: str | None = None) -> FastAPI:
     """`mode` (default: the process's) makes the app the paper or the live one for every
     request and for its own set-up."""
     chosen = mode or app_mode()
     with use_mode(chosen):
         app = _build_app(cache, client, clock, engine=engine, engine_note=engine_note,
-                         auto=auto, buyer=buyer, ai=ai, gemini_ask=gemini_ask)
+                         auto=auto, buyer=buyer, ai=ai, gemini_ask=gemini_ask, mirror=mirror)
     app.add_middleware(_ModeScope, mode=chosen)      # the outermost layer
     return app
 
 
 def _build_app(cache: AccountCache, client, clock: Callable[[], float], *, engine, engine_note,
-               auto, buyer, ai, gemini_ask) -> FastAPI:
+               auto, buyer, ai, gemini_ask, mirror=None) -> FastAPI:
     """`engine`: the running paper engine, or None (then paper orders are refused and
     `engine_note` — e.g. `매매 엔진이 다른 곳에서 실행 중입니다` — says why)."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -181,6 +181,7 @@ def _build_app(cache: AccountCache, client, clock: Callable[[], float], *, engin
     app.state.auto = auto                       # the opt-in sell rules
     app.state.buyer = buyer                     # the opt-in buy rules
     app.state.ai = ai                           # the AI paper account
+    app.state.mirror = mirror                   # live app only: follows the AI paper accounts
     app.state.gemini_ask = gemini_ask           # a test double for Gemini; None = the real one
     toss_calls = stocks.TossCalls()
     view = tossview.TossView(toss_calls)

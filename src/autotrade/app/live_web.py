@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from autotrade.app.live import mirror as ai_mirror
 from autotrade.app.live import pin as live_pin
 from autotrade.app.live import settings
 from autotrade.app.paper import control
@@ -69,6 +70,43 @@ def register(app: FastAPI) -> None:
             return bad
         settings.set_enabled(True)
         return {"ok": True}
+
+    @app.get("/api/live/mirror")
+    async def mirror_read():
+        m = getattr(app.state, "mirror", None)
+        if m is None:
+            return {"ok": True, "available": False, "accounts": {}, "records": [],
+                    "error": "실전 엔진이 없어 AI 따라하기를 쓸 수 없습니다"}
+        current, why = m.settings()
+        return {"ok": True, "available": True, "error": why,
+                "live_trading_on": settings.load_state()["enabled"],
+                "accounts": {a: {"mode": current.modes.get(a, "off")}
+                             for a in ai_mirror.MIRRORED},
+                "records": await run_in_threadpool(m.records, 30)}
+
+    @app.post("/api/live/mirror")
+    async def mirror_set(request: Request):
+        """One AI account's follow mode. Only `live` can move real money: it needs the PIN and
+        is refused during the emergency stop. `watch` and `off` need nothing."""
+        fields = await _fields(request)
+        m = getattr(app.state, "mirror", None)
+        if m is None:
+            return refuse("실전 엔진이 없어 AI 따라하기를 바꾸지 않았습니다", 409)
+        account, mode = fields.get("account", ""), fields.get("mode", "")
+        if account not in ai_mirror.MIRRORED or mode not in ai_mirror.MODES:
+            return refuse("따라 할 수 없는 계좌이거나 모르는 모드입니다")
+        if mode == "live":
+            bad = need_pin(fields)
+            if bad is not None:
+                return bad
+            if control.stop_active():
+                return refuse("비상 정지 중에는 실제 주문으로 켤 수 없습니다. Mac에서 해제한 뒤 "
+                              "켜 주십시오", 409)
+        await run_in_threadpool(m.apply, account, mode)
+        note = None
+        if mode == "live" and not settings.load_state()["enabled"]:
+            note = "실전 매매 스위치가 꺼져 있어 주문은 그 스위치를 켠 뒤부터 나갑니다"
+        return {"ok": True, "note": note}
 
     @app.post("/api/live/disable")
     async def disable(request: Request):

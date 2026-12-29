@@ -546,3 +546,29 @@ def test_the_day_leaves_a_snapshot_for_checking_afterwards(world):
     assert snap["day"] == DAY.isoformat() and snap["candidates"] == [SYM]
     assert snap["summary"] and any(r["rule"] == "buy" for r in snap["records"])
     assert "price" not in json.dumps(snap)              # no quotes are stored
+
+
+def test_switching_d5_off_does_not_wait_for_a_slow_claude_call(world, tmp_path):
+    import threading
+    bot = pick_bot(world, tmp_path, name="d5")
+    asking, release = threading.Event(), threading.Event()
+
+    def slow(prompt):
+        asking.set()
+        release.wait(10)
+        return {"reply": {"picks": [{"symbol": "000002", "reason": "수급"}]}, "cost_usd": 0}
+
+    bot.ask = slow
+    world.at(9, 1, 10)
+    stepper = threading.Thread(target=bot.step)
+    stepper.start()
+    assert asking.wait(5)
+    off = threading.Thread(target=bot.switch_off)
+    off.start()
+    off.join(2)
+    finished = not off.is_alive()
+    release.set()
+    stepper.join(5)
+    off.join(5)
+    assert finished, "switch_off waited for the Claude call"
+    assert held(bot) == []                    # it was switched off meanwhile: nothing bought

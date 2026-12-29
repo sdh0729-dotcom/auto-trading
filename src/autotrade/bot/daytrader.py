@@ -356,6 +356,20 @@ class DayTrader(AiTrader):
                 self._cache[k] = f"자료를 읽지 못했습니다({type(e).__name__})"
         return self._cache[k]
 
+    def _once_unlocked(self, key: str, today: date, make):
+        """Like `_once`, but the step's lock is let go while `make()` runs (a slow outside
+        call): a switch-off must not wait for it. The caller checks the account is still on."""
+        if (key, today) in self._cache:
+            return self._cache[(key, today)]
+        try:
+            self._lock.release()
+        except RuntimeError:                    # not called from `step()`: nothing to let go
+            return self._once(key, today, make)
+        try:
+            return self._once(key, today, make)
+        finally:
+            self._lock.acquire()
+
     def _prices(self, symbols: list[str]) -> dict[str, int]:
         out: dict[str, int] = {}
         for i in range(0, len(symbols), 20):
@@ -510,7 +524,10 @@ class DayTrader(AiTrader):
             self._record("", "read", f"Claude 선택 {len(picks)}종목" + (f": {why}" if why else "")
                          + (f" (비용 ${cost:.2f})" if cost else ""))
             return picks, why
-        got = self._once("claude", today, make)
+        got = self._once_unlocked("claude", today, make)
+        settings, error = account.load(self.name)
+        if error or not settings.on:            # switched off while Claude was thinking
+            return
         if isinstance(got, str):
             self._why[today] = got
             return

@@ -882,7 +882,6 @@ def app_run(port: Optional[int] = typer.Option(None, min=1, max=65535,
     """Serve the dashboard on 127.0.0.1. Normally one server carries both apps: the paper app
     at `/` and the real-order app at `/live/` (own password, PIN, ledger, limits, stop flag and
     engine; the AI paper accounts and the auto rules belong to the paper app only)."""
-    import threading
 
     import uvicorn
 

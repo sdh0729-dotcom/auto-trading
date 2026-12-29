@@ -83,7 +83,6 @@ def _start_ai(engine, stop_event):
     """{name: trader} of the AI paper accounts, one thread each (all off until the user
     switches them on), or None without a running engine. One that cannot start is left out:
     the app still runs."""
-    import threading
 
     if engine is None:
         return None

@@ -3,7 +3,6 @@ View only: it reads the ledgers and quotes the same way the [AI 모의] page doe
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Callable
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool

@@ -14,7 +14,7 @@ from autotrade.app.live.link import LinkFile
 from autotrade.app.paper import control
 from autotrade.app.paper.broker import BrokerError, _leg
 from autotrade.app.paper.ledger import Ledger, OrderRefused, ProtectionRecord, State, kst_day
-from autotrade.app.paper.types import ConditionalRequest, Leg, Order, OrderRequest
+from autotrade.app.paper.types import ConditionalRequest, Order, OrderRequest
 from autotrade.toss.auth import TossApiError
 from autotrade.toss.orders import OrderUnconfirmed, TossOrderClient
 

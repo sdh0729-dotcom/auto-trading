@@ -56,7 +56,6 @@ def replay(scores: pd.Series, panel, costs) -> dict[str, dict]:
 
 def section(today: date | None) -> str:
     """The text block for the weekly scorecard ('' never: it always says something)."""
-    from autotrade.config import load_lab
     from autotrade.data.store import load_panel
     from autotrade.flows import evaluate
 

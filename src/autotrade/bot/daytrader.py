@@ -25,7 +25,7 @@ from autotrade.app.paper.broker import PaperBroker
 from autotrade.app.paper.ledger import State, kst_day
 from autotrade.bot import account, daystrat, intraday, morning, premarket, refresh, surge
 from autotrade.bot.daystrat import NO_BUY_AFTER
-from autotrade.bot.trader import BUY_AFTER, AiTrader, _fills, _Wait
+from autotrade.bot.trader import BUY_AFTER, AiTrader, _Wait
 
 log = logging.getLogger(__name__)
 

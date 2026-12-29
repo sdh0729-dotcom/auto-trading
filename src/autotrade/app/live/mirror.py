@@ -25,6 +25,7 @@ from autotrade.data.store import app_dir
 
 MIRRORED = ("ai1", "ai4", "ai5")           # rule-based accounts only: Claude never reaches orders
 RETRYABLE = ("invalid-request",)           # a refusal that may pass (no quote, stale sync); others will not
+MAX_ATTEMPTS = 100                         # orders tried for one wish before it is given up
 BUY_WINDOW = timedelta(minutes=30)         # a buy is followed only this long after the AI made it
 log = logging.getLogger(__name__)
 
@@ -113,6 +114,7 @@ class Settings:
     owners: dict = field(default_factory=dict)       # symbol -> the AI accounts holding it
     qty: dict = field(default_factory=dict)          # symbol -> shares this feature bought
     base: dict = field(default_factory=dict)         # symbol -> shares held outside the mirror
+    done: dict = field(default_factory=dict)         # account -> seqs above the cursor handled
 
     @classmethod
     def off(cls) -> "Settings":
@@ -136,7 +138,9 @@ def _parse(body) -> Settings:
     base = {str(s): int(v) for s, v in body.get("base", {}).items()}
     if any(v < 0 for v in (*cursors.values(), *qty.values(), *base.values())):
         raise ValueError("negative")
-    return Settings(modes, cursors, owners, qty, base)
+    done = {a: tuple(sorted({int(v) for v in vs}))
+            for a, vs in body.get("done", {}).items() if a in MIRRORED}
+    return Settings(modes, cursors, owners, qty, base, done)
 
 
 def load(path: Path | str) -> tuple[Settings, str | None]:
@@ -159,7 +163,7 @@ def save(path: Path | str, settings: Settings) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     body = {"modes": settings.modes, "cursors": settings.cursors,
             "owners": {s: list(a) for s, a in settings.owners.items()}, "qty": settings.qty,
-            "base": settings.base}
+            "base": settings.base, "done": {a: list(v) for a, v in settings.done.items()}}
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")  # 0600
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -174,13 +178,15 @@ def save(path: Path | str, settings: Settings) -> None:
 
 def set_mode(settings: Settings, account: str, mode: str, tail: int) -> Settings:
     """The account in `mode`. Raising it (off -> watch -> live) starts it at the end of the AI
-    ledger (`tail`): only what the AI does from now on is followed."""
+    ledger (`tail`): only what the AI does from now on is followed. An account whose names are
+    still held keeps its place: the sells it has not made yet must not be jumped over."""
     if account not in MIRRORED:
         raise ValueError(f"{account}는 따라 할 수 없는 계좌입니다")
     if mode not in MODES:
         raise ValueError(f"모르는 모드입니다: {mode}")
     cursors = dict(settings.cursors)
-    if MODES.index(mode) > MODES.index(settings.modes.get(account, "off")):
+    holds = any(account in a for a in settings.owners.values())
+    if MODES.index(mode) > MODES.index(settings.modes.get(account, "off")) and not holds:
         cursors[account] = tail
     return replace(settings, modes={**settings.modes, account: mode}, cursors=cursors)
 
@@ -239,14 +245,26 @@ class AiMirror:
         self._failed: set[str] = set()
 
     def _read_snapshot(self):
-        """Total assets from the account overview; cash is the KRW buying power only (the
-        overview's cash adds converted dollars, which a won order cannot use)."""
+        """Total assets and cash in won. Only the holdings overview and the won buying power are
+        read (once each); dollar holdings are added at the exchange rate when it can be read,
+        and left out when it cannot, so a rate failure never stops a won buy."""
         from types import SimpleNamespace
 
         from autotrade.app import account
-        snap = account.fetch_snapshot(self.engine.client, kst_day(self.engine.clock()))
-        cash = account._read_cash(self.engine.client, "KRW")
-        return SimpleNamespace(total_krw=snap.total_krw, cash_krw=cash)
+        client = self.engine.client
+        overview = client.get_holdings()
+        currencies = {i["currency"] for i in overview["items"]}
+        value_krw, value_usd = account._by_currency(overview, "marketValue", currencies)
+        if value_krw is None:
+            raise ValueError("국내 평가금액을 읽을 수 없습니다")
+        cash = account._read_cash(client, "KRW")
+        total = value_krw + cash
+        if value_usd:
+            try:
+                total += value_usd * account._read_rate(client)
+            except Exception as e:
+                log.warning("ai mirror counted no dollar holdings: %s", type(e).__name__)
+        return SimpleNamespace(total_krw=total, cash_krw=cash)
 
     def settings(self) -> tuple[Settings, str | None]:
         return load(self.path)
@@ -292,45 +310,107 @@ class AiMirror:
         settings, error = load(self.path)
         if error or not self.engine.running:
             return
-        settings = self._reconcile(settings)
+        settings = self._stop_all(settings)
+        settings = self._reconcile(settings, self._unfinished(settings))
         for account in MIRRORED:
             mode = settings.modes.get(account, "off")
             holds = any(account in a for a in settings.owners.values())
             if mode == "off" and not holds:
                 continue
-            for fill in read_fills(self._ai_path(account), settings.cursors.get(account, 0),
-                                   account):
+            groups = self._groups(read_fills(self._ai_path(account),
+                                             settings.cursors.get(account, 0), account))
+            blocked: set[str] = set()                # names whose buy is not settled yet
+            for first, seqs in groups:
+                if set(seqs) <= set(settings.done.get(account, ())):
+                    continue
+                if first.side == "SELL" and first.symbol in blocked:
+                    continue                          # its buy comes first
                 if mode == "live":
-                    handled, settings = self._follow(settings, fill)
-                elif fill.side == "SELL" and account in settings.owners.get(fill.symbol, ()):
-                    handled, settings = self._follow_sell(settings, fill)   # never stranded
+                    handled, settings = self._follow(settings, first)
+                elif first.side == "SELL" and account in settings.owners.get(first.symbol, ()):
+                    handled, settings = self._follow_sell(settings, first)   # never stranded
                 elif mode == "watch":
-                    handled, settings = self._watch(settings, fill)
+                    handled, settings = self._watch(settings, first)
                 else:
                     handled = True
-                if not handled:
-                    break
-                settings = replace(settings, cursors={**settings.cursors, account: fill.seq})
+                if not handled:                       # one stuck fill never holds the others
+                    if first.side == "BUY":
+                        blocked.add(first.symbol)
+                    continue
+                settings = self._mark(settings, account, seqs, groups)
                 save(self.path, settings)
 
-    def _reconcile(self, settings: Settings) -> Settings:
-        """Shrink the book to what the real account still holds above the shares it held
-        itself: a protection, a rule or the user may have sold some or all of it."""
+    @staticmethod
+    def _groups(fills: list[Fill]) -> list[tuple[Fill, list[int]]]:
+        """Fills grouped by the AI order they belong to (one order may fill in parts): the first
+        fill stands for the order, `seqs` are all its fills' numbers."""
+        by_order: dict[str, tuple[Fill, list[int]]] = {}
+        for f in fills:
+            if f.order_id in by_order:
+                by_order[f.order_id][1].append(f.seq)
+            else:
+                by_order[f.order_id] = (f, [f.seq])
+        return list(by_order.values())
+
+    @staticmethod
+    def _mark(settings: Settings, account: str, seqs: list[int],
+              groups: list[tuple[Fill, list[int]]]) -> Settings:
+        """Note the handled fills; the cursor moves over every fill handled in an unbroken run."""
+        done = set(settings.done.get(account, ())) | set(seqs)
+        cursor = settings.cursors.get(account, 0)
+        for _, group_seqs in groups:
+            if not set(group_seqs) <= done:
+                break
+            cursor = max(cursor, *group_seqs)
+        done = {q for q in done if q > cursor}
+        return replace(settings, cursors={**settings.cursors, account: cursor},
+                       done={**settings.done, account: tuple(sorted(done))})
+
+    def _unfinished(self, settings: Settings) -> set[str]:
+        """Names with an AI fill not handled yet: the books of these are the follow's to settle."""
+        out: set[str] = set()
+        for account in MIRRORED:
+            done = set(settings.done.get(account, ()))
+            out |= {f.symbol for f in read_fills(self._ai_path(account),
+                                                  settings.cursors.get(account, 0), account)
+                    if f.seq not in done}
+        return out
+
+    def _stop_all(self, settings: Settings) -> Settings:
+        """The emergency stop switches every account off, so lifting it never restarts the
+        buying by itself. Names already held are still sold as the AI sells them."""
+        if not control.stop_active() or all(m == "off" for m in settings.modes.values()):
+            return settings
+        settings = replace(settings, modes={a: "off" for a in MIRRORED})
+        save(self.path, settings)
+        self._record("", "비상 정지로 따라하기를 모두 껐습니다. 이미 산 종목의 매도는 계속 따라 하고, "
+                     "다시 켜려면 직접 올려 주십시오")
+        return settings
+
+    def _reconcile(self, settings: Settings, skip: set[str] = frozenset()) -> Settings:
+        """Shrink the book to what the real account still holds. Shares missing from the real
+        account are taken from the user's own first (the mirror sells only by its own orders,
+        a whole position by a protection), then from the book. Names with an AI fill still
+        being followed are left to that follow."""
         sync = getattr(self.engine, "syncer", None)
         if not settings.qty or (sync is not None and not sync.fresh()):
             return settings
         state = self.engine.ledger.state()
         busy = {o.symbol for o in state.open_orders()}
-        qty, owners, base, changed = dict(settings.qty), dict(settings.owners), dict(settings.base), False
+        qty, owners, base, changed = (dict(settings.qty), dict(settings.owners),
+                                      dict(settings.base), False)
         for symbol, book in settings.qty.items():
-            if symbol in busy:
+            if symbol in busy or symbol in skip:
                 continue
-            ours = max(0, state.held(symbol) - settings.base.get(symbol, 0))
-            if ours >= book:
+            mine = settings.base.get(symbol, 0)
+            short = mine + book - state.held(symbol)
+            if short <= 0:
                 continue
             changed = True
-            if ours > 0:
-                qty[symbol] = ours
+            from_mine = min(short, mine)
+            left = book - (short - from_mine)
+            if left > 0:
+                qty[symbol], base[symbol] = left, mine - from_mine
                 continue
             self._record(symbol, "실계좌에서 이미 정리된 종목이라 따라하기 장부에서 뺐습니다")
             qty.pop(symbol), owners.pop(symbol, None), base.pop(symbol, None)
@@ -363,23 +443,34 @@ class AiMirror:
             return self._follow_buy(settings, fill)
         return self._follow_sell(settings, fill)
 
-    def _attempts(self, base_token: str) -> tuple[int, bool, str]:
+    def _attempts(self, base_token: str) -> tuple[int, bool, str, bool]:
         """What the tokens of one wish have come to: (shares filled so far, whether an order is
-        still open, the token the next attempt must use). Toss may reject an order after the
-        ledger wrote it, which uses its token up; an attempt that ended without a fill is
-        followed by a new token (`-1`, `-2`, ...), never by reusing the old one."""
+        still open, the token the next attempt must use, whether the attempts ran out). Toss may
+        reject an order after the ledger wrote it, which uses its token up; an attempt that ended
+        without a fill is followed by a new token (`-1`, `-2`, ...), never by reusing the old."""
         state = self.engine.ledger.state()
         filled = 0
-        for k in range(100):
+        for k in range(MAX_ATTEMPTS):
             token = base_token if k == 0 else f"{base_token}-{k}"
             oid = state.used_tokens.get(client_order_id_for(token))
             if oid is None:
-                return filled, False, token
+                return filled, False, token, False
             order = state.orders.get(oid)
             if order is None or order.is_open:
-                return filled, True, token
+                return filled, True, token, False
             filled += int(order.filled_quantity or 0)
-        return filled, True, base_token
+        return filled, False, base_token, True
+
+    def _alert(self, text: str) -> None:
+        """A line in the ledger's incidents, once per text (the screen shows incidents)."""
+        if text in self._failed:
+            return
+        self._failed.add(text)
+        try:
+            self.engine.ledger.append({"type": "incident", "kind": "engine_error",
+                                       "detail": f"AI 따라하기: {text}"[:300]})
+        except Exception as again:
+            log.warning("ai mirror could not record an incident: %s", type(again).__name__)
 
     def _too_late(self, fill: Fill) -> bool:
         """A buy is worth following only shortly after the AI made it, and on the same day."""
@@ -393,11 +484,18 @@ class AiMirror:
     def _follow_buy(self, settings: Settings, fill: Fill) -> tuple[bool, Settings]:
         symbol, now = fill.symbol, self.engine.clock()
         base_token = f"auto-mirror-buy-{fill.account}-{fill.order_id}"
-        filled, waiting, token = self._attempts(base_token)
+        filled, waiting, token, exhausted = self._attempts(base_token)
         if waiting:                                         # sent, not settled yet
             return False, settings
         if filled:                                          # what really filled, not what was asked
+            self._record(symbol, f"{fill.account}를 따라 산 {filled}주가 체결된 것을 확인했습니다")
             return True, self._bought(settings, fill, filled)
+        if exhausted:
+            text = (f"{fill.account}가 산 {symbol}을 {MAX_ATTEMPTS}번 시도해도 사지 못해 그만두었습니다. "
+                    "토스 앱에서 확인해 주십시오")
+            self._record(symbol, text)
+            self._alert(text)
+            return True, settings
         if settings.owners.get(symbol):
             owners = tuple(dict.fromkeys((*settings.owners[symbol], fill.account)))
             self._record(symbol, f"{fill.account}도 샀지만 이미 따라 산 종목이라 다시 사지 않습니다")
@@ -439,7 +537,7 @@ class AiMirror:
         limits = derived_limits(total, one_share=cost(1, price) if qty == 1 else 0)
         self._write_down(client_order_id_for(token))        # before it is sent
         result = self.engine.request_buy(symbol, qty, "MARKET", None, token, limits=limits)
-        filled, waiting, _ = self._attempts(base_token)
+        filled, waiting, _, _ = self._attempts(base_token)
         if waiting:
             self._record(symbol, f"{fill.account}를 따라 {qty}주 시장가 매수를 접수했습니다. "
                          "체결을 확인하는 중입니다")
@@ -466,6 +564,9 @@ class AiMirror:
                        base={**settings.base, symbol: outside})
 
     def _follow_sell(self, settings: Settings, fill: Fill) -> tuple[bool, Settings]:
+        """Sell what the mirror holds of the name, whatever earlier attempts did: the amount is
+        always the shares the real account holds above the user's own (never more than the
+        book), so a partial fill is simply followed by another sell for the rest."""
         symbol, now = fill.symbol, self.engine.clock()
         book = settings.qty.get(symbol, 0)
         if book <= 0:                                       # never bought by the mirror
@@ -475,30 +576,40 @@ class AiMirror:
             self._record(symbol, f"{', '.join(others)}가 아직 갖고 있어 팔지 않습니다")
             return True, replace(settings, owners={**settings.owners, symbol: others})
         base_token = f"auto-mirror-sell-{fill.account}-{symbol}-{fill.order_id}"
-        sold, waiting, token = self._attempts(base_token)
+        sold, waiting, token, exhausted = self._attempts(base_token)
         if waiting:
-            return False, settings
-        remaining = book - sold
-        if remaining <= 0:
-            return True, self._cleared(settings, symbol)
-        if now < self._retry.get(base_token, now) or self.engine.session.phase(now) != "continuous":
             return False, settings
         state = self.engine.ledger.state()
-        if any(o.symbol == symbol for o in state.open_orders("BUY")):
-            return False, settings                          # the buy it follows is not settled
-        qty = min(remaining, max(0, state.held(symbol) - settings.base.get(symbol, 0)))
-        if qty < 1:
-            self._record(symbol, "이미 실계좌에 없어 팔지 않습니다(장부만 정리했습니다)")
+        ours = max(0, state.held(symbol) - settings.base.get(symbol, 0))
+        if ours < 1:
+            if sold:
+                self._record(symbol, f"{fill.account}를 따라 판 {sold}주가 체결되어 모두 정리했습니다")
+            else:
+                self._record(symbol, "이미 실계좌에 없어 팔지 않습니다(장부만 정리했습니다)")
             return True, self._cleared(settings, symbol)
+        if exhausted:
+            self._alert(f"{symbol} 매도를 {MAX_ATTEMPTS}번 시도해도 팔지 못했습니다. "
+                        "토스 앱에서 직접 확인해 주십시오")
+            return False, settings
+        if now < self._retry.get(base_token, now) or self.engine.session.phase(now) != "continuous":
+            return False, settings
+        if (any(o.symbol == symbol for o in state.open_orders("BUY"))
+                or state.open_sell_quantity(symbol) > 0):
+            return False, settings                          # an order of this name is not settled
+        qty = min(book, ours)
         self._write_down(client_order_id_for(token))
         result = self.engine.request_sell(symbol, qty, "MARKET", None, token)
-        sold, waiting, _ = self._attempts(base_token)
+        sold, waiting, _, _ = self._attempts(base_token)
         if waiting:
             return False, settings
-        if sold >= book:
+        if max(0, self.engine.ledger.state().held(symbol) - settings.base.get(symbol, 0)) < 1:
             self._retry.pop(base_token, None)
-            self._record(symbol, f"{fill.account}를 따라 {sold}주 시장가 매도: {result.message}")
+            self._record(symbol, f"{fill.account}를 따라 {sold or qty}주 시장가 매도: {result.message}")
             return True, self._cleared(settings, symbol)
+        code = getattr(result, "code", None)
+        if not getattr(result, "ok", True) or code:
+            if code not in RETRYABLE and code is not None:
+                self._alert(f"{symbol} 매도가 거절되었습니다({code}): {result.message}")
         self._retry[base_token] = now + RETRY_AFTER
         self._record(symbol, f"팔지 못했습니다(다시 시도합니다): {result.message}")
         return False, settings

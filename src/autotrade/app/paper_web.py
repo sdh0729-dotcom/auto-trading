@@ -215,7 +215,9 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
                 "ready": buyer is not None}
 
     def switch_buying_off() -> None:
-        for name in ai_account.ACCOUNTS:
+        # The AI accounts are paper accounts shared by both apps: only the paper app's stop
+        # switches them off (a stop of the real-money app must not end the paper study).
+        for name in (ai_account.ACCOUNTS if app_mode() != "live" else ()):
             try:
                 runner = (getattr(app.state, "ai", None) or {}).get(name)
                 if runner is not None:

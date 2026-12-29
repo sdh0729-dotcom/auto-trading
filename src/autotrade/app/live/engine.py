@@ -405,7 +405,24 @@ class LiveEngine(Engine):
             return Result(False, FIRST_ORDER_ONE, code="account-restricted")
         if not self.syncer.fresh():
             return Result(False, STALE_SYNC, code="invalid-request")
+        refusal = self._short_of_cash(symbol, qty, order_type, price)
+        if refusal:
+            return Result(False, refusal, code="invalid-request")
         return super().request_buy(symbol, qty, order_type, price, token, **kw)
+
+    def _short_of_cash(self, symbol, qty, order_type, price) -> str | None:
+        """Why Toss would refuse for lack of money, decided here so no order and no token is
+        spent: the real KRW buying power against the order's cost (a market order uses the
+        last price we know). Unreadable buying power refuses too."""
+        unit = price if order_type == "LIMIT" else (self._quotes.get(symbol) or (None,))[0]
+        try:
+            power = Decimal(str(self.client.get_buying_power("KRW")))
+        except Exception as e:
+            return f"주문가능금액을 확인할 수 없어 매수를 막았습니다({type(e).__name__})"
+        if unit is not None and Decimal(unit) * qty > power:
+            return (f"주문가능금액 {int(power):,}원이 주문 금액 {int(Decimal(unit) * qty):,}원보다 "
+                    "적어 매수를 막았습니다")
+        return None
 
     def _first_order_check(self) -> None:
         """The 1-share limit ends once a real buy filled and its protection is registered."""

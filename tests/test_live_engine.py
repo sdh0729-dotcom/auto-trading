@@ -172,6 +172,11 @@ from autotrade.app.paper.market import KrSession  # noqa: E402
 
 
 class Client:
+    power = "100000000"
+
+    def get_buying_power(self, currency):
+        return self.power
+
     def get_warnings(self, symbol):
         return []
 
@@ -667,3 +672,29 @@ def test_live_messages_never_call_the_ledger_paper(tmp_path, monkeypatch):
     from autotrade.app.live.engine import LiveEngine
     from autotrade.app.paper.engine import Engine
     assert LiveEngine.LABEL == "실전" and Engine.LABEL == "모의"
+
+
+def test_a_buy_larger_than_the_real_buying_power_is_refused_before_anything_is_sent(
+        tmp_path, monkeypatch):
+    e, syncer, orders = engine(tmp_path, monkeypatch)
+    e.acquire()
+    syncer.sync_once()
+    live_settings.set_enabled(True)
+    live_settings.mark_first_order_done()
+    e.client.power = "50000"
+    r = e.request_buy("005930", 1, "LIMIT", 70000, "tok1")
+    assert not r.ok and "주문가능금액" in r.message and orders.calls == []
+
+
+def test_unreadable_buying_power_refuses_the_buy(tmp_path, monkeypatch):
+    e, syncer, orders = engine(tmp_path, monkeypatch)
+    e.acquire()
+    syncer.sync_once()
+    live_settings.set_enabled(True)
+    live_settings.mark_first_order_done()
+
+    def boom(c):
+        raise RuntimeError("down")
+    e.client.get_buying_power = boom
+    r = e.request_buy("005930", 1, "LIMIT", 70000, "tok1")
+    assert not r.ok and "확인할 수 없어" in r.message

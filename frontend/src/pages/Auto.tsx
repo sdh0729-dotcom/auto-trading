@@ -20,6 +20,57 @@ function Check({ checked, onChange, children, disabled }: { checked: boolean; on
 }
 const Note = ({ children }: { children: React.ReactNode }) => <Text type="supporting" color="secondary">{children}</Text>
 
+const MIRROR_NAMES: Record<string, string> = { ai1: 'AI-1 (모델)', ai4: 'AI-4 (거래량 급증)', ai5: 'AI-5 (모델+손절)' }
+const MIRROR_MODES: [string, string][] = [['off', '끔'], ['watch', '지켜보기 (주문 없이 기록만)'], ['live', '실제 주문']]
+
+/** Live only: the real account follows what an AI paper account buys and sells. */
+function Mirror({ pin }: { pin: string }) {
+  const [d, setD] = useState<V>(null)
+  const [pick, setPick] = useState<Record<string, string>>({})
+  const [msg, setMsg] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const [busy, setBusy] = useState('')
+  const load = () => apiGet('/api/live/mirror').then((r) => {
+    setD(r.body)
+    setPick(Object.fromEntries(Object.entries(r.body?.accounts ?? {}).map(([a, x]) => [a, (x as V).mode])))
+  })
+  useEffect(() => { load() }, [])
+  const apply = async (account: string) => {
+    setBusy(account); setMsg(null); setNote(null)
+    const r = await apiPost('/api/live/mirror', { account, mode: pick[account], pin: pin || undefined })
+    setBusy('')
+    if (r.body?.ok) { setNote(r.body.note ?? null); await load() } else setMsg(r.body?.error ?? '바꾸지 못했습니다')
+  }
+  return (
+    <Stack gap={2} className="panel">
+      <Heading level={3}>AI 따라하기</Heading>
+      <Note>AI 모의 계좌가 사고판 것을 실계좌에서도 똑같이 합니다. 한 종목에 쓰는 돈은 실계좌 총자산의 10%이고, 한도는 총자산에서 자동으로 정해집니다. 켠 뒤에 AI가 하는 거래만 따라 하고, 이미 가진 종목은 따라 사지 않습니다. 실계좌에 산 종목만 팔며, 직접 산 종목은 건드리지 않습니다. 실제 돈이 사람이 보지 않는 동안 움직이고, 모의와 체결가가 다를 수 있습니다. 비상 정지 중에는 따라 사지 않습니다. 실제 주문으로 켜려면 위 PIN 칸에 PIN을 넣으십시오.</Note>
+      {msg && <Banner status="error" title={msg} />}
+      {note && <Banner status="warning" title={note} />}
+      {d && !d.available && <Banner status="warning" title={d.error} />}
+      {d?.available && d.live_trading_on === false && <Banner status="warning" title="실전 매매 스위치가 꺼져 있습니다. 실제 주문으로 해도 그 스위치를 켜기 전에는 주문이 나가지 않습니다." />}
+      {d?.error && d.available && <Banner status="error" title={d.error} />}
+      {d?.available && Object.keys(d.accounts).map((a) => (
+        <Stack key={a} direction="horizontal" gap={2} align="center">
+          <Text><b>{MIRROR_NAMES[a] ?? a}</b></Text>
+          <select style={{ ...field, width: 'auto' }} value={pick[a] ?? 'off'} onChange={(e) => setPick({ ...pick, [a]: e.target.value })} aria-label={`${a} 따라하기`}>
+            {MIRROR_MODES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+          </select>
+          <Button label="적용" size="sm" isLoading={busy === a} isDisabled={pick[a] === d.accounts[a].mode} onClick={() => apply(a)} />
+          <Text color="secondary">지금: {MIRROR_MODES.find(([k]) => k === d.accounts[a].mode)?.[1]}</Text>
+        </Stack>
+      ))}
+      {d?.available && (
+        <Table data={(d.records as V[]).map((r, i) => ({ ...r, id: String(i) }))} idKey="id" density="compact"
+          emptyState={<Text color="secondary">아직 기록이 없습니다</Text>}
+          columns={[{ key: 't', header: '시각', renderCell: (r: V) => <Text>{kst(r.at)}</Text> },
+                    { key: 's', header: '종목', renderCell: (r: V) => <Text>{r.symbol || '-'}</Text> },
+                    { key: 'x', header: '내용', renderCell: (r: V) => <Text>{r.text}</Text> }]} />
+      )}
+    </Stack>
+  )
+}
+
 /** Live only: shares bought in the Toss app are not in the ledger, so no rule sees them until the user adopts them. */
 function Adopt({ pin, reload }: { pin: string; reload: () => void }) {
   const [rows, setRows] = useState<V[] | null>(null)
@@ -309,6 +360,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
       {v.note && <Banner status="error" title={v.note} />}
       {v.ledger_error && <Banner status="error" title={v.ledger_error} />}
       {live && <Adopt pin={pin} reload={load} />}
+      {live && <Mirror pin={pin} />}
       {live && <UsProtect pin={pin} />}
       <SellRules v={v} off={off('autosell')} flash={flash} reload={reloadWith('sell')} askConfirm={setConfirm} />
       <Log title="자동 매도 기록" rows={v.autosell.records} empty="자동 매도 기록이 없습니다" />

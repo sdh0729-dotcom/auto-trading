@@ -206,3 +206,24 @@ def test_us_cancel_needs_the_pin_and_a_toss_error_is_a_clear_refusal(client):
 def test_both_apps_share_one_pin_guard(client):
     from autotrade.app import live_web  # noqa: F401
     assert client.app.state.pin_guard is not None
+
+
+def test_health_without_an_engine_says_so(client):
+    d = client.get("/api/live/health").json()
+    assert d["ok"] is True and d["engine"] is False and d["problems"]
+
+
+def test_health_reports_the_sync_and_waiting_orders(client):
+    from datetime import datetime
+    syncer = with_engine(client)
+    syncer.problem, syncer.last_ok = "토스가 응답하지 않습니다", datetime(2026, 12, 29, 10, 0)
+
+    class Link:
+        def find(self, kind, **match):
+            return [("o1", {"state": match["state"]})] if kind == "orders" else []
+    client.app.state.engine.link = Link()
+    d = client.get("/api/live/health").json()
+    assert d["engine"] is True and d["fresh"] is True and d["sync_problem"] == syncer.problem
+    assert d["waiting"] == {"orders_unknown": 1, "orders_sending": 1,
+                            "protections_unknown": 0, "protections_sending": 0}
+    assert any("동기화" in p for p in d["problems"])

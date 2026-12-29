@@ -61,6 +61,44 @@ def register(app: FastAPI) -> None:
                 "stop": str(stop * 100), "take": str(take * 100), "rates_error": unusable,
                 "stopped": control.stop_active()}
 
+    @app.get("/api/live/health")
+    def health():
+        """One look at whether the live side is working: the sync with Toss, orders whose
+        answer never came, the stop flag, the AI follower. Reads only."""
+        engine = getattr(app.state, "engine", None)
+        out: dict = {"ok": True, "engine": engine is not None, "stopped": control.stop_active(),
+                     "problems": []}
+        if engine is None:
+            out["problems"].append("실전 엔진이 없습니다")
+            return out
+        syncer = engine.syncer
+        out["fresh"] = syncer.fresh()
+        out["sync_problem"] = getattr(syncer, "problem", None)
+        last = getattr(syncer, "last_ok", None)
+        out["last_ok"] = last.isoformat() if last else None
+        link = getattr(engine, "link", None)
+        waiting = {}
+        for kind in ("orders", "protections"):
+            for state in ("unknown", "sending"):
+                waiting[f"{kind}_{state}"] = len(link.find(kind, state=state)) if link else 0
+        out["waiting"] = waiting
+        if out["sync_problem"]:
+            out["problems"].append(f"토스 동기화 문제: {out['sync_problem']}")
+        elif not out["fresh"]:
+            out["problems"].append("토스 동기화가 오래됐습니다")
+        if waiting["orders_unknown"] or waiting["protections_unknown"]:
+            out["problems"].append("응답을 못 받은 주문이 있습니다")
+        if out["stopped"]:
+            out["problems"].append("비상 정지가 켜져 있습니다")
+        m = getattr(app.state, "mirror", None)
+        if m is not None:
+            current, why = m.settings()
+            out["mirror"] = {"error": why, "cursors": dict(getattr(current, "cursors", {}) or {}),
+                             "modes": dict(current.modes)}
+            if why:
+                out["problems"].append(f"AI 따라하기 설정 문제: {why}")
+        return out
+
     def settings_limits_exist() -> bool:
         from autotrade.app.paper.limits import limits_path
         return limits_path().exists()

@@ -44,7 +44,7 @@ function Mirror({ pin }: { pin: string }) {
   return (
     <Stack gap={2} className="panel">
       <Heading level={3}>AI 따라하기</Heading>
-      <Note>AI 모의 계좌가 사고판 것을 실계좌에서도 똑같이 합니다. 한 종목에 쓰는 돈은 실계좌 총자산의 10%이고, 한도는 총자산에서 자동으로 정해집니다. 켠 뒤에 AI가 하는 거래만 따라 하고, 이미 가진 종목은 따라 사지 않습니다. 실계좌에 산 종목만 팔며, 직접 산 종목은 건드리지 않습니다. 실제 돈이 사람이 보지 않는 동안 움직이고, 모의와 체결가가 다를 수 있습니다. 비상 정지 중에는 따라 사지 않습니다. 실제 주문으로 켜려면 위 PIN 칸에 PIN을 넣으십시오.</Note>
+      <Note>AI 모의 계좌가 사고판 것을 실계좌에서도 똑같이 합니다. 한 종목에 쓰는 돈은 실계좌 총자산의 10%이고, 한도는 총자산에서 자동으로 정해집니다. 켠 뒤에 AI가 하는 거래만 따라 하고, 이미 가진 종목은 따라 사지 않습니다. 실계좌에 산 종목만 팔며, 직접 산 종목은 건드리지 않습니다. 실제 돈이 사람이 보지 않는 동안 움직이고, 모의와 체결가가 다를 수 있습니다. 비상 정지 중에는 따라 사지 않습니다. 끄거나 지켜보기로 바꿔도 이미 따라 산 종목은 AI가 팔 때 계속 따라 팝니다(새로 사지는 않습니다). 실제 주문으로 켜려면 위 PIN 칸에 PIN을 넣으십시오.</Note>
       {msg && <Banner status="error" title={msg} />}
       {note && <Banner status="warning" title={note} />}
       {d && !d.available && <Banner status="warning" title={d.error} />}
@@ -60,6 +60,12 @@ function Mirror({ pin }: { pin: string }) {
           <Text color="secondary">지금: {MIRROR_MODES.find(([k]) => k === d.accounts[a].mode)?.[1]}</Text>
         </Stack>
       ))}
+      {d?.available && d.holdings.length > 0 && (
+        <Table data={(d.holdings as V[]).map((r) => ({ ...r, id: r.symbol }))} idKey="id" density="compact"
+          columns={[{ key: 's', header: '따라 산 종목', renderCell: (r: V) => <Text>{r.symbol}</Text> },
+                    { key: 'q', header: '수량', align: 'end', renderCell: (r: V) => <Text>{r.qty}주</Text> },
+                    { key: 'o', header: '산 AI', renderCell: (r: V) => <Text>{(r.owners as string[]).join(', ')}</Text> }]} />
+      )}
       {d?.available && (
         <Table data={(d.records as V[]).map((r, i) => ({ ...r, id: String(i) }))} idKey="id" density="compact"
           emptyState={<Text color="secondary">아직 기록이 없습니다</Text>}

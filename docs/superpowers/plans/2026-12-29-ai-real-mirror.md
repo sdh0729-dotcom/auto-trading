@@ -20,6 +20,7 @@
 - 켠(live로 올린) 시점 이후의 AI 체결만 따른다. 이미 있던 보유는 따라 사지 않는다.
 - 한 종목 매수액 = `min(실계좌 총자산 × 10%, 실전 1회 한도, 매수 가능 현금)`, 최소 1주. 1주 값이 매수액을 넘어도 현금이 1주 이상이면 1주를 산다. 현금이 1주에도 모자라면 건너뛰고 기록한다.
 - 같은 종목을 둘 이상의 AI가 샀으면 실계좌는 한 번만 사고, 그 종목을 가진 AI가 모두 판 뒤에 판다. 팔 수량은 `min(이 기능이 산 수량, 실제 보유)`.
+- **(사용자 결정 2026-12-29)** 따라 하기 주문(토큰 `auto-mirror-`)은 ① 첫 실주문 1주 조건을 건너뛰고, ② `limits.json` 없이도 나가며, 대신 스냅샷 총자산 T에서 계산한 한도를 쓴다: `per_order=T//10, total_invested=T, daily_buys=T, max_positions=10, daily_loss=T//5`. 실전 매매 스위치(`enabled`)·비상 정지·60초 신선도·유의 종목 검사는 그대로다. 사용자가 직접 내는 주문의 한도는 바뀌지 않는다.
 - 비밀값을 출력·로그에 쓰지 않는다. `data/`의 토스 시세는 커밋하지 않는다. 커밋은 로컬, push는 사용자가 허락할 때만.
 - 커밋 문구 끝: `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`
 - 앱 재시작은 장 마감(평일 15:30) 이후에만(`launchctl kickstart -k gui/$(id -u)/com.autotrade.app`).
@@ -107,8 +108,8 @@
 ### Task 3: AiMirror — 따라 사기·따라 팔기
 
 **Files:**
-- Modify: `src/autotrade/app/live/mirror.py`
-- Test: `tests/test_live_mirror.py`
+- Modify: `src/autotrade/app/live/mirror.py`, `src/autotrade/app/paper/engine.py`(`request_buy`에 `limits: Limits | None = None` 키워드 추가: 주어지면 `self._limits_loader()` 대신 사용), `src/autotrade/app/live/engine.py`(`request_buy`: 토큰이 `auto-mirror-`로 시작하면 첫 실주문 조건 둘을 건너뛴다)
+- Test: `tests/test_live_mirror.py`, `tests/test_live_engine.py`
 
 **Interfaces:**
 - Consumes: Task 1·2의 모든 것; `autotrade.app.paper.auto.RecordLog`, `RETRY_AFTER`; `autotrade.app.paper.ledger.client_order_id_for`, `kst_day`; `autotrade.app.paper import control`; `autotrade.app.account.fetch_snapshot` (`total_krw`, `cash_krw`, 둘 다 `Decimal | None`); 엔진의 `request_buy(symbol, qty, "MARKET", None, token)`, `request_sell(symbol, qty, "MARKET", None, token)`, `engine.ledger.state().held(symbol)`, `engine.session.phase(now)`, `engine.clock()`, `engine._rates`(수량 계산의 비용), `engine.client.get_prices`.
@@ -122,6 +123,7 @@
 - AI **매도** 체결: 소유자에서 그 계좌를 뺀다. 소유자가 비었고 `qty[symbol] > 0`이면 `min(qty, 실제 보유)`를 판다(0이면 판 것이 없다고 기록하고 장부만 정리). 장중이 아니거나 일시 실패면 같은 체결에서 멈추고 다음 `step`에 다시 시도한다(매도는 포기하지 않는다). 이 기능이 산 적 없는 종목(`qty`에 없음)은 아무 일도 하지 않는다.
 - 처리가 끝난 체결마다 커서를 그 `seq`로 옮기고 저장한다.
 
+- [ ] **Step 0 (엔진 두 곳, 시험 먼저):** `test_live_engine.py`에 `test_mirror_token_skips_the_first_order_rules`(첫 실주문 전에도 `auto-mirror-` 토큰의 매수는 거절되지 않고, 일반 `auto-` 토큰은 여전히 거절됨), `test_request_buy_uses_the_limits_it_is_given`(limits.json이 없어도 `limits=`를 주면 한도 안에서 주문되고, 주지 않으면 기존대로 거절)를 쓰고 실패를 확인한 뒤 위 두 변경을 구현한다.
 - [ ] **Step 1: Write the failing tests** (가짜 엔진·가짜 AI 장부 파일·가짜 스냅샷을 쓴다; `tests/test_paper_auto_buy.py`의 가짜 엔진 패턴을 따른다)
   - `test_a_buy_after_switching_on_is_followed_with_ten_percent_of_total`: 총자산 1,000,000(10%=100,000), 현금 500,000, 1회 한도 50,000이면 매수액은 50,000(한도가 가장 작음). 가격 5,000원 종목의 수량은 비용 포함 50,000 이하인 최대 수량(가짜 비용은 0으로 두면 10주) → 매수 수량·`owners`·`qty` 확인.
   - `test_holdings_from_before_switching_on_are_not_followed_and_their_sale_is_ignored`
@@ -133,6 +135,7 @@
   - `test_emergency_stop_blocks_buys_but_not_sells`
   - `test_watch_mode_records_without_ordering`
   - `test_off_mode_does_nothing`
+  - `test_mirror_buys_pass_limits_derived_from_the_total_to_the_engine`: 총자산 1,000,000이면 `request_buy`가 `Limits(per_order=100_000, total_invested=1_000_000, daily_buys=1_000_000, max_positions=10, daily_loss=200_000)`로 불린다.
   - `test_a_buy_that_could_not_be_sent_today_is_dropped_the_next_day_but_a_sell_keeps_retrying`
 - [ ] **Step 2: Run to verify they fail** — `uv run pytest tests/test_live_mirror.py -q` → FAIL (`AiMirror` missing)
 - [ ] **Step 3: Implement `AiMirror`** following the rules above, modeled on `AutoBuyer` (lock, `step`/`_step`/`_error`, `run` loop with `engine.interval()`).

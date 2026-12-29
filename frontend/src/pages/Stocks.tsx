@@ -49,7 +49,7 @@ function Search({ rank, board, q }: { rank: string; board: string; q: string }) 
           <Button label="검색" type="submit" variant="primary" />
         </Stack>
       </form>
-      {failed && <Banner status="error" title="서버에 연결하지 못했습니다" />}
+      {failed && <Banner role="alert" status="error" title="서버에 연결하지 못했습니다" />}
       {!data ? <Text color="secondary">불러오는 중입니다</Text> : (
         <>
           <Stack direction="horizontal" gap={5} wrap="wrap">
@@ -113,13 +113,13 @@ function Lists({ list }: { list: 'watchlist' | 'basket' }) {
   const { data, failed, reload } = useJson<{ rows: ListRow[] | null; limit: number; note?: string }>(`/api/${list}`)
   const [err, setErr] = useState<string | null>(null)
   const remove = async (symbol: string) => { setErr(null); const why = await changeList(list, symbol, 'remove'); if (why) setErr(why); else reload() }
-  if (failed) return <Banner status="error" title="서버에 연결하지 못했습니다" />
+  if (failed) return <Banner role="alert" status="error" title="서버에 연결하지 못했습니다" />
   if (!data) return <Text color="secondary">불러오는 중입니다</Text>
   const title = list === 'watchlist' ? '관심 종목' : '자동 매수 바구니'
   return (
     <Stack gap={3}>
       <Heading level={2}>{title}{data.rows ? ` (${data.rows.length})` : ''}</Heading>
-      {err && <Banner status="error" title={err} />}
+      {err && <Banner role="alert" status="error" title={err} />}
       {data.rows === null ? <Text color="secondary">확인 불가: 목록 파일을 읽지 못했습니다</Text> : (
         <Table data={data.rows} idKey="symbol" density="compact"
           emptyState={<Text color="secondary">담은 종목이 없습니다. 종목 화면에서 담아 주십시오.</Text>}
@@ -140,7 +140,7 @@ function Board() {
     rows: (ListRow & { source: string; failed: boolean; reading: Reading | null })[]
     counts: Record<string, number>; warning: string; note: string; cap: number
   }>('/api/signals')
-  if (failed) return <Banner status="error" title="서버에 연결하지 못했습니다" />
+  if (failed) return <Banner role="alert" status="error" title="서버에 연결하지 못했습니다" />
   if (!data) return <Text color="secondary">불러오는 중입니다 (종목마다 일봉을 받아 시간이 걸릴 수 있습니다)</Text>
   return (
     <Stack gap={3}>

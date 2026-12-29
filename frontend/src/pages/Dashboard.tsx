@@ -7,7 +7,7 @@ import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
 import { Text } from '@astryxdesign/core/Text'
 import { getDashboard, type Account, type Dashboard as Data } from '../api'
-import { pct, signedWon, tone, won } from '../format'
+import { DOWN, UP, pct, signedWon, tone, won } from '../format'
 import LineChart from './LineChart'
 
 const COLORS = ['#2563eb', '#16a34a', '#d97706', '#7c3aed', '#0891b2']
@@ -44,6 +44,9 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
     return <Stack className="pg"><Heading level={1}>성적</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
   }
 
+  if (accounts.length === 0) {
+    return <Stack className="pg"><Heading level={1}>성적</Heading><Text color="secondary">표시할 AI 계좌가 없습니다</Text></Stack>
+  }
   const started = accounts.filter((a) => a.curve.length > 0)
   const priced = accounts.every((a) => a.value != null)   // a missing quote must not look like a loss
   const total = accounts.reduce((s, a) => s + (a.value ?? 0), 0)
@@ -146,7 +149,7 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
             { key: 'acct', header: '계좌', renderCell: (t) => <Text>{t.acct}</Text> },
             { key: 'name', header: '종목', renderCell: (t) => <Text>{t.name}</Text> },
             { key: 'side', header: '구분', renderCell: (t) =>
-              <span style={{ color: t.side === 'BUY' ? '#e5484d' : '#3b6fd8' }}>{t.side === 'BUY' ? '매수' : '매도'}</span> },
+              <span style={{ color: t.side === 'BUY' ? UP : DOWN }}>{t.side === 'BUY' ? '매수' : '매도'}</span> },
             { key: 'qty', header: '수량', align: 'end', renderCell: (t) => <Text>{t.quantity.toLocaleString('ko-KR')}</Text> },
             { key: 'price', header: '가격', align: 'end', renderCell: (t) => <Text>{won(t.price)}</Text> },
           ]}

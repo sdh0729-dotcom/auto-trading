@@ -3,7 +3,7 @@ import { DOWN, UP } from '../format'
 
 export type Series = { key: string; label: string; color: string; points: { d: string; v: number }[] }
 
-const GRID = '#e6e9ef', AXIS = '#7a8394'
+const GRID = '#e6e9ef', AXIS = '#5b6475'
 
 /** A "nice" step (1, 2, 2.5, 5 x 10^n) so the y axis reads 0%, 1%, 2% instead of 0.83%. */
 function niceStep(raw: number) {
@@ -74,7 +74,7 @@ export default function LineChart({ series }: { series: Series[] }) {
   return (
     <div ref={box} style={{ width: '100%' }}>
       <div style={{ position: 'relative', touchAction: 'pan-y' }}>
-        <svg width={w} height={H} role="img" aria-label="계좌별 수익률 추이" style={{ display: 'block' }}
+        <svg width={w} height={H} role="img" aria-label={`계좌별 수익률 추이 (${days[0]} ~ ${days[days.length - 1]}): ${rebased.map((s) => `${s.label} ${sign(s.pts[s.pts.length - 1].v)}`).join(', ')}`} style={{ display: 'block' }}
           onPointerLeave={() => setHover(null)}
           onPointerMove={(e) => move(e.clientX, e.currentTarget)}
           onPointerDown={(e) => move(e.clientX, e.currentTarget)}>

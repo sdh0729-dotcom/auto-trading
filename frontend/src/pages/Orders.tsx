@@ -24,7 +24,9 @@ function Result({ handle }: { handle: string }) {
   useEffect(() => {
     let live = true, timer = 0
     const load = async () => {
-      const r = await apiGet(`/api/orders/result/${encodeURIComponent(handle)}`)
+      let r: Awaited<ReturnType<typeof apiGet>>
+      try { r = await apiGet(`/api/orders/result/${encodeURIComponent(handle)}`) }
+      catch { if (live) timer = window.setTimeout(load, 5000); return }   // network blip: keep looking
       if (!live) return
       setV(r.body)
       if (r.body?.refresh) timer = window.setTimeout(load, 3000)   // still running: look again
@@ -37,7 +39,7 @@ function Result({ handle }: { handle: string }) {
   return (
     <div className="panel"><Stack gap={3}>
       <Heading level={2}>주문 결과</Heading>
-      <Banner status={v.ok ? 'success' : 'error'} title={v.text} />
+      <Banner role={v.ok ? 'status' : 'alert'} status={v.ok ? 'success' : 'error'} title={v.text} />
       {d && (
         <>
           <Text weight="semibold">{v.stock_name} <Text color="secondary">{d.symbol}</Text></Text>
@@ -59,8 +61,8 @@ function Picker({ v, q, setQ }: { v: V; q: string; setQ: (s: string) => void }) 
   return (
     <Stack gap={4} className="panel">
       <Heading level={2}>어떤 종목을 살까요?</Heading>
-      {v.unknown_symbol && <Banner status="error" title="종목을 찾을 수 없습니다. 이름이나 코드로 다시 찾아 주십시오" />}
-      {v.stock?.delisted && <Banner status="error" title="상장폐지된 종목은 주문할 수 없습니다" />}
+      {v.unknown_symbol && <Banner role="alert" status="error" title="종목을 찾을 수 없습니다. 이름이나 코드로 다시 찾아 주십시오" />}
+      {v.stock?.delisted && <Banner role="alert" status="error" title="상장폐지된 종목은 주문할 수 없습니다" />}
       <form onSubmit={(e) => { e.preventDefault(); setQ(text.trim()) }}>
         <Stack direction="horizontal" gap={2}>
           <input style={{ ...field, flex: 1 }} value={text} onChange={(e) => setText(e.target.value)} maxLength={20}
@@ -102,12 +104,16 @@ function Form({ v, onReview }: { v: V; onReview: (r: V) => void }) {
   const tick = Number(v.tick) || 0
   const step = (d: number) => { const p = Number(price.replace(/,/g, '')) || m.price || 0; if (tick) setPrice(String(Math.max(tick, p + d * tick))) }
   const submit = async (ev: React.FormEvent) => {
-    ev.preventDefault(); setBusy(true)
-    const r = await apiPost('/api/orders/review', {
-      kind: 'order', symbol: v.stock.symbol, side, order_type: type,
-      price: type === 'LIMIT' ? price : '', amount, quantity: qty })
-    setBusy(false)
-    onReview(r.body)
+    ev.preventDefault()
+    if (busy) return
+    setBusy(true)
+    try {
+      const r = await apiPost('/api/orders/review', {
+        kind: 'order', symbol: v.stock.symbol, side, order_type: type,
+        price: type === 'LIMIT' ? price : '', amount, quantity: qty })
+      onReview(r.body)
+    } catch { onReview({ error: '서버에 연결하지 못했습니다. 다시 시도해 주십시오' }) }
+    finally { setBusy(false) }
   }
   const hintText = v.hints?.length ? `지금 사면: ${v.hints.map((h: V) => `${h.amount / 10000}만 원 → ${h.qty}주`).join(' · ')}`
     : m.price == null ? '금액별 수량은 현재가를 받으면 표시됩니다'
@@ -183,14 +189,20 @@ export default function Orders({ state }: { state: 'loading' | 'ready' | 'error'
   const [v, setV] = useState<V>(null)
   const [review, setReview] = useState<V>(null)
   const [cancelErr, setCancelErr] = useState<string | null>(null)
+  const [cancelling, setCancelling] = useState(false)
+  const [loadErr, setLoadErr] = useState(false)
 
-  const load = () => apiGet(`/api/orders?${new URLSearchParams({ symbol, side, q })}`).then((r) => setV(r.body))
+  const load = () => apiGet(`/api/orders?${new URLSearchParams({ symbol, side, q })}`).then((r) => { setV(r.body); setLoadErr(false) }).catch(() => setLoadErr(true))
   useEffect(() => { if (state === 'ready' && !handle) load() }, [state, symbol, side, q])
 
   const onReview = (b: V) => { if (b?.kind === 'order') setReview(b); else setV(b) }
   const cancel = async (id: string) => {
-    setCancelErr(null)
-    const r = await apiPost('/api/orders/cancel', { order_id: id })
+    if (cancelling) return
+    setCancelErr(null); setCancelling(true)
+    let r: Awaited<ReturnType<typeof apiPost>>
+    try { r = await apiPost('/api/orders/cancel', { order_id: id }) }
+    catch { setCancelling(false); setCancelErr('서버에 연결하지 못했습니다. 취소됐는지 미체결 주문을 새로 고쳐 확인해 주십시오'); return }
+    setCancelling(false)
     if (r.body?.redirect) goto(`/app${r.body.redirect}`)
     else if (r.body?.kind === 'cancel') setReview(r.body)
     else setCancelErr(r.body?.error ?? '취소하지 못했습니다')
@@ -200,13 +212,13 @@ export default function Orders({ state }: { state: 'loading' | 'ready' | 'error'
   return (
     <Stack className="pg" gap={5}>
       <Heading level={1}>모의 주문</Heading>
-      {handle ? <Result handle={handle} /> : !v ? <Text color="secondary">불러오는 중입니다</Text> : (
+      {handle ? <Result handle={handle} /> : !v ? (loadErr ? <Banner role="alert" status="error" title="서버에 연결하지 못했습니다" endContent={<Button label="다시 시도" onClick={load} />} /> : <Text color="secondary">불러오는 중입니다</Text>) : (
         <>
-          {v.stop && <Banner status="error" title={`비상 정지 중: ${v.stop.reason}`} description="새 매수를 막았습니다. 해제는 Mac에서 uv run lab app resume 로만 합니다." />}
-          {v.note && <Banner status="error" title={v.note} description="모의 주문을 받을 수 없습니다." />}
-          {v.ledger_error && <Banner status="error" title={v.ledger_error} />}
-          {v.error && <Banner status="error" title={v.error} />}
-          {cancelErr && <Banner status="error" title={cancelErr} />}
+          {v.stop && <Banner role="alert" status="error" title={`비상 정지 중: ${v.stop.reason}`} description="새 매수를 막았습니다. 해제는 Mac에서 uv run lab app resume 로만 합니다." />}
+          {v.note && <Banner role="alert" status="error" title={v.note} description="모의 주문을 받을 수 없습니다." />}
+          {v.ledger_error && <Banner role="alert" status="error" title={v.ledger_error} />}
+          {v.error && <Banner role="alert" status="error" title={v.error} />}
+          {cancelErr && <Banner role="alert" status="error" title={cancelErr} />}
           {review ? <Confirm view={review} onBack={() => setReview(null)} /> : v.picker ? <Picker v={v} q={q} setQ={setQ} /> : (
             <>
               <Quote v={v} />
@@ -224,7 +236,7 @@ export default function Orders({ state }: { state: 'loading' | 'ready' | 'error'
                   { key: 'd', header: '구분', renderCell: (o: V) => <span style={{ color: o.side === 'BUY' ? UP : DOWN }}>{SIDE[o.side]}</span> },
                   { key: 'q', header: '남은', align: 'end', renderCell: (o: V) => <Text>{o.remaining}주</Text> },
                   { key: 'p', header: '가격', align: 'end', renderCell: (o: V) => <Text>{o.price == null ? '시장가' : won(o.price)}</Text> },
-                  { key: 'a', header: '', align: 'end', renderCell: (o: V) => v.live ? <Button label="취소" size="sm" onClick={() => cancel(o.id)} /> : null },
+                  { key: 'a', header: '', align: 'end', renderCell: (o: V) => v.live ? <Button label="취소" size="sm" isDisabled={cancelling} onClick={() => cancel(o.id)} /> : null },
                 ]} />
             </Stack>
           )}

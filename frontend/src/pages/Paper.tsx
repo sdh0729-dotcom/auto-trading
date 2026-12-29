@@ -36,6 +36,13 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
   const [done, setDone] = useState<{ ok: boolean; message: string } | null>(null)
   const [review, setReview] = useState<V>(null)
   const [actionErr, setActionErr] = useState<string | null>(null)
+  const [acting, setActing] = useState(false)
+  // one dangerous action at a time: a second press while one is in flight is ignored
+  const once = async (fn: () => Promise<void>) => {
+    if (acting) return
+    setActing(true); setActionErr(null)
+    try { await fn() } catch { setActionErr('서버에 연결하지 못했습니다. 처리됐는지 화면을 새로 고쳐 확인해 주십시오') } finally { setActing(false) }
+  }
 
   const load = () => getPaper()
     .then((x) => { if (x === null) goto('/login'); else { setD(x); setFailed(false) } })
@@ -48,29 +55,27 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
   }, [state])
 
   const stop = async () => {
+    if (busy) return
     setBusy(true)
-    setDone(await emergencyStop())
+    try { setDone(await emergencyStop()) } catch { setDone({ ok: false, message: '서버에 연결하지 못했습니다. 비상 정지 상태를 확인해 주십시오' }) }
     setBusy(false); setConfirming(false); load()
   }
 
   // a one-time review of a sale (kept on the server until confirmed); nothing is sent here
-  const askSell = async (kind: 'sell_now' | 'answer', symbol: string) => {
-    setActionErr(null)
+  const askSell = (kind: 'sell_now' | 'answer', symbol: string) => once(async () => {
     const r = await apiPost('/api/orders/review', { kind, symbol })
     if (r.body?.kind === 'order') setReview(r.body); else setActionErr(r.body?.error ?? '확인 화면을 만들지 못했습니다')
-  }
-  const keep = async (symbol: string) => {
-    setActionErr(null)
+  })
+  const keep = (symbol: string) => once(async () => {
     const r = await apiPost('/api/paper/answer', { symbol })
     if (r.body?.redirect) goto(toApp(r.body.redirect)); else setActionErr('처리하지 못했습니다')
-  }
-  const cancelOrder = async (id: string) => {
-    setActionErr(null)
+  })
+  const cancelOrder = (id: string) => once(async () => {
     const r = await apiPost('/api/orders/cancel', { order_id: id })
     if (r.body?.redirect) goto(toApp(r.body.redirect))
     else if (r.body?.kind === 'cancel') setReview(r.body)
     else setActionErr(r.body?.error ?? '취소하지 못했습니다')
-  }
+  })
 
   if (review) return <Stack className="pg" gap={4}><Heading level={1}>모의 계좌</Heading><Confirm view={review} onBack={() => setReview(null)} /></Stack>
   if (state === 'error' || failed) return <Stack className="pg"><Heading level={1}>모의 계좌</Heading><Text color="secondary">서버에 연결하지 못했습니다. 잠시 뒤 다시 열어 주십시오.</Text></Stack>
@@ -95,20 +100,20 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
             <Button label="취소" variant="ghost" onClick={() => setConfirming(false)} />
           </Stack>} />
       )}
-      {done && <Banner status={done.ok ? 'success' : 'error'} title={done.message} isDismissable onDismiss={() => setDone(null)} />}
-      {d.stop && <Banner status="error" title={`비상 정지 중: ${d.stop.reason}`}
+      {done && <Banner role={done.ok ? 'status' : 'alert'} status={done.ok ? 'success' : 'error'} title={done.message} isDismissable onDismiss={() => setDone(null)} />}
+      {d.stop && <Banner role="alert" status="error" title={`비상 정지 중: ${d.stop.reason}`}
         description="새 매수를 막았습니다. 보호 매도(손절·익절)는 남아 있습니다. 해제는 Mac에서 uv run lab app resume 로 합니다." />}
-      {d.note && <Banner status="error" title={d.note} description="모의 주문을 받을 수 없습니다." />}
-      {d.ledger_error && <Banner status="error" title={d.ledger_error} />}
+      {d.note && <Banner role="alert" status="error" title={d.note} description="모의 주문을 받을 수 없습니다." />}
+      {d.ledger_error && <Banner role="alert" status="error" title={d.ledger_error} />}
       {d.alerts.length > 0 && <Banner status="warning" title="확인이 필요합니다" description={d.alerts.join(' / ')} />}
       {d.questions.map((q) => (
         <Banner key={q.symbol} status="warning" title={`지금 팔까요? ${q.name}`} description={q.text}
           endContent={<Stack direction="horizontal" gap={2}>
-            <Button label="지금 팔기" variant="destructive" onClick={() => askSell('answer', q.symbol)} />
-            <Button label="팔지 않기" onClick={() => keep(q.symbol)} />
+            <Button label="지금 팔기" variant="destructive" isDisabled={acting} onClick={() => askSell('answer', q.symbol)} />
+            <Button label="팔지 않기" isDisabled={acting} onClick={() => keep(q.symbol)} />
           </Stack>} />
       ))}
-      {actionErr && <Banner status="error" title={actionErr} isDismissable onDismiss={() => setActionErr(null)} />}
+      {actionErr && <Banner role="alert" status="error" title={actionErr} isDismissable onDismiss={() => setActionErr(null)} />}
       {d.buying && <Text type="supporting" color="secondary">자동 매수 켜짐</Text>}
 
       {s && (
@@ -131,8 +136,8 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
             { key: 'p', header: '평가손익', align: 'end', renderCell: (h) => <span style={{ color: tone(h.pnl) }}>{signedWon(h.pnl)} {h.pnl_rate != null && `(${pct(h.pnl_rate)})`}</span> },
             { key: 's', header: '상태', renderCell: (h) => <Text color={h.status === 'protected' ? 'secondary' : 'primary'}>{stateText(h)}{h.auto ? ' · 자동 매도 켜짐' : ''}</Text> },
             { key: 'a', header: '', align: 'end', renderCell: (h) => !d.live ? null : <Stack direction="horizontal" gap={1} justify="end">
-              {h.sellable > 0 && !['stop_unfilled', 'exiting'].includes(h.status) && <Button label="매도" size="sm" variant="ghost" onClick={() => goto(`/app/orders?symbol=${h.symbol}&side=SELL`)} />}
-              {h.can_sell && <Button label="지금 팔기" size="sm" variant="destructive" onClick={() => askSell('sell_now', h.symbol)} />}
+              {h.sellable > 0 && !['stop_unfilled', 'exiting'].includes(h.status) && <Button label="매도" size="sm" variant="ghost" isDisabled={acting} onClick={() => goto(`/app/orders?symbol=${h.symbol}&side=SELL`)} />}
+              {h.can_sell && <Button label="지금 팔기" size="sm" variant="destructive" isDisabled={acting} onClick={() => askSell('sell_now', h.symbol)} />}
             </Stack> },
           ]} />
         <Text type="supporting" color="secondary">팔기·취소는 먼저 확인 화면이 나오고, 한 번 더 눌러야 보내집니다.</Text>
@@ -147,7 +152,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
             { key: 'd', header: '구분', renderCell: (o) => <span style={{ color: SIDE[o.side][1] }}>{SIDE[o.side][0]}</span> },
             { key: 'q', header: '남은 수량', align: 'end', renderCell: (o) => <Text>{o.remaining}/{o.quantity}</Text> },
             { key: 'p', header: '가격', align: 'end', renderCell: (o) => <Text>{o.price == null ? '시장가' : won(o.price)}</Text> },
-            { key: 'a', header: '', align: 'end', renderCell: (o) => d.live ? <Button label="주문 취소" size="sm" onClick={() => cancelOrder(o.id)} /> : null },
+            { key: 'a', header: '', align: 'end', renderCell: (o) => d.live ? <Button label="주문 취소" size="sm" isDisabled={acting} onClick={() => cancelOrder(o.id)} /> : null },
           ]} />
       </Stack>
 
@@ -177,7 +182,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
       {d.usage && (
         <Stack gap={2} className="panel">
           <Heading level={2}>한도 사용</Heading>
-          {d.usage.error ? <Banner status="error" title={d.usage.error} /> : d.usage.limits && (
+          {d.usage.error ? <Banner role="alert" status="error" title={d.usage.error} /> : d.usage.limits && (
             <Table data={[
               { k: 'a', label: '총 투입', now: won(d.usage.invested), max: won(d.usage.limits.total_invested) },
               { k: 'b', label: '오늘 매수', now: won(d.usage.bought), max: won(d.usage.limits.daily_buys) },

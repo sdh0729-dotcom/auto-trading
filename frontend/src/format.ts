@@ -1,6 +1,6 @@
 // Korean convention: up = red, down = blue.
-export const UP = '#e5484d'
-export const DOWN = '#3b6fd8'
+export const UP = '#c9252b'
+export const DOWN = '#2f5fc4'
 
 export const won = (n: number | null | undefined) =>
   n == null ? '–' : `${Math.round(n).toLocaleString('ko-KR')}원`

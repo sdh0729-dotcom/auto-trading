@@ -6,7 +6,7 @@ import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
 import { Text } from '@astryxdesign/core/Text'
 import { getJson, type V } from '../api'
-import { pct, signedWon, tone, won } from '../format'
+import { DOWN, UP, pct, signedWon, tone, won } from '../format'
 import LineChart from './LineChart'
 
 const KIND: Record<string, string> = { KR: '국내', US: '미국' }
@@ -29,7 +29,7 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
     return () => window.clearInterval(t)
   }, [state])
 
-  if (state === 'error' || failed) return <Stack className="pg"><Heading level={1}>내 계좌</Heading><Banner status="error" title="서버에 연결하지 못했습니다" /></Stack>
+  if (state === 'error' || failed) return <Stack className="pg"><Heading level={1}>내 계좌</Heading><Banner role="alert" status="error" title="서버에 연결하지 못했습니다" /></Stack>
   if (!d) return <Stack className="pg"><Heading level={1}>내 계좌</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
 
   const s = d.snapshot, c = d.cards
@@ -42,7 +42,7 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
       </Stack>
       {s === null && (d.loading
         ? <Banner status="info" title="아직 계좌 정보를 불러오는 중입니다" />
-        : <Banner status="error" title={`계좌 정보를 가져오지 못했습니다: ${d.reason}`} />)}
+        : <Banner role="alert" status="error" title={`계좌 정보를 가져오지 못했습니다: ${d.reason}`} />)}
       {s && d.reason && <Banner status="warning" title={`새 데이터를 가져오지 못했습니다: ${d.reason}. 아래는 ${kst(s.taken_at)} 기준 데이터입니다.`} />}
       {s && !d.reason && d.old && <Banner status="info" title={`${kst(s.taken_at)} 기준 데이터입니다. 새 데이터를 불러오는 중입니다.`} />}
       {s && s.problems.length > 0 && <Banner status="warning" title="일부 정보를 가져오지 못했습니다" description={s.problems.join(' / ')} />}
@@ -82,7 +82,7 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
             emptyState={<Text color="secondary">이날 주문한 것 중 체결된 내역이 없습니다</Text>}
             columns={[
               { key: 'n', header: '종목', renderCell: (f: V) => <Text>{f.name}</Text> },
-              { key: 's', header: '구분', renderCell: (f: V) => <span style={{ color: f.side === 'BUY' ? '#e5484d' : '#3b6fd8' }}>{f.side === 'BUY' ? '매수' : '매도'}</span> },
+              { key: 's', header: '구분', renderCell: (f: V) => <span style={{ color: f.side === 'BUY' ? UP : DOWN }}>{f.side === 'BUY' ? '매수' : '매도'}</span> },
               { key: 'q', header: '수량', align: 'end', renderCell: (f: V) => <Text>{shares(f.quantity)}</Text> },
               { key: 'p', header: '평균 체결가', align: 'end', renderCell: (f: V) => <Text>{price(f.avg_price, f.currency)}</Text> },
               { key: 't', header: '체결', align: 'end', renderCell: (f: V) => <Text>{kst(f.filled_at, false)}</Text> },

@@ -36,9 +36,9 @@ function PriceChart({ closes }: { closes: [string, number][] }) {
   return (
     <div ref={box} style={{ width: '100%' }}>
       <div style={{ fontSize: 14, marginBottom: 6 }}>
-        <span style={{ color: '#6b7280' }}>{closes[at][0]} 종가 </span><b>{won(closes[at][1])}</b>
+        <span style={{ color: '#5b6475' }}>{closes[at][0]} 종가 </span><b>{won(closes[at][1])}</b>
       </div>
-      <svg width={w} height={H} role="img" aria-label="일봉 종가 그래프" style={{ display: 'block', touchAction: 'pan-y' }}
+      <svg width={w} height={H} role="img" aria-label={`일봉 종가 그래프: ${closes[0][0]} ${won(closes[0][1])}에서 ${closes[closes.length - 1][0]} ${won(closes[closes.length - 1][1])}까지, 최저 ${won(lo)}, 최고 ${won(hi)}`} style={{ display: 'block', touchAction: 'pan-y' }}
         onPointerLeave={() => setHover(null)}
         onPointerMove={(e) => {
           const r = e.currentTarget.getBoundingClientRect()
@@ -47,10 +47,10 @@ function PriceChart({ closes }: { closes: [string, number][] }) {
         }}>
         {[lo, (lo + hi) / 2, hi].map((t) => (
           <g key={t}><line x1={P.l} x2={w - P.r} y1={y(t)} y2={y(t)} stroke="#e6e9ef" />
-            <text x={P.l - 8} y={y(t) + 4} fontSize="12.5" textAnchor="end" fill="#7a8394">{Math.round(t).toLocaleString('ko-KR')}</text></g>
+            <text x={P.l - 8} y={y(t) + 4} fontSize="12.5" textAnchor="end" fill="#5b6475">{Math.round(t).toLocaleString('ko-KR')}</text></g>
         ))}
-        <text x={P.l} y={H - 6} fontSize="12.5" fill="#7a8394">{closes[0][0].slice(5).replace('-', '/')}</text>
-        <text x={w - P.r} y={H - 6} fontSize="12.5" textAnchor="end" fill="#7a8394">{closes[closes.length - 1][0].slice(5).replace('-', '/')}</text>
+        <text x={P.l} y={H - 6} fontSize="12.5" fill="#5b6475">{closes[0][0].slice(5).replace('-', '/')}</text>
+        <text x={w - P.r} y={H - 6} fontSize="12.5" textAnchor="end" fill="#5b6475">{closes[closes.length - 1][0].slice(5).replace('-', '/')}</text>
         <polygon fill={color} fillOpacity="0.08" points={`${x(0)},${y(lo)} ${pts} ${x(closes.length - 1)},${y(lo)}`} />
         <polyline fill="none" stroke={color} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" points={pts} />
         {hover != null && <>
@@ -68,13 +68,18 @@ export default function StockDetail({ symbol }: { symbol: string }) {
   const [failed, setFailed] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [asking, setAsking] = useState(false)
+  const [toggling, setToggling] = useState(false)
   const [askNote, setAskNote] = useState<string | null>(null)
   const load = () => getJson<StockData>(`/api/stocks/${encodeURIComponent(symbol)}`)
     .then((x) => { if (x === null) goto('/login'); else if (x === undefined) setMissing(true); else setD(x) })
     .catch(() => setFailed(true))
   useEffect(() => { load() }, [symbol])
   const toggle = async (list: 'watchlist' | 'basket', on: boolean) => {
-    setErr(null); const why = await changeList(list, symbol, on ? 'remove' : 'add'); if (why) setErr(why); else load()
+    if (toggling) return
+    setErr(null); setToggling(true)
+    try { const why = await changeList(list, symbol, on ? 'remove' : 'add'); if (why) setErr(why); else load() }
+    catch { setErr('서버에 연결하지 못했습니다') }
+    finally { setToggling(false) }
   }
   const ask = async () => {
     setAsking(true); setAskNote(null)
@@ -85,7 +90,7 @@ export default function StockDetail({ symbol }: { symbol: string }) {
   }
   const back = <a href="/app/stocks">← 종목 목록</a>
   if (missing) return <Stack className="pg" gap={3}>{back}<Text>종목을 찾을 수 없습니다</Text></Stack>
-  if (failed) return <Stack className="pg" gap={3}>{back}<Banner status="error" title="서버에 연결하지 못했습니다" /></Stack>
+  if (failed) return <Stack className="pg" gap={3}>{back}<Banner role="alert" status="error" title="서버에 연결하지 못했습니다" /></Stack>
   if (!d) return <Stack className="pg" gap={3}>{back}<Text color="secondary">불러오는 중입니다</Text></Stack>
   const s = d.stock, sig = d.signal
   return (
@@ -95,7 +100,7 @@ export default function StockDetail({ symbol }: { symbol: string }) {
         <Stack direction="horizontal" gap={3} align="center"><Heading level={1}>{s.name}</Heading>{s.delisted && <Badge label="상장폐지" variant="error" />}</Stack>
         <Text color="secondary">{s.symbol}</Text>
       </Stack>
-      {err && <Banner status="error" title={err} />}
+      {err && <Banner role="alert" status="error" title={err} />}
       <div className="panel">
         <Stack gap={2}>
           <Text size="3xl" weight="bold">{won(d.price)}</Text>
@@ -104,8 +109,8 @@ export default function StockDetail({ symbol }: { symbol: string }) {
           {d.toss_failed && <Text color="secondary">시세를 받지 못했습니다</Text>}
           <Stack direction="horizontal" gap={2} wrap="wrap">
             {!s.delisted && <Button label="모의 매수" variant="primary" onClick={() => goto(`/app/orders?symbol=${s.symbol}`)} />}
-            <Button label={d.in_basket ? '바구니에서 빼기' : '바구니에 담기'} onClick={() => toggle('basket', d.in_basket)} />
-            <Button label={d.in_watchlist ? '★ 관심 종목에서 빼기' : '☆ 관심 종목에 담기'} onClick={() => toggle('watchlist', d.in_watchlist)} />
+            <Button label={d.in_basket ? '바구니에서 빼기' : '바구니에 담기'} isDisabled={toggling} onClick={() => toggle('basket', d.in_basket)} />
+            <Button label={d.in_watchlist ? '★ 관심 종목에서 빼기' : '☆ 관심 종목에 담기'} isDisabled={toggling} onClick={() => toggle('watchlist', d.in_watchlist)} />
           </Stack>
         </Stack>
       </div>

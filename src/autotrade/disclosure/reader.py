@@ -9,11 +9,7 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import re
-import shutil
-import subprocess
-import tempfile
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -21,6 +17,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from autotrade.bot import claude_cli
 from autotrade.disclosure import events as ev
 
 MODEL = "claude-haiku-5-5"
@@ -62,28 +59,14 @@ def check(reply: object) -> dict:
     return reply
 
 
-def _binary() -> str:
-    own = Path.home() / ".local" / "bin" / "claude"
-    return str(own) if own.exists() else (shutil.which("claude") or str(own))
-
-
 def ask_claude(prompt: str, model: str) -> dict:
     """One tool-less, setting-less call of the `claude` CLI: {reply, cost}."""
-    args = [_binary(), "-p", "--safe-mode", "--tools", "", "--strict-mcp-config",
-            "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands",
-            "--model", model, "--system-prompt", SYSTEM, "--output-format", "json",
-            "--json-schema", json.dumps(SCHEMA)]
-    env = {"HOME": str(Path.home()), "USER": os.environ.get("USER", ""),
-           "PATH": "/usr/bin:/bin"}             # no keys of ours reach it
-    with tempfile.TemporaryDirectory(prefix="filing-read-") as cwd:
-        done = subprocess.run(args, input=prompt, capture_output=True, text=True,
-                              encoding="utf-8", env=env, cwd=cwd, timeout=TIMEOUT)
-    if done.returncode != 0:
-        raise RuntimeError(f"claude exit {done.returncode}")
-    body = json.loads(done.stdout)
-    if body.get("is_error") or model not in body["modelUsage"]:
-        raise RuntimeError("the chosen model did not answer")
-    return {"reply": body["structured_output"], "cost": body.get("total_cost_usd") or 0.0}
+    try:
+        got = claude_cli.run(prompt, binary_path=claude_cli.binary(), model=model, system=SYSTEM,
+                             schema=SCHEMA, timeout=TIMEOUT, prefix="filing-read-")
+    except claude_cli.ClaudeError as e:
+        raise RuntimeError(str(e)) from None
+    return {"reply": got["reply"], "cost": got["cost_usd"] or 0.0}
 
 
 def body_text(client, rcept: str, mask: str) -> str:

@@ -919,12 +919,11 @@ def app_run(port: Optional[int] = typer.Option(None, min=1, max=65535,
     except RuntimeError as e:
         _fail(f"토스 설정이 없습니다. .env 파일을 확인해 주십시오 ({e})")
 
-    def cache_for(m: str):
-        def fetch():
-            with use_mode(m):
-                return account.fetch_snapshot(client, datetime.now(account.KST).date())
-        c = account.AccountCache(fetch, first_wait=APP_FIRST_WAIT_S)
-        return c
+    # one real account, one look at it: both apps read the same snapshot (the fetch does not
+    # depend on the mode), so a `both` run asks Toss once, not twice
+    shared_cache = account.AccountCache(
+        lambda: account.fetch_snapshot(client, datetime.now(account.KST).date()),
+        first_wait=APP_FIRST_WAIT_S)
 
     apps, stops, threads, engines = {}, [], [], []
     for m in modes:
@@ -943,7 +942,7 @@ def app_run(port: Optional[int] = typer.Option(None, min=1, max=65535,
                 ai = _start_ai(engine, stop_event)
             if note:
                 typer.echo(f"[{'실전' if m == 'live' else '모의'}] {note}")
-            apps[m] = create_app(cache_for(m), client, engine=engine, engine_note=note,
+            apps[m] = create_app(shared_cache, client, engine=engine, engine_note=note,
                                  auto=seller, buyer=buyer, ai=ai, mirror=follower, mode=m)
         stops.append(stop_event)
         threads.append(thread)

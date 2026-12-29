@@ -7,10 +7,11 @@ import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
 import { Text } from '@astryxdesign/core/Text'
 import { getDashboard, type Account, type Dashboard as Data } from '../api'
-import { DOWN, UP, pct, signedWon, tone, won } from '../format'
-import LineChart from './LineChart'
+import { DOWN, UP, drawdown, pct, shares, signedWon, stamp, tone, won } from '../format'
+import LineChart, { PALETTE } from './LineChart'
+import AccountPicker, { isShort } from './AccountPicker'
+import ModeBadge from '../ModeBadge'
 
-const COLORS = ['#2563eb', '#16a34a', '#d97706', '#7c3aed', '#0891b2']
 const PERIODS = [['7', '1주'], ['30', '1개월'], ['0', '전체']] as const
 
 export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'error' }) {
@@ -32,7 +33,7 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
   const accounts = data?.accounts ?? []
   const series = useMemo(() => accounts.map((a, i) => {
     const n = Number(period)
-    return { key: a.name, label: a.title.split(' ')[0], color: COLORS[i % COLORS.length],
+    return { key: a.name, label: a.title.split(' ')[0], color: PALETTE[i % PALETTE.length], dash: isShort(a.name) ? '6 4' : undefined,
              points: n > 0 ? a.curve.slice(-n) : a.curve }
   }).filter((s) => s.points.length > 0), [accounts, period])
 
@@ -65,6 +66,7 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
   return (
     <Stack gap={6} className="pg">
       <Stack gap={1}>
+        <ModeBadge kind="paper-ai" />
         <Heading level={1}>성적</Heading>
         <Text type="supporting" color="secondary">
           AI 모의 계좌 {accounts.length}개 · 거래 {judged}일째 (판단은 {data.judge_after}거래일 이후) · 모의 돈이며 실제 주문이 아닙니다
@@ -112,7 +114,7 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
             { key: 'value', header: '평가', align: 'end', renderCell: (a: Account) => <Text>{won(a.value)}</Text> },
             { key: 'rate', header: '수익률', align: 'end', renderCell: (a: Account) =>
               <span style={{ color: tone(a.rate) }}>{pct(a.rate)}</span> },
-            { key: 'dd', header: '낙폭', align: 'end', renderCell: (a: Account) => <Text>{pct(a.drawdown == null ? null : -a.drawdown, 1)}</Text> },
+            { key: 'dd', header: '낙폭', align: 'end', renderCell: (a: Account) => <Text>{drawdown(a.drawdown)}</Text> },
           ]}
         />
         <Text type="supporting" color="secondary">
@@ -122,15 +124,13 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
 
       <Stack gap={3} className="panel">
         <Heading level={2}>보유 종목</Heading>
-        <SegmentedControl label="계좌 선택" value={current.name} onChange={setTab} size="sm">
-          {accounts.map((a) => <SegmentedControlItem key={a.name} value={a.name} label={a.title.split(' ')[0]} />)}
-        </SegmentedControl>
+        <AccountPicker accounts={accounts} value={current.name} onChange={setTab} />
         <Table
           data={current.holdings} idKey="symbol" density="compact"
           emptyState={<Text color="secondary">보유 종목이 없습니다</Text>}
           columns={[
             { key: 'name', header: '종목', renderCell: (h) => <Text>{h.name}</Text> },
-            { key: 'qty', header: '수량', align: 'end', renderCell: (h) => <Text>{h.quantity.toLocaleString('ko-KR')}</Text> },
+            { key: 'qty', header: '수량', align: 'end', renderCell: (h) => <Text>{shares(h.quantity)}</Text> },
             { key: 'price', header: '현재가', align: 'end', renderCell: (h) => <Text>{won(h.price)}</Text> },
             { key: 'pnl', header: '평가손익', align: 'end', renderCell: (h) =>
               <span style={{ color: tone(h.pnl) }}>{signedWon(h.pnl)}</span> },
@@ -145,12 +145,12 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
           data={trades.map((t, i) => ({ ...t, id: `${i}` }))} idKey="id" density="compact"
           emptyState={<Text color="secondary">아직 체결이 없습니다</Text>}
           columns={[
-            { key: 'at', header: '시각', renderCell: (t) => <Text>{t.at.slice(5, 16).replace('T', ' ')}</Text> },
+            { key: 'at', header: '시각', renderCell: (t) => <Text>{stamp(t.at)}</Text> },
             { key: 'acct', header: '계좌', renderCell: (t) => <Text>{t.acct}</Text> },
             { key: 'name', header: '종목', renderCell: (t) => <Text>{t.name}</Text> },
             { key: 'side', header: '구분', renderCell: (t) =>
               <span style={{ color: t.side === 'BUY' ? UP : DOWN }}>{t.side === 'BUY' ? '매수' : '매도'}</span> },
-            { key: 'qty', header: '수량', align: 'end', renderCell: (t) => <Text>{t.quantity.toLocaleString('ko-KR')}</Text> },
+            { key: 'qty', header: '수량', align: 'end', renderCell: (t) => <Text>{shares(t.quantity)}</Text> },
             { key: 'price', header: '가격', align: 'end', renderCell: (t) => <Text>{won(t.price)}</Text> },
           ]}
         />

@@ -6,19 +6,21 @@ import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
 import { Text } from '@astryxdesign/core/Text'
 import { getJson, type V } from '../api'
-import { DOWN, UP, pct, signedWon, tone, won } from '../format'
+import { DOWN, UP, fx, pct, shares, signedWon, tone, won } from '../format'
 import LineChart from './LineChart'
+import ModeBadge from '../ModeBadge'
+import { useMode } from '../mode'
 
 const KIND: Record<string, string> = { KR: '국내', US: '미국' }
 const price = (n: number | null | undefined, cur: string) =>
   n == null ? '–' : cur === 'USD' ? `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 3 })}` : won(n)
-const shares = (n: number | null | undefined) => (n == null ? '–' : `${n.toLocaleString('ko-KR', { maximumFractionDigits: 6 })}주`)
 const kst = (iso: string, full = true) => (full ? iso.slice(0, 19).replace('T', ' ') : iso.slice(5, 16).replace('T', ' '))
 
 /** The real Toss account, view only: the four figures, holdings, today's fills, value history. */
 export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }) {
   const [d, setD] = useState<V>(null)
   const [failed, setFailed] = useState(false)
+  const live = useMode() === 'live'
   useEffect(() => {
     if (state !== 'ready') return
     const load = () => getJson<V>('/api/home')
@@ -37,8 +39,9 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
   return (
     <Stack gap={6} className="pg">
       <Stack gap={1}>
+        <ModeBadge kind="live-view" />
         <Heading level={1}>내 계좌</Heading>
-        <Text type="supporting" color="secondary">토스증권 실계좌 · 보기만 합니다(주문은 모의 계좌에서만 합니다)</Text>
+        <Text type="supporting" color="secondary">{live ? '토스증권 실계좌 · 이 화면은 보기만 합니다(주문은 "실전 주문"에서 합니다)' : '토스증권 실계좌 · 보기만 합니다(주문은 모의 계좌에서만 합니다)'}</Text>
       </Stack>
       {s === null && (d.loading
         ? <Banner status="info" title="아직 계좌 정보를 불러오는 중입니다" />
@@ -72,7 +75,7 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
             { key: 'v', header: '평가금액', align: 'end', renderCell: (h: V) => <Text>{won(h.value_krw)}</Text> },
             { key: 'l', header: '평가손익', align: 'end', renderCell: (h: V) => <span style={{ color: tone(h.pnl_krw) }}>{signedWon(h.pnl_krw)} ({pct(h.pnl_rate)})</span> },
           ]} />
-        {s?.usd_krw != null && <Text type="supporting" color="secondary">달러 금액은 1달러당 {s.usd_krw.toLocaleString('ko-KR', { minimumFractionDigits: 2 })}원으로 환산했습니다.</Text>}
+        {s?.usd_krw != null && <Text type="supporting" color="secondary">달러 금액은 1달러당 {fx(s.usd_krw)}원으로 환산했습니다.</Text>}
       </Stack>
 
       <Stack gap={3} className="panel">
@@ -93,8 +96,8 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
       <div className="panel">
         <Stack gap={3}>
           <Heading level={2}>평가금액 추이 (입출금 포함)</Heading>
-          {d.history.length >= 2
-            ? <LineChart series={[{ key: 'real', label: '내 계좌', color: '#14213d', points: d.history }]} />
+          {(d.history ?? []).length >= 2
+            ? <LineChart mode="krw" series={[{ key: 'real', label: '평가금액', color: '#14213d', points: d.history }]} />
             : <Text color="secondary">기록이 이틀 이상 쌓이면 그래프가 표시됩니다.</Text>}
         </Stack>
       </div>

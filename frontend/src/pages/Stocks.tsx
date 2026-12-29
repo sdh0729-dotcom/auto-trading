@@ -8,7 +8,8 @@ import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
 import { Text } from '@astryxdesign/core/Text'
 import { changeList, getJson, type ListRow, type Reading, type StocksData } from '../api'
-import { UP, DOWN, pct, tone, won } from '../format'
+import { UP, DOWN, capKrw, indexLevel, pct, shares, tone, won } from '../format'
+import { useMode } from '../mode'
 
 const TABS = [['stocks', '종목'], ['watchlist', '관심'], ['basket', '바구니'], ['signals', '신호']] as const
 const name = (r: { symbol: string; name: string }) => <a href={`/app/stocks/${r.symbol}`}>{r.name}</a>
@@ -53,7 +54,7 @@ function Search({ rank, board, q }: { rank: string; board: string; q: string }) 
       {!data ? <Text color="secondary">불러오는 중입니다</Text> : (
         <>
           <Stack direction="horizontal" gap={5} wrap="wrap">
-            {data.indices.map((i) => <Text key={i.name}><Text color="secondary">{i.name}</Text> <b>{i.value ?? '–'}</b></Text>)}
+            {data.indices.map((i) => <Text key={i.name}><Text color="secondary">{i.name}</Text> <b>{indexLevel(i.value)}</b></Text>)}
           </Stack>
           {data.q ? (
             <Stack gap={2}>
@@ -78,7 +79,7 @@ function Search({ rank, board, q }: { rank: string; board: string; q: string }) 
                     emptyState={<Text color="secondary">{data.top === null ? '확인 불가: 잠시 뒤 새로 고쳐 주십시오' : '표시할 종목이 없습니다'}</Text>}
                     columns={[{ key: 'n', header: '종목', renderCell: (r) => name(r) },
                               { key: 'p', header: '현재가', align: 'end', renderCell: (r) => <Text>{won(r.price)}</Text> },
-                              { key: 'c', header: '시가총액', align: 'end', renderCell: (r) => <Text>{Math.round(r.cap / 1e8).toLocaleString('ko-KR')}억</Text> }]} />
+                              { key: 'c', header: '시가총액', align: 'end', renderCell: (r) => <Text>{capKrw(r.cap)}</Text> }]} />
                 </>
               )}
               {data.rank === 'volume' && (
@@ -86,7 +87,7 @@ function Search({ rank, board, q }: { rank: string; board: string; q: string }) 
                   emptyState={<Text color="secondary">시세를 받지 못했습니다</Text>}
                   columns={[{ key: 'n', header: '종목', renderCell: (r) => <span>{r.rank}. {name(r)}</span> },
                             { key: 'p', header: '현재가', align: 'end', renderCell: (r) => <Text>{won(r.price)}</Text> },
-                            { key: 'v', header: '거래량', align: 'end', renderCell: (r) => <Text>{Math.round(r.volume).toLocaleString('ko-KR')}</Text> },
+                            { key: 'v', header: '거래량', align: 'end', renderCell: (r) => <Text>{shares(Math.round(r.volume))}</Text> },
                             { key: 'r', header: '등락', align: 'end', renderCell: (r) => <span style={{ color: tone(r.rate) }}>{pct(r.rate)}</span> }]} />
               )}
               {['up', 'down', 'value'].includes(data.rank) && (
@@ -97,7 +98,7 @@ function Search({ rank, board, q }: { rank: string; board: string; q: string }) 
                     <Table data={data.moves.rows} idKey="symbol" density="compact"
                       columns={[{ key: 'n', header: '종목', renderCell: (r) => name(r) },
                                 { key: 'p', header: '종가', align: 'end', renderCell: (r) => <Text>{won(r.close)}</Text> },
-                                ...(data.rank === 'value' ? [{ key: 'v', header: '거래대금(추정)', align: 'end' as const, renderCell: (r: { value: number }) => <Text>{Math.round(r.value / 1e8).toLocaleString('ko-KR')}억</Text> }] : []),
+                                ...(data.rank === 'value' ? [{ key: 'v', header: '거래대금(추정)', align: 'end' as const, renderCell: (r: { value: number }) => <Text>{capKrw(r.value)}</Text> }] : []),
                                 { key: 'c', header: '등락', align: 'end', renderCell: (r) => <span style={{ color: tone(r.change) }}>{pct(r.change)}</span> }]} />
                   </>
                 ))}
@@ -111,8 +112,13 @@ function Search({ rank, board, q }: { rank: string; board: string; q: string }) 
 
 function Lists({ list }: { list: 'watchlist' | 'basket' }) {
   const { data, failed, reload } = useJson<{ rows: ListRow[] | null; limit: number; note?: string }>(`/api/${list}`)
+  const live = useMode() === 'live'
   const [err, setErr] = useState<string | null>(null)
-  const remove = async (symbol: string) => { setErr(null); const why = await changeList(list, symbol, 'remove'); if (why) setErr(why); else reload() }
+  const remove = async (symbol: string) => {
+    setErr(null)
+    try { const why = await changeList(list, symbol, 'remove'); if (why) setErr(why); else reload() }
+    catch { setErr('서버에 연결하지 못했습니다') }
+  }
   if (failed) return <Banner role="alert" status="error" title="서버에 연결하지 못했습니다" />
   if (!data) return <Text color="secondary">불러오는 중입니다</Text>
   const title = list === 'watchlist' ? '관심 종목' : '자동 매수 바구니'
@@ -127,7 +133,7 @@ function Lists({ list }: { list: 'watchlist' | 'basket' }) {
                     { key: 'p', header: '현재가', align: 'end', renderCell: (r) => <Text>{r.price == null ? '시세 대기' : won(r.price)}</Text> },
                     ...(list === 'basket' ? [{ key: 'c', header: '전일 대비', align: 'end' as const, renderCell: (r: ListRow) => <span style={{ color: tone(r.change) }}>{pct(r.change)}</span> }] : []),
                     { key: 'a', header: '', align: 'end', renderCell: (r) => <Stack direction="horizontal" gap={1} justify="end">
-                      {list === 'basket' && <Button label="모의 매수" size="sm" variant="ghost" onClick={() => goto(`/app/orders?symbol=${r.symbol}`)} />}
+                      {list === 'basket' && <Button label={live ? '매수' : '모의 매수'} size="sm" variant="ghost" onClick={() => goto(`/app/orders?symbol=${r.symbol}`)} />}
                       <Button label="빼기" size="sm" onClick={() => remove(r.symbol)} /></Stack> }]} />
       )}
       <Text type="supporting" color="secondary">최대 {data.limit}종목.{data.note ? ` ${data.note}.` : ''} 가격은 토스 시세이며 이 화면에서만 씁니다. 관심 종목과 바구니는 따로 저장됩니다.</Text>

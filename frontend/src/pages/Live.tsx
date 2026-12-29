@@ -5,6 +5,8 @@ import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Text } from '@astryxdesign/core/Text'
 import { apiGet, apiPost, type V } from '../api'
+import { PIN_MSG, pinOk } from '../mode'
+import ModeBadge from '../ModeBadge'
 
 const field: React.CSSProperties = { padding: '10px 12px', fontSize: 16, width: '100%', boxSizing: 'border-box',
   border: '1px solid var(--color-border-secondary, #d1d5db)', borderRadius: 8 }
@@ -23,15 +25,24 @@ export default function Live({ state }: { state: 'loading' | 'ready' | 'error' }
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [lock, setLock] = useState(0)   // seconds of PIN lock left, counted down here
   const load = () => apiGet('/api/live/settings').then((r) => {
     setV(r.body)
     if (r.body?.limits) setLimits(Object.fromEntries(Object.entries(r.body.limits).map(([k, x]) => [k, String(x)])))
     if (r.body) setRates({ stop: r.body.stop, take: r.body.take })
   }).then(() => setFailed(false)).catch(() => setFailed(true))
   useEffect(() => { if (state === 'ready') load() }, [state])
+  useEffect(() => { setLock(Number(v?.pin_locked_for) || 0) }, [v])
+  useEffect(() => {
+    if (lock <= 0) return
+    const t = window.setTimeout(() => { if (lock <= 1) load(); setLock(lock - 1) }, 1000)
+    return () => window.clearTimeout(t)
+  }, [lock])
 
   const act = async (path: string, fields: Record<string, string | undefined>, done: string, needPin = true) => {
     if (busy) return
+    if (needPin && lock > 0) { setMsg({ ok: false, text: `PIN이 잠겨 있습니다. ${lock}초 뒤에 다시 시도해 주십시오` }); return }
+    if (needPin && !pinOk(pin)) { setMsg({ ok: false, text: PIN_MSG }); return }
     setMsg(null); setBusy(true)
     let r: Awaited<ReturnType<typeof apiPost>>
     try { r = await apiPost(path, needPin ? { ...fields, pin } : fields) }
@@ -46,11 +57,11 @@ export default function Live({ state }: { state: 'loading' | 'ready' | 'error' }
 
   return (
     <Stack className="pg" gap={4}>
-      <Heading level={1}>실전 설정</Heading>
+      <Stack gap={1}><ModeBadge kind="live-order" /><Heading level={1}>실전 설정</Heading></Stack>
       {msg && <Banner role={msg.ok ? 'status' : 'alert'} status={msg.ok ? 'success' : 'error'} title={msg.text} />}
       {!v.pin_set && <Banner status="warning" title="PIN이 아직 없습니다."
         description="Mac 터미널에서 `uv run lab app set-pin --mode live`로 6자리 PIN을 정해야 켜거나 한도를 바꿀 수 있습니다." />}
-      {v.pin_locked_for > 0 && <Banner role="alert" status="error" title={`PIN을 여러 번 틀려 ${v.pin_locked_for}초 동안 잠겼습니다.`} />}
+      {lock > 0 && <Banner role="alert" status="error" title={`PIN을 여러 번 틀려 잠겼습니다. ${lock}초 뒤에 다시 시도할 수 있습니다.`} />}
 
       <div className="panel"><Stack gap={3}>
         <Heading level={2}>PIN</Heading>

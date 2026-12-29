@@ -173,6 +173,13 @@ export type PostAnswer = ApiAnswer<ActionReply>
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type V = any
 
+/** GET /api/live/settings */
+export type LiveSettings = {
+  ok?: boolean; pin_set: boolean; enabled: boolean; first_order_done: boolean; stopped: boolean
+  limits: Record<string, number | string> | null; limits_error?: string | null; rates_error?: string | null
+  stop: string; take: string; pin_locked_for?: number
+}
+
 export type ApiAnswer<T> = { status: number; body: T }
 
 /** GET an /api path. 401 sends the browser to the login page. A non-json answer gives an empty body. */

@@ -4,7 +4,7 @@ import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Text } from '@astryxdesign/core/Text'
-import { apiGet, apiPost, type V } from '../api'
+import { apiGet, apiPost, type LiveSettings } from '../api'
 import { usePinGate } from '../PinGate'
 import { useToast } from '../Toast'
 import ModeBadge from '../ModeBadge'
@@ -20,7 +20,7 @@ const LIMITS: [string, string][] = [
 
 /** 실전 설정: 켜기·끄기, 한도, 손절·익절, 비상 정지 해제. 위험한 변경은 모두 PIN이 필요하다. */
 export default function Live({ state }: { state: 'loading' | 'ready' | 'error' }) {
-  const [v, setV] = useState<V>(null)
+  const [v, setV] = useState<LiveSettings | null>(null)
   const gate = usePinGate()
   const toast = useToast()
   const [limits, setLimits] = useState<Record<string, string>>({})
@@ -29,7 +29,7 @@ export default function Live({ state }: { state: 'loading' | 'ready' | 'error' }
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   const [lock, setLock] = useState(0)   // seconds of PIN lock left, counted down here
-  const load = () => apiGet('/api/live/settings').then((r) => {
+  const load = () => apiGet<LiveSettings>('/api/live/settings').then((r) => {
     setV(r.body)
     if (r.body?.limits) setLimits(Object.fromEntries(Object.entries(r.body.limits).map(([k, x]) => [k, String(x)])))
     if (r.body) setRates({ stop: r.body.stop, take: r.body.take })

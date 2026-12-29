@@ -1,5 +1,5 @@
-import { goto, appPath } from './base'
-import { useEffect, useState } from 'react'
+import { goto, appPath, subscribeNav, navSnapshot } from './base'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { AppShell } from '@astryxdesign/core/AppShell'
 import { SideNav, SideNavHeading, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav'
 import { Button } from '@astryxdesign/core/Button'
@@ -29,6 +29,7 @@ const PAPER_NOTES = [
 ]
 
 export default function App() {
+  const nav = useSyncExternalStore(subscribeNav, navSnapshot)   // re-render at every client-side move
   const path = appPath()
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   // known from the address at once (/live/...), so the live theme never flashes the paper one
@@ -123,7 +124,7 @@ export default function App() {
           </div>
         )}
         <div className="page-pad-bottom">
-          {body}
+          <div key={nav}>{body}</div>
           {!live && /^\/app\/(paper|orders|auto|ai)/.test(path) && (
             <div className="page paper-notes">{PAPER_NOTES.map((n) => <p key={n}>{n}</p>)}</div>
           )}

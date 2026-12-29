@@ -36,6 +36,7 @@ function Mirror({ pin }: { pin: string }) {
   })
   useEffect(() => { load() }, [])
   const apply = async (account: string) => {
+    if (busy) return
     setBusy(account); setMsg(null); setNote(null)
     const r = await apiPost('/api/live/mirror', { account, mode: pick[account], pin: pin || undefined })
     setBusy('')
@@ -45,11 +46,11 @@ function Mirror({ pin }: { pin: string }) {
     <Stack gap={2} className="panel">
       <Heading level={3}>AI 따라하기</Heading>
       <Note>AI 모의 계좌가 사고판 것을 실계좌에서도 똑같이 합니다. 한 종목에 쓰는 돈은 실계좌 총자산의 10%이고, 한도는 총자산에서 자동으로 정해집니다. 켠 뒤에 AI가 하는 거래만 따라 하고, 이미 가진 종목은 따라 사지 않습니다. 실계좌에 산 종목만 팔며, 직접 산 종목은 건드리지 않습니다. 실제 돈이 사람이 보지 않는 동안 움직이고, 모의와 체결가가 다를 수 있습니다. 비상 정지 중에는 따라 사지 않습니다. 끄거나 지켜보기로 바꿔도 이미 따라 산 종목은 AI가 팔 때 계속 따라 팝니다(새로 사지는 않습니다). 실제 주문으로 켜려면 위 PIN 칸에 PIN을 넣으십시오.</Note>
-      {msg && <Banner status="error" title={msg} />}
+      {msg && <Banner role="alert" status="error" title={msg} />}
       {note && <Banner status="warning" title={note} />}
       {d && !d.available && <Banner status="warning" title={d.error} />}
       {d?.available && d.live_trading_on === false && <Banner status="warning" title="실전 매매 스위치가 꺼져 있습니다. 실제 주문으로 해도 그 스위치를 켜기 전에는 주문이 나가지 않습니다." />}
-      {d?.error && d.available && <Banner status="error" title={d.error} />}
+      {d?.error && d.available && <Banner role="alert" status="error" title={d.error} />}
       {d?.available && Object.keys(d.accounts).map((a) => (
         <Stack key={a} direction="horizontal" gap={2} align="center">
           <Text><b>{MIRROR_NAMES[a] ?? a}</b></Text>
@@ -88,12 +89,14 @@ function Adopt({ pin, reload }: { pin: string; reload: () => void }) {
   const loadOut = () => apiGet('/api/live/reducible').then((r) => setOut(r.body?.items ?? []))
   useEffect(() => { load(); loadOut() }, [])
   const reduce = async (symbol: string) => {
+    if (busy) return
     setBusy(symbol); setMsg(null)
     const r = await apiPost('/api/live/reduce', { symbol, pin: pin || undefined })
     setBusy('')
     if (r.body?.ok) { await loadOut(); reload() } else setMsg(r.body?.error ?? '반영하지 못했습니다')
   }
   const adopt = async (symbol: string) => {
+    if (busy) return
     setBusy(symbol); setMsg(null)
     const r = await apiPost('/api/live/adopt', { symbol, pin: pin || undefined })
     setBusy('')
@@ -103,7 +106,7 @@ function Adopt({ pin, reload }: { pin: string; reload: () => void }) {
     <Stack gap={2} className="panel">
       <Heading level={3}>토스 앱에서 직접 산 종목 가져오기</Heading>
       <Note>가져오면 이 앱이 그 종목에 보호 매도(손절·익절 감시)를 토스에 실제로 걸고, 자동 매도 규칙도 적용합니다. 위 PIN 칸에 PIN을 넣고 누르십시오. 실전이 켜져 있어야 합니다.</Note>
-      {msg && <Banner status="error" title={msg} />}
+      {msg && <Banner role="alert" status="error" title={msg} />}
       {note && <Banner status="warning" title={note} />}
       <Table data={(rows ?? []).map((r) => ({ ...r, id: r.symbol }))} idKey="id" density="compact"
         emptyState={<Text color="secondary">{rows === null ? '확인하는 중입니다' : '가져올 종목이 없습니다'}</Text>}
@@ -132,6 +135,7 @@ function UsProtect({ pin }: { pin: string }) {
   const load = () => apiGet('/api/live/us').then((r) => { setRows(r.body?.items ?? []); setNote(r.body?.note ?? null) })
   useEffect(() => { load() }, [])
   const act = async (path: string, symbol: string) => {
+    if (busy) return
     setBusy(symbol); setMsg(null)
     const r = await apiPost(path, { symbol, pin: pin || undefined })
     setBusy('')
@@ -142,7 +146,7 @@ function UsProtect({ pin }: { pin: string }) {
     <Stack gap={2} className="panel">
       <Heading level={3}>해외 보유 종목 손절·익절 걸기</Heading>
       <Note>누르면 토스에 익절·손절 한 쌍(지정가 매도)이 실제로 걸립니다. 앱이 꺼져도 토스가 감시합니다. 해외 주문은 프리마켓·시간외를 포함해 거래 가능한 모든 시간에 발동하므로, 손절이 얇은 호가에서 불리하게 체결될 수 있습니다. 손절 주문가는 손절 가격의 1% 아래입니다. 위 PIN 칸에 PIN을 넣고 누르십시오. 실전이 켜져 있어야 합니다.</Note>
-      {msg && <Banner status="error" title={msg} />}
+      {msg && <Banner role="alert" status="error" title={msg} />}
       {note && <Banner status="warning" title={note} />}
       <Table data={(rows ?? []).map((r) => ({ ...r, id: r.symbol }))} idKey="id" density="compact"
         emptyState={<Text color="secondary">{rows === null ? '확인하는 중입니다' : '해외 보유 종목이 없습니다'}</Text>}
@@ -179,11 +183,14 @@ function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; 
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const save = async () => {
+    if (busy) return
     setBusy(true); setErr(null)
     const fields: Record<string, string | true | undefined> = { trail_percent: f.trail_percent, hold_days: f.hold_days, pin: pin || undefined }
     for (const k of ['master', 'trailing', 'dead_cross', 'holding'] as const) if (f[k]) fields[k] = true
     for (const [sym, on] of Object.entries(syms)) if (on) fields[`symbol_${sym}`] = true
-    const r = await apiPost('/api/auto/sell', fields)
+    let r: Awaited<ReturnType<typeof apiPost>>
+    try { r = await apiPost('/api/auto/sell', fields) }
+    catch { setBusy(false); setErr('서버에 연결하지 못했습니다. 저장됐는지 화면을 새로 고쳐 확인해 주십시오'); return }
     setBusy(false)
     if (r.body?.redirect) reload()
     else if (r.body?.view === 'auto_confirm.html') askConfirm(r.body)
@@ -193,9 +200,9 @@ function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; 
     <div className="panel"><Stack gap={3}>
       <Heading level={2}>자동 매도</Heading>
       <Note>처음에는 모두 꺼져 있습니다. 전체, 규칙, 종목을 모두 켜야 동작합니다. 손절·익절은 지금처럼 항상 따로 걸립니다. Mac과 앱이 켜져 있을 때만 동작하며 정규장에서 시장가로 팝니다.</Note>
-      {flash === 'sell' && <Banner status="success" title="자동 매도 설정을 저장했습니다." />}
-      {err && <Banner status="error" title={err} />}
-      {v.autosell.error && <Banner status="error" title={v.autosell.error} />}
+      {flash === 'sell' && <Banner role="status" status="success" title="자동 매도 설정을 저장했습니다." />}
+      {err && <Banner role="alert" status="error" title={err} />}
+      {v.autosell.error && <Banner role="alert" status="error" title={v.autosell.error} />}
       {off && <Banner status="warning" title="매매 엔진이 없어 지금은 바꿀 수 없습니다." />}
       <Check disabled={off} checked={f.master} onChange={(b) => setF({ ...f, master: b })}><b>자동 매도 전체 켜기</b></Check>
       <Check disabled={off} checked={f.trailing} onChange={(b) => setF({ ...f, trailing: b })}>트레일링 스탑</Check>
@@ -227,9 +234,14 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
   const [sym, setSym] = useState<string>(v.autobuy.basket[0]?.symbol ?? '')
   const [qty, setQty] = useState('')
   const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   const act = async (fields: Record<string, string | true | undefined>) => {
-    setErr(null)
-    const r = await apiPost('/api/auto/buy', { ...fields, pin: pin || undefined })
+    if (busy) return
+    setErr(null); setBusy(true)
+    let r: Awaited<ReturnType<typeof apiPost>>
+    try { r = await apiPost('/api/auto/buy', { ...fields, pin: pin || undefined }) }
+    catch { setBusy(false); setErr('서버에 연결하지 못했습니다. 저장됐는지 화면을 새로 고쳐 확인해 주십시오'); return }
+    setBusy(false)
     if (r.body?.redirect) reload(); else setErr(r.body?.buy_error ?? r.body?.error ?? '저장하지 못했습니다')
   }
   const save = () => act({ action: 'save', amount: f.amount, ...(f.master ? { master: true as const } : {}),
@@ -238,9 +250,9 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
     <div className="panel"><Stack gap={3}>
       <Heading level={2}>자동 매수</Heading>
       <Note>처음에는 모두 꺼져 있습니다. 전체와 규칙을 모두 켜야 동작합니다. Mac과 앱이 켜져 있을 때만, 정규장에서 시장가로 삽니다. 산 것에는 손절·익절이 걸리고, 매수 한도·유의 종목 확인·비상 정지는 직접 살 때와 같습니다. 그날 하루만 시도하고 다음 날로 넘기지 않습니다.</Note>
-      {flash === 'buy' && <Banner status="success" title="자동 매수 설정을 저장했습니다." />}
-      {err && <Banner status="error" title={err} />}
-      {v.autobuy.error && <Banner status="error" title={v.autobuy.error} />}
+      {flash === 'buy' && <Banner role="status" status="success" title="자동 매수 설정을 저장했습니다." />}
+      {err && <Banner role="alert" status="error" title={err} />}
+      {v.autobuy.error && <Banner role="alert" status="error" title={v.autobuy.error} />}
       {off && <Banner status="warning" title="매매 엔진이 없어 지금은 바꿀 수 없습니다." />}
       <Check disabled={off} checked={f.master} onChange={(x) => setF({ ...f, master: x })}><b>자동 매수 전체 켜기</b></Check>
       <Note>비상 정지를 켜면 꺼집니다. 정지를 해제해도 직접 다시 켜야 합니다.</Note>
@@ -252,7 +264,7 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
         description="2020-07~2022-07 국내 거래대금 상위 200종목, 500만 원 10종목: 손절 −6%·익절 +12%로 팔면 -40.4%, 데드크로스로 팔면 -31.7%, 같은 기간 KODEX200 보유는 +14.4%. 켜지 않기를 권합니다." />
       <Note>골든크로스 1회 매수 금액(원)</Note>
       <input style={field} inputMode="numeric" disabled={off} value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} aria-label="1회 매수 금액" />
-      <Button label="자동 매수 저장" variant="primary" isDisabled={off} onClick={save} />
+      <Button label="자동 매수 저장" variant="primary" isDisabled={off || busy} onClick={save} />
 
       <Heading level={3}>예약 매수</Heading>
       {v.autobuy.reservations.length === 0 ? <Text color="secondary">예약이 없습니다</Text> : (
@@ -261,7 +273,7 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
           {v.autobuy.reservations.map((r: V) => (
             <Stack key={r.id} direction="horizontal" justify="between" align="center">
               <Text>{r.name} {r.qty}주 <Text color="secondary">예약일 {r.day}</Text></Text>
-              <Button label="예약 취소" size="sm" isDisabled={off} onClick={() => act({ action: 'cancel', id: r.id })} />
+              <Button label="예약 취소" size="sm" isDisabled={off || busy} onClick={() => act({ action: 'cancel', id: r.id })} />
             </Stack>
           ))}
         </>
@@ -272,7 +284,7 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
             {v.autobuy.basket.map((s: V) => <option key={s.symbol} value={s.symbol}>{s.name} ({s.symbol})</option>)}
           </select>
           <input style={field} inputMode="numeric" disabled={off} value={qty} onChange={(e) => setQty(e.target.value)} placeholder="수량(주)" aria-label="예약 수량" />
-          <Button label="다음 장에 예약" isDisabled={off} onClick={() => act({ action: 'reserve', symbol: sym, quantity: qty })} />
+          <Button label="다음 장에 예약" isDisabled={off || busy} onClick={() => act({ action: 'reserve', symbol: sym, quantity: qty })} />
         </Stack>
       )}
     </Stack></div>
@@ -284,23 +296,28 @@ function Ratios({ v, flash, reload }: { v: V; flash?: string; reload: () => void
   const [stop, setStop] = useState<string>(v.stop_percent)
   const [take, setTake] = useState<string>(v.take_percent)
   const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   const save = async () => {
-    setErr(null)
-    const r = await apiPost('/api/auto', { stop, take, pin: pin || undefined })
+    if (busy) return
+    setErr(null); setBusy(true)
+    let r: Awaited<ReturnType<typeof apiPost>>
+    try { r = await apiPost('/api/auto', { stop, take, pin: pin || undefined }) }
+    catch { setBusy(false); setErr('서버에 연결하지 못했습니다. 저장됐는지 화면을 새로 고쳐 확인해 주십시오'); return }
+    setBusy(false)
     if (r.body?.redirect) reload(); else setErr(r.body?.error ?? '저장하지 못했습니다')
   }
   return (
     <div className="panel"><Stack gap={3}>
       <Heading level={2}>손절·익절 비율</Heading>
-      {v.unusable && <Banner status="error" title={v.unusable} />}
-      {flash === '1' && <Banner status="success" title="저장했습니다. 새로 사는 것부터 적용합니다." />}
-      {err && <Banner status="error" title={err} />}
+      {v.unusable && <Banner role="alert" status="error" title={v.unusable} />}
+      {flash === '1' && <Banner role="status" status="success" title="저장했습니다. 새로 사는 것부터 적용합니다." />}
+      {err && <Banner role="alert" status="error" title={err} />}
       <Note>새로 사는 것에만 적용합니다. 손절 1~10%, 익절 2~30%.</Note>
       {v.live ? (
         <>
           <Note>손절(%)</Note><input style={field} inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} aria-label="손절 %" />
           <Note>익절(%)</Note><input style={field} inputMode="decimal" value={take} onChange={(e) => setTake(e.target.value)} aria-label="익절 %" />
-          <Button label="저장" variant="primary" onClick={save} />
+          <Button label="저장" variant="primary" isDisabled={busy} onClick={save} />
         </>
       ) : <Text>손절 <b>{v.stop_percent}%</b> · 익절 <b>{v.take_percent}%</b></Text>}
     </Stack></div>
@@ -314,19 +331,23 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
   const [err, setErr] = useState<string | null>(null)
   const [pin, setPin] = useState('')
   const [live, setLive] = useState(false)
-  useEffect(() => { getSession().then((x) => setLive(x?.mode === 'live')) }, [])
+  useEffect(() => { getSession().then((x) => setLive(x?.mode === 'live')).catch(() => undefined) }, [])
+  const [loadErr, setLoadErr] = useState(false)
   const flash = new URLSearchParams(window.location.search).get('saved') ?? undefined
-  const load = () => apiGet('/api/auto').then((r) => setV(r.body))
+  const load = () => apiGet('/api/auto').then((r) => { if (r.status >= 500 || !r.body?.autosell) throw new Error('auto'); setV(r.body); setLoadErr(false) }).catch(() => setLoadErr(true))
   useEffect(() => { if (state === 'ready') load() }, [state])
 
   if (state !== 'ready') return <Stack className="pg"><Text color="secondary">{state === 'error' ? '서버에 연결하지 못했습니다.' : '확인하는 중입니다'}</Text></Stack>
-  if (!v) return <Stack className="pg"><Heading level={1}>자동 매매</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
+  if (!v) return <Stack className="pg"><Heading level={1}>자동 매매</Heading>{loadErr ? <Banner role="alert" status="error" title="서버에 연결하지 못했습니다" endContent={<Button label="다시 시도" onClick={load} />} /> : <Text color="secondary">불러오는 중입니다</Text>}</Stack>
 
   if (confirm) {
     const go = async () => {
+      if (busy) return
       setBusy(true); setErr(null)
       const fields: Record<string, string | true | undefined> = { ...confirm.hidden, agreed: confirm.agreed, pin: live ? pin : undefined }
-      const r = await apiPost('/api/auto/sell', fields)
+      let r: Awaited<ReturnType<typeof apiPost>>
+      try { r = await apiPost('/api/auto/sell', fields) }
+      catch { setBusy(false); setErr('서버에 연결하지 못했습니다. 저장됐는지 화면을 새로 고쳐 확인해 주십시오'); return }
       setBusy(false)
       if (r.body?.redirect) goto(`/app${r.body.redirect}`)
       else setErr(r.body?.sell_error ?? r.body?.error ?? '저장하지 못했습니다')
@@ -338,7 +359,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
           <Heading level={2}>켜면 바로 팔립니다</Heading>
           <Text>아래는 지금 이미 조건에 걸려 있어, 저장하면 정규장에서 곧바로 시장가로 팝니다(장이 닫혀 있으면 다음 정규장).</Text>
           {confirm.rows.map((r: V, i: number) => <Text key={i} weight="semibold">{r.name} <Text color="secondary">{r.label}</Text></Text>)}
-          {err && <Banner status="error" title={err} />}
+          {err && <Banner role="alert" status="error" title={err} />}
           <Stack direction="horizontal" gap={2}>
             <Button label="알겠습니다. 켜고 팝니다" variant="destructive" isLoading={busy} onClick={go} />
             <Button label="취소" variant="ghost" onClick={() => setConfirm(null)} />
@@ -362,9 +383,9 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
             onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} aria-label="PIN 6자리" placeholder="PIN 6자리" />
         </Stack></div>
       )}
-      {v.stop && <Banner status="error" title={`비상 정지 중: ${v.stop.reason}`} description="새 매수를 막았습니다. 해제는 Mac에서 uv run lab app resume 로만 합니다." />}
-      {v.note && <Banner status="error" title={v.note} />}
-      {v.ledger_error && <Banner status="error" title={v.ledger_error} />}
+      {v.stop && <Banner role="alert" status="error" title={`비상 정지 중: ${v.stop.reason}`} description="새 매수를 막았습니다. 해제는 Mac에서 uv run lab app resume 로만 합니다." />}
+      {v.note && <Banner role="alert" status="error" title={v.note} />}
+      {v.ledger_error && <Banner role="alert" status="error" title={v.ledger_error} />}
       {live && <Adopt pin={pin} reload={load} />}
       {live && <Mirror pin={pin} />}
       {live && <UsProtect pin={pin} />}
@@ -375,7 +396,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
       <Ratios v={v} flash={flash} reload={reloadWith('1')} />
       <Stack gap={2} className="panel">
         <Heading level={3}>매수 한도(보기만)</Heading>
-        {v.limits.error ? <Banner status="error" title={v.limits.error} /> : (
+        {v.limits.error ? <Banner role="alert" status="error" title={v.limits.error} /> : (
           <Text>총 투입 {won(v.limits.total_invested)} · 하루 매수 {won(v.limits.daily_buys)} · 보유 {v.limits.max_positions}종목 · 하루 손실 {won(v.limits.daily_loss)} · 1회 매수 {won(v.limits.per_order)}</Text>
         )}
         <Note>바꾸려면 Mac의 data/app/limits.json 파일을 고칩니다.</Note>

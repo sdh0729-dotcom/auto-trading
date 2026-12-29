@@ -1,5 +1,5 @@
 """The live app's AI-follow switch: raising an account to `live` needs the PIN and is refused
-during the emergency stop; `watch` and `off` need nothing; only ai1, ai4 and ai5 exist."""
+during the emergency stop; `watch` and `off` need nothing; only ai1, ai4, ai5 and ai6 exist."""
 from __future__ import annotations
 
 from urllib.parse import urlencode
@@ -41,10 +41,10 @@ def modes(c):
     return {a: v["mode"] for a, v in c.get("/api/live/mirror").json()["accounts"].items()}
 
 
-def test_get_lists_the_three_accounts_all_off_by_default(client):
+def test_get_lists_the_four_accounts_all_off_by_default(client):
     d = client.get("/api/live/mirror").json()
     assert d["ok"] is True and d["records"] == []
-    assert modes(client) == {"ai1": "off", "ai4": "off", "ai5": "off"}
+    assert modes(client) == {"ai1": "off", "ai4": "off", "ai5": "off", "ai6": "off"}
 
 
 def test_live_needs_the_pin_but_watch_and_off_do_not(client):
@@ -69,7 +69,7 @@ def test_live_is_refused_during_the_emergency_stop(client, monkeypatch):
 @pytest.mark.parametrize("account,mode", [("ai2", "live"), ("d4", "watch"), ("ai4", "banana")])
 def test_unlisted_accounts_and_unknown_modes_are_refused(client, account, mode):
     assert post_(client, account=account, mode=mode, pin="123456").status_code == 400
-    assert modes(client) == {"ai1": "off", "ai4": "off", "ai5": "off"}
+    assert modes(client) == {"ai1": "off", "ai4": "off", "ai5": "off", "ai6": "off"}
 
 
 def test_without_a_mirror_the_api_says_so(client):

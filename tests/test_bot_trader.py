@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import date, timedelta
+from decimal import Decimal
 
+import pandas as pd
 import pytest
 
 from autotrade.app.paper import control
@@ -753,3 +755,179 @@ def test_the_drawdown_history_is_worked_out_once_a_day(world, monkeypatch):
     world.at(9, 5, day=DAY2)
     bot.step()
     assert len(calls) == 1
+
+
+# ---------------------------------------------------------------- AI-6: AI-4's buys, closing-price exits
+def closes_from(days, values):
+    return pd.Series([float(v) for v in values], index=pd.DatetimeIndex(days))
+
+
+@pytest.mark.parametrize("values,reason,nth", [
+    ([10_000, 9_201], None, None),
+    ([10_000, 9_200], "손절", 1),                        # exactly -8%
+    ([10_000, 9_000, 12_000], "손절", 1),                # a recovery does not take it back
+    ([10_900, 10_100], None, None),                      # +9%: the line never started
+    ([11_000, 10_231], None, None),
+    ([11_000, 10_230], "트레일링", 1),                   # exactly 0.93 of the peak
+    ([11_000, 13_000, 12_500, 12_090], "트레일링", 3),   # the line rose with the peak
+    ([11_000, 13_000, 12_100, 12_100], None, None),      # and does not fall with the close
+    ([11_000, 9_100], "손절", 1),                        # a gap through both lines
+    ([20_000] * 40, None, None),                         # no last day, no take profit
+])
+def test_the_closing_price_rule(values, reason, nth):
+    days = pd.bdate_range("2026-12-02", periods=len(values))
+    found = trader.close_exit(closes_from(days, values), Decimal(10_000))
+    if reason is None:
+        assert found is None
+    else:
+        assert found[1].startswith(reason) and found[0] == days[nth].date()
+
+
+def sixth(world, symbols=SYMBOLS[:2]):
+    """AI-6 holding `symbols`, bought on DAY near 10,000; `bot.stored` is its closes."""
+    surge_file(symbols)
+    led = account.ledger("ai6", clock=world.clock)
+    broker = PaperBroker(led, world.costs, world.session, clock=world.clock)
+    stored = {}
+    bot = trader.AiTrader(broker, led, world.client, world.session, world.clock, name="ai6",
+                          closes=stored.get)
+    bot.stored = stored
+    world.on(bot)
+    bot.step()
+    assert held(bot) == sorted(symbols)
+    return bot
+
+
+def test_ai6_is_off_until_switched_on_and_starts_empty():
+    assert "ai6" in account.ACCOUNTS and not account.load("ai6")[0].on
+    assert not account.ledger("ai6").state().positions
+
+
+def test_ai6_buys_what_ai4_buys_for_the_same_money(world):
+    six = sixth(world, SYMBOLS[4:7])
+    four = fourth(world)
+    four.step()
+    a, b = six.ledger.state(), four.ledger.state()
+    assert {s: (p.qty, p.cost) for s, p in a.positions.items()} \
+        == {s: (p.qty, p.cost) for s, p in b.positions.items()} and a.cash == b.cash
+
+
+def test_ai6_sells_at_the_next_open_after_a_close_8_percent_down(world):
+    bot = sixth(world)
+    low, fine = SYMBOLS[:2]
+    world.client.price[low] = 7_500                       # intraday: not judged
+    world.at(14, 0)
+    bot.step()
+    assert held(bot) == [low, fine]
+    bot.stored[low] = closes_from([DAY], [9_000])
+    bot.stored[fine] = closes_from([DAY], [9_500])
+    world.client.price[low] = 8_000                       # opens lower still: sold there
+    world.open_day(DAY2)
+    world.at(9, 0, 40, day=DAY2)
+    bot.step()
+    assert held(bot) == [low, fine]                       # not before 09:01
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    bot.step()
+    assert held(bot) == [fine]
+    assert len(texts(bot, "sell")) == 1 and "손절" in texts(bot, "sell")[0]
+    fill = list(bot.ledger.state().fill_ids.values())[-1]
+    assert 7_900 <= fill[2] <= 8_000
+
+
+def test_ai6_trailing_sale_says_so_and_goes_on_when_switched_off(world):
+    bot = sixth(world)
+    a, b = SYMBOLS[:2]
+    bot.switch(False)
+    days = sessions_after(world, DAY, 3)
+    bot.stored[a] = closes_from([DAY, *days[:2]], [11_500, 12_000, 11_000])
+    bot.stored[b] = closes_from([DAY, *days[:2]], [11_500, 12_000, 11_900])
+    world.open_day(days[2])
+    world.at(9, 2, day=days[2])
+    bot.step()
+    assert held(bot) == [b] and "트레일링" in texts(bot, "sell")[0]
+
+
+def test_ai6_without_the_last_close_judges_nothing(world):
+    bot = sixth(world)
+    days = sessions_after(world, DAY, 2)
+    bot.stored[SYMBOLS[0]] = closes_from([DAY], [10_000])        # days[0] is missing
+    world.client.price[SYMBOLS[0]] = 7_500                       # the price alone sells nothing
+    world.open_day(days[1])
+    world.at(9, 2, day=days[1])
+    bot.step()
+    assert held(bot) == SYMBOLS[:2] and texts(bot, "error") == []
+    assert sum("보류" in x for x in texts(bot, "wait")) == 2
+
+
+def test_ai6_sells_later_when_the_quote_failed_and_the_price_recovered(world):
+    bot = sixth(world)
+    a, b = SYMBOLS[:2]
+    days = sessions_after(world, DAY, 2)
+    bot.stored[b] = closes_from([DAY, days[0]], [10_000, 10_000])
+    bot.stored[a] = closes_from([DAY], [9_000])
+    world.open_day(days[0])
+    price = world.client.price.pop(a)
+    world.at(9, 2, day=days[0])
+    bot.step()
+    assert held(bot) == [a, b]
+    world.client.price[a] = price
+    bot.stored[a] = closes_from([DAY, days[0]], [9_000, 10_500])
+    world.open_day(days[1])
+    world.at(9, 2, day=days[1])
+    bot.step()
+    assert held(bot) == [b]
+
+
+def test_ai6_holds_judgement_when_the_closes_were_rescaled(world):
+    bot = sixth(world)
+    for s in SYMBOLS[:2]:
+        bot.stored[s] = closes_from([DAY], [2_000])              # a 5:1 split
+    world.open_day(DAY2)
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    assert held(bot) == SYMBOLS[:2] and any("액면분할" in x for x in texts(bot, "wait"))
+
+
+def test_ai6_has_no_twentieth_session_and_no_25_percent_sale(world):
+    bot = sixth(world)
+    days = sessions_after(world, DAY, 25)
+    for s in SYMBOLS[:2]:
+        world.client.price[s] = 12_900
+        bot.stored[s] = closes_from([DAY, *days[:-1]], [18_700] * 25)
+    # +87% on the closes and inside the trailing line all along
+    world.open_day(days[-1])
+    world.at(10, 30, day=days[-1])
+    account.save(replace(account.load("ai6")[0], base=1_000_000), "ai6")
+    bot.step()
+    assert held(bot) == SYMBOLS[:2]
+    assert texts(bot, "sell") == [] and texts(bot, "profit") == []
+
+
+def test_ai6_fills_the_freed_place_from_the_ranking_once_the_sale_is_done(world):
+    bot = sixth(world, SYMBOLS[:3])                              # 2M + 2M + the rest
+    low = SYMBOLS[0]
+    for s in SYMBOLS[:3]:
+        bot.stored[s] = closes_from([DAY], [9_000 if s == low else 10_000])
+    surge_file([low, SYMBOLS[5]], asof=DAY)
+    world.open_day(DAY2)
+    bars = world.client.bars[low]
+    world.client.bars[low] = {}                                  # no trade yet: the buying waits
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    assert DAY2.isoformat() not in account.load("ai6")[0].days
+    world.client.bars[low] = bars
+    world.at(9, 4, day=DAY2)
+    bot.step()
+    assert held(bot) == sorted([*SYMBOLS[1:3], SYMBOLS[5]])
+
+
+def test_ai4_ignores_the_closing_price_rule(world):
+    surge_file(SYMBOLS[:2])
+    bot = fourth(world)
+    bot._closes = lambda s: closes_from([DAY], [8_000])
+    bot.step()
+    world.open_day(DAY2)
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    assert held(bot) == SYMBOLS[:2] and texts(bot, "sell") == []

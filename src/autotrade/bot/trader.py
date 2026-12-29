@@ -2,7 +2,7 @@
 
 AI-1 buys the day's ranking from the top; AI-2 buys only what Claude chose from that ranking's
 candidates (the stored pick; Claude is not called here, and a name it chose that cannot be
-bought is not replaced). Up to three new names a morning; sold on the 20th session. No stop or take (AI-5 alone has a stop loss of 15%, spec 2026-12-18-ai5-stop-design.md): the emergency stop and the drawdown stop only end the buying. It
+bought is not replaced). Up to three new names a morning; sold on the 20th session. No stop or take (AI-5 has a stop loss of 15%, spec 2026-12-18-ai5-stop-design.md; AI-6 buys like AI-4 and sells only by a stop and a trailing line judged on closes, spec 2026-12-30-ai6-exit-design.md): the emergency stop and the drawdown stop only end the buying. It
 only ever places market orders on the paper broker of its own ledger; the user's paper
 account is never touched. The paper engine is not used: it would add protective sells.
 
@@ -46,6 +46,11 @@ PICKER = "ai2"                      # buys Claude's picks, not the ranking
 SURGER = "ai4"                      # buys the volume-surge ranking, not the model score
 STOPPER = "ai5"                     # AI-1's buys, and a stop loss on top
 STOP_LOSS = Decimal("0.15")         # AI-5 sells a holding worth this much less than it cost
+TRAILER = "ai6"                     # AI-4's buys, sold only by the closing-price rule below
+CLOSE_STOP = Decimal("0.92")        # AI-6: a close at or under this times the average price
+TRAIL_FROM = Decimal("1.10")        # AI-6: a close this far up starts the trailing line
+TRAIL_LINE = Decimal("0.93")        # AI-6: ... which is this times the highest close since
+SAME_SCALE = (Decimal("0.53"), Decimal("1.87"))    # buy-day close / price paid within a day's limits
 NOTHING = "Claude가 살 곳을 고르지 않았습니다"
 STOPPED = "비상 정지 중에는 AI 계좌를 켤 수 없습니다. Mac에서 해제한 뒤 켜 주십시오"
 HELD = "낙폭 정지 중이라 사지 않았습니다"
@@ -60,6 +65,23 @@ def _fills(state: State, side: str, day: date) -> set[str]:
     """Symbols with a fill of `side` on `day`."""
     return {state.orders[f[0]].symbol for f in state.fill_ids.values()
             if state.orders[f[0]].side == side and kst_day(f[5]) == day}
+
+
+def close_exit(closes: pd.Series, average: Decimal) -> tuple[date, str] | None:
+    """AI-6's rule over the closes since the buy, oldest first: (the session, why) of the first
+    close that calls for a sale at the next open, else None. The first one stands: a later
+    recovery does not take it back. The peak only rises, so the line does too."""
+    peak = None
+    for at, value in closes.items():
+        close = Decimal(str(float(value)))
+        if close <= average * CLOSE_STOP:
+            return at.date(), f"손절: 종가 {close:,.0f}원이 평균 매수가 {average:,.0f}원의 -8% 이하"
+        if peak is not None or close >= average * TRAIL_FROM:
+            peak = close if peak is None else max(peak, close)
+            if close <= peak * TRAIL_LINE:
+                return at.date(), (f"트레일링: 종가 {close:,.0f}원이 최고 종가 {peak:,.0f}원의 "
+                                   f"-7%({peak * TRAIL_LINE:,.0f}원) 이하")
+    return None
 
 
 class AiTrader:
@@ -211,7 +233,11 @@ class AiTrader:
             due = False
         if self.session.phase(now) != "continuous":
             return
-        self._sell_pass(state, today)
+        waiting = False
+        if self.name != TRAILER:
+            self._sell_pass(state, today)
+        elif now >= day.open + BUY_AFTER:
+            waiting = self._close_sells(state, today)
         if self.name == SURGER and not error and (settings.on or settings.liquidate):
             settings = self._take_profit(settings, today)
             if settings.liquidate:                 # still selling: nothing is bought meanwhile
@@ -221,6 +247,8 @@ class AiTrader:
         settings = self._drawdown_stop(settings, self.ledger.state(), today)
         if settings is None or settings.tripped or not settings.on:
             return
+        if waiting and now < day.open + NO_TRADE_AFTER:
+            return                      # AI-6: the money of a sale still to come buys today too
         if due and now >= day.open + BUY_AFTER:
             self._buy_pass(settings, today, now, day.open)
 
@@ -369,6 +397,42 @@ class AiTrader:
                 self._sell_one(self.ledger.state(), symbol, today,
                                f"원가 대비 {STOP_LOSS:.0%} 하락 손절(코드)")
 
+    def _close_sells(self, state: State, today: date) -> bool:
+        """AI-6: sell what a close since the buy called for (`close_exit`). True while such a
+        sale has not gone through. Without the last session's close nothing is judged."""
+        previous, waiting = previous_session(self.session, today), False
+        for symbol, (_, bought) in sorted(lots(state).items()):
+            if bought >= today:
+                continue
+            average = state.positions[symbol].avg_price
+            try:
+                closes = self._closes(symbol)
+            except Exception as e:
+                log.info("AI-6 closes unavailable: %s", type(e).__name__)
+                closes = None
+            if closes is not None:
+                closes = closes[(closes.index >= pd.Timestamp(bought))
+                                & (closes.index <= pd.Timestamp(previous))].dropna()
+            if closes is None or closes.empty:
+                self._record(symbol, "wait", f"{previous:%m-%d} 종가가 없어 매도 판정을 보류합니다")
+                continue
+            first = Decimal(str(float(closes.iloc[0]))) / average
+            if (closes.index[0].date() == bought
+                    and not SAME_SCALE[0] <= first <= SAME_SCALE[1]):
+                self._record(symbol, "wait", "저장된 종가와 매수가의 기준이 달라(액면분할 등) "
+                             "매도 판정을 보류합니다. 직접 확인해 주십시오")
+                continue
+            found = close_exit(closes, average)
+            if found is None:
+                if closes.index[-1].date() != previous:
+                    self._record(symbol, "wait",
+                                 f"{previous:%m-%d} 종가가 없어 매도 판정을 보류합니다")
+                continue
+            on, why = found
+            if not self._sell_one(state, symbol, today, f"{why} ({on:%m-%d} 종가 판정)"):
+                waiting = True
+        return waiting
+
     def _sell_one(self, state: State, symbol: str, today: date, label: str,
                   note: str = "") -> bool:
         """Sell all of it at market, once a day: True when sold now."""
@@ -441,7 +505,7 @@ class AiTrader:
 
         missing = "점수"
         try:
-            if self.name == SURGER:
+            if self.name in (SURGER, TRAILER):
                 missing = "급증 순위"
                 surged = read(paths.surge_dir())
                 if surged["version"] != paths.SURGE_VERSION:

@@ -23,7 +23,7 @@ from autotrade.app.paper.ledger import client_order_id_for, kst_day
 from autotrade.app.paper.limits import Limits
 from autotrade.data.store import app_dir
 
-MIRRORED = ("ai1", "ai4", "ai5")           # rule-based accounts only: Claude never reaches orders
+MIRRORED = ("ai1", "ai4", "ai5", "ai6")           # rule-based accounts only: Claude never reaches orders
 RETRYABLE = ("invalid-request",)           # a refusal that may pass (no quote, stale sync); others will not
 MAX_ATTEMPTS = 100                         # orders tried for one wish before it is given up
 BUY_WINDOW = timedelta(minutes=30)         # a buy is followed only this long after the AI made it

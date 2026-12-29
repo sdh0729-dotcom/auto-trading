@@ -40,7 +40,7 @@ uv run lab --help      # sync → collect → screen → validate → verify --f
 
 한 서버(`lab app run`, 기본 `--mode both`)가 모의 앱(`/`)과 실전 앱(`/live/`)을 함께 띄웁니다. 모의 계좌에서는
 주문과 손절·익절 보호 매도를 연습하고 `uv run lab app paper-report`로 통과 기준을 확인합니다. 실전 앱은 모의 기준을
-통과한 뒤 사용자가 결정해 켭니다. AI 모의 계좌(ai1~ai5, d1~d5)는 두 모드가 같이 쓰며, ai1·4·5의 모의 매매를 실계좌가
+통과한 뒤 사용자가 결정해 켭니다. AI 모의 계좌(ai1~ai6, d1~d5)는 두 모드가 같이 쓰며, ai1·4·5·6의 모의 매매를 실계좌가
 따라 하는 "AI 따라하기"는 계좌마다 끔/표시만/실제 주문을 직접 고릅니다(기본 끔).
 
 - 비상 정지: `uv run lab app stop [--mode both|paper|live]`(기본 both), 해제는 `lab app resume --mode ...`

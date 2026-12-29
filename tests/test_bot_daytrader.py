@@ -57,8 +57,8 @@ def test_only_day_names_and_paper_broker(world):
 
 
 def test_accounts_are_registered_and_swing_ones_unchanged():
-    assert list(account.ACCOUNTS)[:5] == ["ai1", "ai2", "ai3", "ai4", "ai5"]
-    assert list(account.ACCOUNTS)[5:] == ["d1", "d2", "d3", "d4", "d5"]
+    assert list(account.ACCOUNTS)[:6] == ["ai1", "ai2", "ai3", "ai4", "ai5", "ai6"]
+    assert list(account.ACCOUNTS)[6:] == ["d1", "d2", "d3", "d4", "d5"]
 
 
 def test_for_engine_routes_day_names_only(world):

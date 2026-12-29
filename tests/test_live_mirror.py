@@ -87,7 +87,7 @@ def test_broken_settings_file_means_everything_off_with_a_reason(tmp_path):
 
 def test_settings_round_trip_through_save_and_load(tmp_path):
     path = tmp_path / "mirror.json"
-    s = mirror.Settings(modes={"ai1": "off", "ai4": "live", "ai5": "watch"},
+    s = mirror.Settings(modes={"ai1": "off", "ai4": "live", "ai5": "watch", "ai6": "off"},
                         cursors={"ai4": 21}, owners={"031820": ("ai4",)}, qty={"031820": 82},
                         base={"031820": 5})
     mirror.save(path, s)
@@ -106,8 +106,10 @@ def test_raising_a_mode_puts_the_cursor_at_the_end_of_the_ai_ledger():
     assert mirror.set_mode(watching, "ai4", "live", tail=70).cursors["ai4"] == 70  # raised again
 
 
-def test_only_ai1_ai4_ai5_can_be_mirrored():
+def test_only_the_rule_accounts_can_be_mirrored():
     s = mirror.Settings.off()
+    assert mirror.MIRRORED == ("ai1", "ai4", "ai5", "ai6") and s.modes["ai6"] == "off"
+    assert mirror.set_mode(s, "ai6", "live", tail=7).cursors["ai6"] == 7
     for account in ("ai2", "ai3", "d4"):
         with pytest.raises(ValueError):
             mirror.set_mode(s, account, "live", tail=1)

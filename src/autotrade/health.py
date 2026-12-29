@@ -71,7 +71,7 @@ def check_files(now: datetime, root: Path | None = None) -> list[tuple[str, str]
 def check_ai() -> list[tuple[str, str]]:
     from autotrade.bot import account
 
-    names = [n for n in ("ai1", "ai2", "ai3", "ai4", "ai5", *account.DAY_NAMES)]
+    names = list(account.ACCOUNTS)
     on, broken = [], []
     for n in names:
         settings, error = account.load(n)

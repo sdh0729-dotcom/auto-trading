@@ -152,7 +152,7 @@ def _account(name: str, runner, client, session, now) -> dict:
         position = state.positions[symbol]
         bought = opened_lots[symbol][1] if symbol in opened_lots else None
         left = None
-        if bought is not None:
+        if bought is not None and name != trader.TRAILER:      # AI-6 has no last day
             passed = len(_sessions(session, bought + timedelta(days=1), today))
             if name in account.DAY_NAMES:           # same-day accounts: out before noon
                 left = 0

@@ -21,12 +21,12 @@ import time
 from datetime import datetime
 from decimal import Decimal
 from typing import Callable
-from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
+from autotrade.app.forms import request_fields
 from autotrade.app.ai_web import _plain
 from autotrade.app import basket as basket_store
 from autotrade.app import portfolio, quote, stocks
@@ -70,10 +70,7 @@ class Invalid(ValueError):
     """A request that is refused at review; the message is Korean and safe to show."""
 
 
-async def _fields(request: Request) -> dict[str, str]:
-    # the body `web._guard` already read, checked and kept
-    parsed = parse_qs((await request.body()).decode("utf-8", "replace"))
-    return {key: values[0] for key, values in parsed.items()}
+_fields = request_fields
 
 
 def _keep(store: dict, key: str, value, most: int) -> None:

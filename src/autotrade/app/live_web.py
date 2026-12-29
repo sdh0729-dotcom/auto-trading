@@ -8,12 +8,12 @@ from __future__ import annotations
 import logging
 import re
 from decimal import Decimal
-from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from autotrade.app.forms import request_fields
 from autotrade.app.live import mirror as ai_mirror
 from autotrade.app.live import pin as live_pin
 from autotrade.app.live import settings
@@ -29,9 +29,7 @@ PIN_MESSAGES = {"wrong": "PIN이 맞지 않습니다", "locked": "PIN을 여러 
                 "unset": "PIN이 아직 없습니다. Mac에서 `lab app set-pin --mode live`로 정해 주십시오"}
 
 
-async def _fields(request: Request) -> dict[str, str]:
-    parsed = parse_qs((await request.body()).decode("utf-8", "replace"))
-    return {k: v[0] for k, v in parsed.items()}
+_fields = request_fields
 
 
 def register(app: FastAPI) -> None:

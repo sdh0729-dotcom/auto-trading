@@ -8,17 +8,16 @@ tops by their 20-day excess return once 20 trading days have passed, and says no
 enough days are in."""
 from __future__ import annotations
 
-import json
 from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
-from autotrade.bot import score
-from autotrade.bot.paths import VERSION, bot_root, scores_dir
+from autotrade.bot import score, shadow_common
+from autotrade.bot.paths import VERSION, bot_root
 from autotrade.config import load_lab
 from autotrade.data.store import load_panel
-from autotrade.flows import data, features, model
+from autotrade.flows import data
 from autotrade.study import combined, overlay, seven
 
 TOP = 10
@@ -36,45 +35,18 @@ def records_path() -> Path:
 
 
 def read_records() -> list[dict]:
-    path = records_path()
-    if not path.exists():
-        return []
-    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+    return shadow_common.read_records(records_path())
 
 
 def _stored(asof: date | None) -> dict:
-    if asof is None:
-        files = sorted(scores_dir().glob("*.json")) if scores_dir().exists() else []
-        if not files:
-            raise score.NotReady("저장된 점수가 없어요: `lab bot score`를 먼저")
-        return json.loads(files[-1].read_text(encoding="utf-8"))
-    path = scores_dir() / f"{asof.isoformat()}.json"
-    if not path.exists():
-        raise score.NotReady(f"{asof} 점수가 없어요: `lab bot score`를 먼저")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return shadow_common.stored(asof)
 
 
 def _v5_ranking(asof: pd.Timestamp) -> tuple[list[str], pd.Index]:
     """(V5's top symbols of `asof`, the symbols the original score may rank). Same inputs, same
     training block, same rows and tie order as `score._compute`; only two columns are added."""
-    panel, flows = data.load(until=asof.date())
-    if len(panel.close.index) < 2 or panel.close.index[-1] != asof:
-        raise score.NotReady(f"일봉이 {asof.date()}까지 없어요")
-    panel, X, mask = combined.frames(panel, flows, score._statements(), asof.date())
-    if asof not in X.index.get_level_values("date"):
-        raise score.NotReady("후보가 없어요")
-    _, usable = score._check(panel, X, mask, asof)
-    add = overlay.extra_features(panel, mask, "short")
-    if not add.index.equals(X.index):
-        raise score.NotReady("V5 특징의 행이 결합 모델과 달라요")
-    dates = panel.close.index
-    start = score.block_start(dates, asof)
-    y = features.label(panel, mask, combined.HORIZON)
-    scores = model.walk_forward(X.join(add), y, dates, start.date(), asof.date(),
-                                combined.HORIZON)
-    day = scores.loc[asof]
-    ranked = day[day.index.isin(usable)].sort_index().sort_values(ascending=False, kind="stable")
-    return [str(s) for s in ranked.head(TOP).index], usable
+    return shadow_common.ranking(asof, lambda panel, mask: overlay.extra_features(panel, mask, "short"),
+                                 "V5", TOP)
 
 
 def record(asof: date | None = None) -> dict:
@@ -91,9 +63,7 @@ def record(asof: date | None = None) -> dict:
     row = {"asof": day, "version": VERSION, "features": list(FEATURES),
            "v5": [{"rank": i + 1, "symbol": s} for i, s in enumerate(top)],
            "base": [{"rank": i + 1, "symbol": s} for i, s in enumerate(base)]}
-    records_path().parent.mkdir(parents=True, exist_ok=True)
-    with records_path().open("a", encoding="utf-8") as f:
-        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    shadow_common.append_record(records_path(), row)
     return {"status": "recorded", "asof": day}
 
 
@@ -124,21 +94,8 @@ def matured_rows(records: list[dict], dates: pd.DatetimeIndex, fwd: pd.DataFrame
 
 
 def summarize(rows: list[dict], recorded: int) -> str:
-    n = len(rows)
-    if n < MIN_DAYS:
-        return (f"아직 {n}일 쌓임 (기록 {recorded}일 중 20거래일이 지난 날). "
-                f"{MIN_DAYS}일 이상 쌓이기 전에는 비교하지 않아요.")
-    v5 = pd.Series([r["v5"] for r in rows])
-    base = pd.Series([r["base"] for r in rows])
-    diff = v5 - base
-    _, _, t = seven.newey_west_t(diff, HORIZON - 1)
-    return "\n".join([
-        f"표본 {n}일 (기록 {recorded}일), {rows[0]['asof']} ~ {rows[-1]['asof']}",
-        f"V5 상위 {TOP} 20일 초과수익 평균   {v5.mean() * 100:+.2f}%",
-        f"원본 상위 {TOP} 20일 초과수익 평균 {base.mean() * 100:+.2f}%",
-        f"차이(V5 - 원본)                   {diff.mean() * 100:+.2f}%p  (뉴이-웨스트 t {t:+.2f})",
-        f"겹치는 종목 비율 평균             {sum(r['overlap'] for r in rows) / n:.0%}",
-        "이웃한 날의 20일 구간은 겹쳐서 사실상 독립 표본은 이보다 적어요."])
+    return shadow_common.summarize(rows, recorded, name="V5", top=TOP, min_days=MIN_DAYS,
+                                   horizon=HORIZON)
 
 
 def report() -> str:

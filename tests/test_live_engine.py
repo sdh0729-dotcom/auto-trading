@@ -15,6 +15,7 @@ class Fake:
     def __init__(self):
         self.order = {}
         self.open = []
+        self.closed = []
         self.cond = {}
 
     def get_order(self, oid):
@@ -22,6 +23,9 @@ class Fake:
 
     def list_open_orders(self, symbol=None):
         return self.open
+
+    def list_closed_orders(self, symbol=None):
+        return self.closed
 
     def get_protection(self, cid):
         return self.cond[cid]
@@ -80,6 +84,40 @@ def test_an_unknown_order_is_bound_when_exactly_one_matches(tmp_path):
     fake.order["o7"] = info(order_id="o7")
     s.sync_once()
     assert link.get("orders", o.id)["toss_order_id"] == "o7"
+    assert link.get("orders", o.id)["state"] == "accepted"
+
+
+def test_an_unknown_order_matches_when_toss_gives_the_time_as_text(tmp_path):
+    s, ledger, link, fake, o, _ = setup(tmp_path)
+    link.put("orders", o.id, state="unknown", client_order_id=o.client_order_id, sent_at=NOW)
+    fake.open = [info(order_id="o7", ordered_at="2026-12-22T09:05:03+09:00")]
+    fake.order["o7"] = info(order_id="o7")
+    s.sync_once()
+    assert s.problem is None and link.get("orders", o.id)["toss_order_id"] == "o7"
+
+
+def test_a_market_order_that_already_filled_is_found_among_the_closed_ones(tmp_path):
+    s, ledger, link, fake, o, _ = setup(tmp_path)
+    link.put("orders", o.id, state="unknown", client_order_id=o.client_order_id, sent_at=NOW)
+    fake.closed = [info(order_id="o8", status="FILLED", filled_quantity=10, average_price=70000,
+                        filled_amount=700000, commission=105, tax=0,
+                        ordered_at="2026-12-22T09:05:01+09:00")]
+    fake.order["o8"] = fake.closed[0]
+    s.sync_once()
+    assert link.get("orders", o.id)["state"] == "accepted"
+    assert ledger.state().orders[o.id].status == "FILLED"
+
+
+def test_an_order_stuck_in_sending_is_looked_for_after_two_minutes(tmp_path):
+    s, ledger, link, fake, o, clock = setup(tmp_path)
+    link.put("orders", o.id, state="sending", client_order_id=o.client_order_id, sent_at=NOW)
+    fake.open = [info(order_id="o9", ordered_at="2026-12-22T09:05:03+09:00")]
+    fake.order["o9"] = info(order_id="o9")
+    clock["t"] = NOW + timedelta(seconds=30)
+    s.sync_once()
+    assert link.get("orders", o.id)["state"] == "sending"       # still being sent: left alone
+    clock["t"] = NOW + timedelta(minutes=3)
+    s.sync_once()
     assert link.get("orders", o.id)["state"] == "accepted"
 
 
@@ -460,3 +498,20 @@ def test_request_buy_uses_the_limits_it_is_given(tmp_path, monkeypatch):
         e.request_buy("005930", 1, "MARKET", None, "auto-mirror-buy-ai4-b",
                       limits=MIRROR_LIMITS)                 # passed the limits: it reached Toss
     assert len(orders.calls) == 1
+
+
+def test_the_live_engine_previews_a_market_buy_and_a_sell_without_crashing(tmp_path, monkeypatch):
+    e, _, _ = engine(tmp_path, monkeypatch)
+    buy = e.preview("005930", "BUY", 10, "MARKET", None, 70000)
+    assert buy["unit"] == 70100                         # one tick of slippage on 70,000
+    assert buy["commission"] == 106                     # 701,000 * 0.00015, rounded up
+    assert buy["total"] == 701_000 + 106 and buy["tax"] == 0
+    sell = e.preview("005930", "SELL", 10, "MARKET", None, 70000)
+    assert sell["unit"] == 69900 and sell["tax"] == 1259     # 699,000 * 0.0018, rounded up
+    limit = e.preview("005930", "BUY", 1, "LIMIT", 70000, 70000)
+    assert limit["unit"] == 70000
+
+
+def test_the_fee_rate_of_a_live_engine_is_not_zero(tmp_path, monkeypatch):
+    e, _, _ = engine(tmp_path, monkeypatch)
+    assert e.cost_rates.commission == Decimal("0.00015")

@@ -160,6 +160,8 @@ class TossOrderClient:
                 continue
             if resp.status_code >= 500:
                 raise OrderUnconfirmed(client_order_id, f"HTTP {resp.status_code}")
+            if resp.status_code == 204 and method == "DELETE":      # documented: no body
+                return {}
             if resp.status_code != 200:
                 raise parse_error(resp)
             try:
@@ -201,7 +203,7 @@ class TossOrderClient:
     @staticmethod
     def _order(raw: dict) -> OrderInfo:
         ex = raw.get("execution") or {}
-        filled = _whole(ex.get("filledQuantity", "0"), "filledQuantity")
+        filled = _whole(ex.get("filledQuantity") or "0", "filledQuantity")
         amount = _whole_or_none(ex.get("filledAmount"), "filledAmount")
         if filled and amount is None:
             raise ValueError("filledAmount is missing for a filled order")
@@ -222,7 +224,15 @@ class TossOrderClient:
                                         headers=self._c._account_headers()))
 
     def list_open_orders(self, symbol: str | None = None) -> list[OrderInfo]:
-        params = {"status": "OPEN", **({"symbol": symbol} if symbol else {})}
+        return self._list("OPEN", symbol)
+
+    def list_closed_orders(self, symbol: str | None = None) -> list[OrderInfo]:
+        """Finished orders (filled, canceled, rejected): where a market order that filled at
+        once is found when its answer never came."""
+        return self._list("CLOSED", symbol)
+
+    def _list(self, status: str, symbol: str | None) -> list[OrderInfo]:
+        params = {"status": status, **({"symbol": symbol} if symbol else {})}
         res = self._c._get("/api/v1/orders", "ORDER_HISTORY", params,
                            headers=self._c._account_headers())
         return [self._order(o) for o in res["orders"]]

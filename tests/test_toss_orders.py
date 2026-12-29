@@ -436,3 +436,11 @@ def test_open_protections_with_dollar_prices_are_listed(tmp_path, respx_mock):
     [info] = oc.list_open_protections()
     assert info.symbol == "NVDA" and info.legs[0]["trigger"] == Decimal("145.10")
     assert info.quantity == 1
+
+
+def test_cancel_protection_accepts_the_documented_204_without_a_body(tmp_path, respx_mock):
+    route = respx_mock.delete(f"{BASE}/api/v1/conditional-orders/k-1").mock(
+        return_value=httpx.Response(204))
+    oc, _ = make(tmp_path)
+    oc.cancel_protection("k-1")
+    assert route.call_count == 1

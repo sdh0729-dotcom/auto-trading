@@ -65,7 +65,7 @@ import threading
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 from typing import Callable
 
@@ -75,7 +75,8 @@ from autotrade.app.paper.coverage import (MINUTE, EngineFile, continuous_minutes
                                           continuous_seconds, floor_minute)
 from autotrade.app.paper.ledger import Ledger, LedgerError, State, TokenReused, kst_day
 from autotrade.app.paper.limits import CostRates, Limits, check_buy, load_limits
-from autotrade.app.paper.market import KrSession, can_register, protection_prices
+from autotrade.app.paper.market import (KrSession, can_register, protection_prices,
+                                        round_to_tick, tick_size, ticks_below)
 from autotrade.app.paper.types import ConditionalRequest, Leg, Order, OrderRequest
 from autotrade.data.store import app_dir
 
@@ -106,6 +107,10 @@ DEFAULT_STOP, DEFAULT_TAKE = Decimal("0.03"), Decimal("0.06")
 STOP_RANGE = (Decimal("0.01"), Decimal("0.10"))
 TAKE_RANGE = (Decimal("0.02"), Decimal("0.30"))
 COUNTABLE = ("unprotected", "partially_protected", "protection_failed")
+
+
+def _ceil_won(x: Decimal) -> int:
+    return int(x.to_integral_value(rounding=ROUND_CEILING))
 
 
 class EngineBusy(RuntimeError):
@@ -1047,6 +1052,28 @@ class Engine:
     def cost_rates(self) -> CostRates:
         return self._rates
 
+    def _slipped(self, symbol: str, side: str, quote: int) -> int:
+        """`quote` moved against the order by the configured slippage ticks (the paper fill's
+        rule, from this engine's own rates so any broker works)."""
+        product = self.broker.product(symbol)
+        if side == "BUY":
+            p = round_to_tick(Decimal(quote), product, "up")
+            for _ in range(self._rates.slippage_ticks):
+                p += tick_size(Decimal(p), product)
+            return p
+        return ticks_below(round_to_tick(Decimal(quote), product, "down"),
+                           self._rates.slippage_ticks, product)
+
+    @staticmethod
+    def _cap(limits, side: str, price: int) -> int:
+        if limits is None:
+            return price
+        return min(price, limits[1]) if side == "BUY" else max(price, limits[0])
+
+    def _sell_tax(self, symbol: str) -> Decimal:
+        rates = self._rates.sell_tax
+        return Decimal(str(rates.get(self.broker.product(symbol), rates["stock"])))
+
     def preview(self, symbol: str, side: str, qty: int, order_type: str, price: int | None,
                 quote: int | None) -> dict:
         """What an order would come to, for the review screen. Reads only: nothing is
@@ -1058,11 +1085,11 @@ class Engine:
         if order_type == "LIMIT":
             unit = price
         else:
-            unit = b._cap(symbol, today, side, b._ticks_up(quote, symbol) if side == "BUY"
-                          else b._ticks_down(quote, symbol))
+            unit = self._cap(limits, side, self._slipped(symbol, side, quote))
         gross = qty * unit
-        commission = b.commission(qty, unit)
-        tax = b.tax(symbol, qty, unit) if side == "SELL" else 0
+        commission = _ceil_won(Decimal(gross) * self._rates.commission)
+        tax = (_ceil_won(Decimal(gross) * (self._sell_tax(symbol) + self._rates.sec_fee))
+               if side == "SELL" else 0)
         out = {"unit": unit, "gross": gross, "commission": commission, "tax": tax,
                "total": gross + commission if side == "BUY" else gross - commission - tax,
                "protection": None, "rates": self.exit_rates()}

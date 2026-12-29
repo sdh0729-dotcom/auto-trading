@@ -19,6 +19,17 @@ from autotrade.app.paper.ledger import Ledger, LedgerError
 MIRROR_TOKEN = "auto-mirror-"        # orders of `app.live.mirror`
 FRESH = timedelta(seconds=60)
 UNKNOWN_WAIT = timedelta(minutes=10)
+SENDING_WAIT = timedelta(minutes=2)         # a request still on its way is left alone
+
+
+def _when(value) -> datetime | None:
+    """Toss's order time (ISO text, maybe ending in Z) as a time with a zone."""
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 class LiveSyncer:
@@ -162,17 +173,30 @@ class LiveSyncer:
                 self.ledger.append_many(events)
 
     def _resolve_unknown(self, now: datetime) -> None:
+        """Orders whose answer never came ("unknown", or "sending" for over SENDING_WAIT: the
+        app stopped mid-request) are looked for among Toss's open AND finished orders, since a
+        market order may have filled at once."""
         state = self.ledger.state()
-        for oid, entry in self.link.find("orders", state="unknown"):
+        waiting = list(self.link.find("orders", state="unknown"))
+        for oid, entry in self.link.find("orders", state="sending"):
+            if now - datetime.fromisoformat(entry["sent_at"]) > SENDING_WAIT:
+                waiting.append((oid, entry))
+        for oid, entry in waiting:
             o = state.orders[oid]
             sent = datetime.fromisoformat(entry["sent_at"])
-            hits = [i for i in self.orders.list_open_orders(o.symbol)
-                    if (i.side, i.quantity, i.price) == (o.side, o.quantity, o.price)
-                    and i.ordered_at is not None and i.ordered_at >= sent - timedelta(seconds=5)]
+            seen = (self.orders.list_open_orders(o.symbol)
+                    + self.orders.list_closed_orders(o.symbol))
+            hits = []
+            for i in seen:
+                at = _when(i.ordered_at)
+                if ((i.side, i.quantity, i.price) == (o.side, o.quantity, o.price)
+                        and at is not None and at.tzinfo is not None
+                        and at >= sent - timedelta(seconds=5)):
+                    hits.append(i)
             if len(hits) == 1:
                 self.link.put("orders", oid, state="accepted", toss_order_id=hits[0].order_id)
             elif len(hits) > 1:
-                raise SyncProblem(f"{oid}: 같은 조건의 열린 주문이 {len(hits)}개라 어느 것인지 모릅니다")
+                raise SyncProblem(f"{oid}: 같은 조건의 주문이 {len(hits)}개라 어느 것인지 모릅니다")
             elif now - sent > UNKNOWN_WAIT:
                 raise SyncProblem(f"{oid}: 보낸 지 10분이 지나도 토스 주문 목록에서 찾지 못했습니다. "
                                   "토스 앱에서 확인해 주십시오")

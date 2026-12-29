@@ -97,7 +97,9 @@ def _percent(fraction: Decimal) -> str:
 def register(app: FastAPI, clock: Callable[[], float]) -> None:
     """Add the paper routes (JSON for the React app). `clock` is the app's (seconds), used for the age of a review."""
     lock = threading.Lock()
-    pin_guard = live_pin.PinGuard()
+    if getattr(app.state, "pin_guard", None) is None:
+        app.state.pin_guard = live_pin.PinGuard()
+    pin_guard = app.state.pin_guard
 
     def pin_refusal(fields: dict[str, str]) -> str | None:
         """Live app only: why a change that can start real orders may not go on (PIN)."""
@@ -510,7 +512,7 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
 
     def fee_rate(engine) -> float:
         try:
-            return float(engine.broker.costs.market.commission_rate or 0)
+            return float(engine.cost_rates.commission)
         except Exception:
             return 0.0
 

@@ -996,58 +996,42 @@ def _in_mode(mode: str, target):
     return run
 
 
-def _start_auto_sell(engine, stop_event, mode: str = "paper"):
-    """The opt-in sell rules' thread (everything off until the user switches it on), or None
-    without a running engine or when it cannot start: the app still runs."""
-    import threading
-
+def _start_worker(engine, stop_event, what: str, thread_name: str, mode: str, make):
+    """One worker thread built by `make(engine)` (everything off until the user switches it
+    on), or None without a running engine or when it cannot start: the app still runs."""
     if engine is None:
         return None
-    from autotrade.app.paper.auto import AutoSeller
-
     try:
-        seller = AutoSeller(engine)
+        worker = make(engine)
     except Exception as e:                       # names the problem, never a secret
-        typer.echo(f"자동 매도를 시작하지 못했습니다({type(e).__name__})")
+        typer.echo(f"{what}을(를) 시작하지 못했습니다({type(e).__name__})")
         return None
-    _spawn(f"{mode}-auto", mode, seller.run, stop_event)
-    return seller
+    _spawn(thread_name, mode, worker.run, stop_event)
+    return worker
+
+
+def _start_auto_sell(engine, stop_event, mode: str = "paper"):
+    """The opt-in sell rules' thread."""
+    def make(e):
+        from autotrade.app.paper.auto import AutoSeller
+        return AutoSeller(e)
+    return _start_worker(engine, stop_event, "자동 매도", f"{mode}-auto", mode, make)
 
 
 def _start_auto_buy(engine, stop_event, mode: str = "paper"):
-    """The opt-in buy rules' thread (everything off until the user switches it on), or None
-    without a running engine or when it cannot start: the app still runs."""
-    import threading
-
-    if engine is None:
-        return None
-    from autotrade.app.paper.auto_buy import AutoBuyer
-
-    try:
-        buyer = AutoBuyer(engine)
-    except Exception as e:                       # names the problem, never a secret
-        typer.echo(f"자동 매수를 시작하지 못했습니다({type(e).__name__})")
-        return None
-    _spawn(f"{mode}-auto-buy", mode, buyer.run, stop_event)
-    return buyer
+    """The opt-in buy rules' thread."""
+    def make(e):
+        from autotrade.app.paper.auto_buy import AutoBuyer
+        return AutoBuyer(e)
+    return _start_worker(engine, stop_event, "자동 매수", f"{mode}-auto-buy", mode, make)
 
 
 def _start_ai_mirror(engine, stop_event):
-    """The live app's AI-follow thread (every account off until the user raises it), or None
-    without a running engine or when it cannot start: the app still runs."""
-    import threading
-
-    if engine is None:
-        return None
-    from autotrade.app.live.mirror import AiMirror
-
-    try:
-        follower = AiMirror(engine)
-    except Exception as e:                       # names the problem, never a secret
-        typer.echo(f"AI 따라하기를 시작하지 못했습니다({type(e).__name__})")
-        return None
-    _spawn("live-ai-mirror", "live", follower.run, stop_event)
-    return follower
+    """The live app's AI-follow thread (every account off until the user raises it)."""
+    def make(e):
+        from autotrade.app.live.mirror import AiMirror
+        return AiMirror(e)
+    return _start_worker(engine, stop_event, "AI 따라하기", "live-ai-mirror", "live", make)
 
 
 def _start_ai(engine, stop_event):

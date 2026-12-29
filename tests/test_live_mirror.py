@@ -65,3 +65,50 @@ def test_one_share_is_bought_when_price_exceeds_amount_but_cash_covers_it():
     assert mirror.buy_quantity(cost, 15_000, 10_000, 14_000) == 0
     assert mirror.buy_quantity(cost, 5_000, 50_000, 500_000) == 10
     assert mirror.buy_quantity(cost, 5_000, 52_000, 500_000) == 10
+
+
+# ---- Task 2: the settings file ------------------------------------------------------------
+
+def test_missing_settings_file_means_everything_off(tmp_path):
+    settings, why = mirror.load(tmp_path / "mirror.json")
+    assert why is None
+    assert settings.modes == {a: "off" for a in mirror.MIRRORED}
+    assert settings.owners == {} and settings.qty == {}
+
+
+def test_broken_settings_file_means_everything_off_with_a_reason(tmp_path):
+    path = tmp_path / "mirror.json"
+    for text in ("{not json", json.dumps({"modes": {"ai1": "banana"}}), json.dumps([1])):
+        path.write_text(text, encoding="utf-8")
+        settings, why = mirror.load(path)
+        assert why == mirror.UNREADABLE
+        assert set(settings.modes.values()) == {"off"}
+
+
+def test_settings_round_trip_through_save_and_load(tmp_path):
+    path = tmp_path / "mirror.json"
+    s = mirror.Settings(modes={"ai1": "off", "ai4": "live", "ai5": "watch"},
+                        cursors={"ai4": 21}, owners={"031820": ("ai4",)}, qty={"031820": 82})
+    mirror.save(path, s)
+    assert mirror.load(path) == (s, None)
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+def test_raising_a_mode_puts_the_cursor_at_the_end_of_the_ai_ledger():
+    s = mirror.Settings.off()
+    out = mirror.set_mode(s, "ai4", "live", tail=40)
+    assert out.modes["ai4"] == "live" and out.cursors["ai4"] == 40
+    assert mirror.set_mode(out, "ai4", "off", tail=50).cursors["ai4"] == 40   # lowering keeps it
+    assert mirror.set_mode(out, "ai4", "watch", tail=60).cursors["ai4"] == 40  # live -> watch is lower
+    watching = mirror.set_mode(s, "ai4", "watch", tail=45)
+    assert watching.cursors["ai4"] == 45
+    assert mirror.set_mode(watching, "ai4", "live", tail=70).cursors["ai4"] == 70  # raised again
+
+
+def test_only_ai1_ai4_ai5_can_be_mirrored():
+    s = mirror.Settings.off()
+    for account in ("ai2", "ai3", "d4"):
+        with pytest.raises(ValueError):
+            mirror.set_mode(s, account, "live", tail=1)
+    with pytest.raises(ValueError):
+        mirror.set_mode(s, "ai4", "banana", tail=1)

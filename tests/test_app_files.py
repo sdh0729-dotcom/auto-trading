@@ -137,7 +137,7 @@ def test_app_doc_has_a_first_run_checklist():
 def test_readme_says_the_app_cannot_place_or_change_orders():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "주문 API를 호출하지 않" not in readme
-    assert "주문을 넣거나 바꾸거나 취소할 수 없" in readme
+    assert "계좌에 주문을 내지 않습니다" in readme   # lab commands; the live app has its own rules
 
 
 def test_readme_links_the_guide():

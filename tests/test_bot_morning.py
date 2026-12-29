@@ -112,3 +112,12 @@ def test_claude_prompt_has_only_the_morning_text():
     seen = []
     morning.ask_claude(mm(), OK, lambda p: seen.append(p) or {"reply": {"picks": []}})
     assert "시장 본문" in seen[0] and "token" not in seen[0].lower()
+
+
+def test_an_impossible_header_date_or_time_is_ignored(tmp_path):
+    from datetime import date
+    from autotrade.bot import morning
+    log = tmp_path / "log.md"
+    log.write_text("[2026-13-45 08:00] 뮤즈 d4 아침 자료\npicks: none\n"
+                   "[2026-12-30 99:99] 뮤즈 d4 아침 자료\npicks: none\n", encoding="utf-8")
+    assert morning.read_morning(log, date(2026, 12, 30), lambda s: True) is None

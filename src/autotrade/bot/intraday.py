@@ -6,7 +6,7 @@ raises `FeedError`; it must never look like "no data".
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 import pandas as pd
@@ -78,12 +78,17 @@ def vwap(cs: list[Candle]) -> Decimal | None:
     return total / vol
 
 
-def opening_high(cs: list[Candle], minutes: int = 15) -> int | None:
-    first = [b for b in cs if b.end.time() > OPEN
-             and b.end <= b.end.replace(hour=9, minute=minutes, second=0)]
-    if len(first) < minutes:
+def opening_high(cs: list[Candle], minutes: int = 15, opened: time = OPEN) -> int | None:
+    """Highest high of the first `minutes` minutes after `opened` (the session's open, which
+    is not always 09:00). A minute without a trade has no candle; that is not "no data"."""
+    if not cs:
         return None
-    return max(b.high for b in first)
+    start = datetime.combine(cs[0].end.date(), opened, tzinfo=cs[0].end.tzinfo)
+    end = start + timedelta(minutes=minutes)
+    if cs[-1].end < end:
+        return None                 # the window is not over yet
+    first = [b for b in cs if start < b.end <= end]
+    return max(b.high for b in first) if first else None
 
 
 def cum_volume(cs: list[Candle]) -> int:

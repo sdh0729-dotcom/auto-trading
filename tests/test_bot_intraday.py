@@ -48,10 +48,13 @@ def test_vwap_hand_computed():
     assert intraday.vwap([c(9, 1, 10, 10, 10, 10, 0)]) is None
 
 
-def test_opening_high_needs_all_fifteen_bars():
+def test_opening_high_waits_for_the_window_but_not_for_every_minute():
     cs = [c(9, m, 10, 10 + m, 9, 10, 1) for m in range(1, 16)]
     assert intraday.opening_high(cs) == 25
-    assert intraday.opening_high(cs[:14]) is None
+    assert intraday.opening_high(cs[:14]) is None           # window not over yet
+    assert intraday.opening_high(cs[:5] + cs[6:]) == 25      # a minute without a trade
+    assert intraday.opening_high([c(10, m, 10, 10 + m, 9, 10, 1) for m in range(1, 16)],
+                                 15, __import__("datetime").time(10, 0)) == 25   # 수능일 open
     cs.append(c(9, 16, 10, 99, 9, 10, 1))
     assert intraday.opening_high(cs) == 25
 

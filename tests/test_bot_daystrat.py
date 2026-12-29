@@ -25,9 +25,16 @@ def test_d1_breaks_after_0915_with_volume():
     assert not s.d1_signal(first15(), 111, avg_daily_volume=1)  # still inside 09:15
 
 
-def test_d1_needs_whole_opening_window():
+def test_d1_ignores_untraded_minutes_but_needs_the_window_to_end():
     cs = first15()[3:] + [cd(9, 16, 110, 112, 109, 111, 100)]
-    assert not s.d1_signal(cs, 200, avg_daily_volume=1)
+    assert s.d1_signal(cs, 200, avg_daily_volume=1)
+    assert not s.d1_signal(first15()[:10], 200, avg_daily_volume=1)
+
+
+def test_windows_follow_a_late_open():
+    from datetime import time
+    assert s.shifted(s.D1_WINDOW, time(10, 0)) == (time(10, 15), time(12, 0))
+    assert s.shifted(s.D4_WINDOW, time(9, 0)) == s.D4_WINDOW
 
 
 def test_d2_gap_and_d4_gap_bounds():

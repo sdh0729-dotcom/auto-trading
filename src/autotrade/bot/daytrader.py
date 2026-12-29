@@ -102,6 +102,7 @@ class DayTrader(AiTrader):
         self.dart = dart or _make_dart            # d2's DART client factory
         self.ask = ask                             # d5's Claude call (None: the real one)
         self._cache: dict[tuple, object] = {}
+        self._stops: set[tuple[date, str]] = set()   # sold at the stop loss today
         super().__init__(broker, ledger, client, session, clock, name=name, **kwargs)
 
     # ------------------------------------------------------------ the loop
@@ -179,6 +180,7 @@ class DayTrader(AiTrader):
                 continue
             value = Decimal(price) * position.qty
             if value <= position.cost * (1 - STOP):
+                self._stops.add((today, symbol))
                 self._sell_one(self.ledger.state(), symbol, today,
                                f"원가 대비 {STOP:.0%} 하락 손절(코드)", f" {now:%H:%M}")
             elif value >= position.cost * (1 + TAKE):
@@ -268,8 +270,10 @@ class DayTrader(AiTrader):
         return last if isinstance(last, datetime) else datetime.fromisoformat(last)
 
     def _stopped_today(self, symbol: str, today: date) -> bool:
+        if (today, symbol) in self._stops:
+            return True
         return any(r["symbol"] == symbol and r["rule"] == "sell" and "손절" in r["text"]
-                   and kst_day(r["at"]) == today for r in self._log.latest(500))
+                   and kst_day(r["at"]) == today for r in self._log.latest(5000))
 
     def _can_enter(self, symbol: str, today: date, now: datetime) -> bool:
         """No: held, full (3 held, 10 buys), stopped out today, still cooling down, or (d4/d5)
@@ -352,7 +356,8 @@ class DayTrader(AiTrader):
         return self._once("d1", today, make)
 
     def _entries_d1(self, settings, today: date, now: datetime, opened: datetime) -> None:
-        if not daystrat.D1_WINDOW[0] <= now.time() <= daystrat.D1_WINDOW[1]:
+        lo, hi = daystrat.shifted(daystrat.D1_WINDOW, opened.time())
+        if not lo <= now.time() <= hi:
             return
         found = self._d1_list(today)
         if isinstance(found, str):
@@ -363,7 +368,7 @@ class DayTrader(AiTrader):
             return
         avg = dict(found)
         self._scan(today, now, opened, [s for s, _ in found], "수급 확인 돌파",
-                   lambda s, cs, price: daystrat.d1_signal(cs, price, avg[s]))
+                   lambda s, cs, price: daystrat.d1_signal(cs, price, avg[s], opened.time()))
 
     # ------------------------------------------------------------ d3: big fall, rebound
     def _d3_list(self, today: date):
@@ -375,7 +380,8 @@ class DayTrader(AiTrader):
         return self._once("d3", today, make)
 
     def _entries_d3(self, settings, today: date, now: datetime, opened: datetime) -> None:
-        if not daystrat.D3_WINDOW[0] <= now.time() <= daystrat.D3_WINDOW[1]:
+        lo, hi = daystrat.shifted(daystrat.D3_WINDOW, opened.time())
+        if not lo <= now.time() <= hi:
             return
         found = self._d3_list(today)
         if isinstance(found, str):
@@ -408,7 +414,7 @@ class DayTrader(AiTrader):
     def _enter_picks(self, today: date, now: datetime, opened: datetime,
                      picks: list[tuple[str, str]], who: str) -> None:
         """Buy at the open each name whose open is at most 5% above yesterday's close."""
-        if now.time() > daystrat.D4_WINDOW[1]:
+        if now.time() > daystrat.shifted(daystrat.D4_WINDOW, opened.time())[1]:
             self._why.setdefault(today, "매수 시간(09:30)이 지나 사지 않았습니다")
             return
         for n, (symbol, reason) in enumerate(picks, 1):
@@ -429,15 +435,18 @@ class DayTrader(AiTrader):
             if opening is None:
                 self._why[today] = "아직 오늘 거래가 없습니다"
                 continue
-            self._cache[key] = True
             if prev is None:
+                self._cache[key] = True
                 self._record(symbol, "skip", f"{who} {n}번째: 전일 종가를 몰라 사지 않습니다")
                 continue
             if not daystrat.d4_gap_ok(opening, prev):
+                self._cache[key] = True
                 self._record(symbol, "skip", f"{who} {n}번째: 시초가가 전일보다 5% 넘게 올라 "
                              "사지 않습니다")
                 continue
-            self._try_buy(symbol, f"{who} {n}번째", reason, today, now, opened)
+            if self._try_buy(symbol, f"{who} {n}번째", reason, today, now, opened) \
+                    or not self._can_enter(symbol, today, now):
+                self._cache[key] = True     # bought, or no longer allowed: decided for the day
 
     def _entries_d4(self, settings, today: date, now: datetime, opened: datetime) -> None:
         m = self._morning(today)
@@ -490,7 +499,8 @@ class DayTrader(AiTrader):
         return int(before.iloc[-1]) if len(before) else None
 
     def _entries_d2(self, settings, today: date, now: datetime, opened: datetime) -> None:
-        if not daystrat.D2_WINDOW[0] <= now.time() <= daystrat.D2_WINDOW[1]:
+        lo, hi = daystrat.shifted(daystrat.D2_WINDOW, opened.time())
+        if not lo <= now.time() <= hi:
             return
         found = self._d2_list(today)
         if isinstance(found, str):

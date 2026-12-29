@@ -72,9 +72,13 @@ def read_morning(path: Path, today: date, valid_symbol: Callable[[str], bool]
         j = i + 1
         while j < len(lines) and not ANY_HEADER.match(lines[j]):
             j += 1
-        if m and date.fromisoformat(m.group(1)) == today:
-            at = time(int(m.group(2)), int(m.group(3)))
-            if at < time(9, 0):
+        if m:
+            try:                        # the log is written by an LLM: 2026-13-45 or 99:99
+                day = date.fromisoformat(m.group(1))
+                at = time(int(m.group(2)), int(m.group(3)))
+            except ValueError:
+                day = at = None
+            if day == today and at < time(9, 0):
                 blocks.append((at, lines[i:j]))
         i = j
     if not blocks:

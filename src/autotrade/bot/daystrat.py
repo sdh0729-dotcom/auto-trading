@@ -4,7 +4,7 @@ Numbers are fixed before any result is seen; they are not tuned afterwards.
 """
 from __future__ import annotations
 
-from datetime import time
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 import pandas as pd
@@ -30,10 +30,19 @@ D3_LOOK = 20
 D4_MAX_GAP = Decimal("0.05")
 
 
-def d1_signal(cs: list[Candle], price: int, avg_daily_volume: float) -> bool:
-    """Above the 09:00-09:15 high, after 09:15, with at least 10% of the usual day's volume."""
-    high = opening_high(cs)
-    if high is None or not cs or cs[-1].end.time() <= time(9, 15):
+def shifted(window: tuple[time, time], opened: time) -> tuple[time, time]:
+    """A 09:00-based window moved to a session that opens at `opened` (e.g. 10:00)."""
+    shift = timedelta(hours=opened.hour - 9, minutes=opened.minute)
+    base = datetime(2000, 1, 1)
+    return tuple((base + timedelta(hours=t.hour, minutes=t.minute) + shift).time()
+                 for t in window)
+
+
+def d1_signal(cs: list[Candle], price: int, avg_daily_volume: float,
+              opened: time = time(9, 0)) -> bool:
+    """Above the first-15-minute high, after it, with at least 10% of the usual day's volume."""
+    high = opening_high(cs, 15, opened)
+    if high is None or not cs or cs[-1].end.time() <= shifted((time(9, 15), time(9, 15)), opened)[0]:
         return False
     return price > high and cum_volume(cs) >= Decimal(str(avg_daily_volume)) * D1_VOL_SHARE
 

@@ -2,7 +2,7 @@
 
 DART gives a filing's DAY, not its time. "Before the open" is therefore: filed today (the
 list is read at the first step of the session) plus yesterday's filings that were not on the
-list d2 saved at 15:15 yesterday (filed after that). Without that saved list only today's
+list d2 saved yesterday when its day ended (about 11:50) (filed after that). Without that saved list only today's
 filings count, and the account says so. Titles are matched, never read as instructions.
 """
 from __future__ import annotations

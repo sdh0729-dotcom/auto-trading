@@ -75,6 +75,7 @@ class AiTrader:
         self._log = RecordLog(account.root(name) / "log.jsonl")
         self._lock = threading.RLock()          # a switch-off waits for a running step
         self._why: dict[date, str] = {}
+        self._last_wait: dict[tuple, str] = {}
 
     @classmethod
     def for_engine(cls, engine, **kwargs) -> "AiTrader":
@@ -249,6 +250,9 @@ class AiTrader:
 
     def _wait(self, today: date, symbol: str, why: str) -> None:
         self._why[today] = why
+        if self._last_wait.get((today, symbol)) == why:
+            return                      # the same wait every 30 s must not flood the log
+        self._last_wait[(today, symbol)] = why
         self._record(symbol, "wait", why)
 
     # ------------------------------------------------------------ lookups and orders

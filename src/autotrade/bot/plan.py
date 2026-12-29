@@ -15,11 +15,8 @@ Only `lab bot plan` (the daily job) imports this: the app never calls Claude."""
 from __future__ import annotations
 
 import json
-import os
 import re
-import shutil
 import subprocess
-import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -27,7 +24,7 @@ import pandas as pd
 
 from autotrade.app.paper.auto import RecordLog
 from autotrade.app.paper.ledger import KST
-from autotrade.bot import account, paths
+from autotrade.bot import account, claude_cli, paths
 from autotrade.disclosure import store as events_store
 
 ACCOUNT = "ai3"
@@ -77,43 +74,17 @@ class PlanFailed(Exception):
 # ------------------------------------------------------------------ the call
 
 def _binary() -> str:
-    own = Path.home() / ".local" / "bin" / "claude"
-    return str(own) if own.exists() else (shutil.which("claude") or str(own))
+    return claude_cli.binary()
 
 
 def call_claude(prompt: str, budget: float, runner=subprocess.run) -> dict:
     """One tool-less, setting-less call of the `claude` CLI that may spend at most `budget`
     dollars: {reply, models, cost_usd}."""
-    args = [_binary(), "-p", "--safe-mode", "--tools", "", "--strict-mcp-config",
-            "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands",
-            "--model", MODEL, "--max-budget-usd", f"{budget:.2f}",
-            "--system-prompt", SYSTEM, "--output-format", "json",
-            "--json-schema", json.dumps(SCHEMA)]
-    env = {"HOME": str(Path.home()), "USER": os.environ.get("USER", ""),
-           "PATH": "/usr/bin:/bin"}             # no keys of ours reach it
-    cost = None
     try:
-        # an empty folder outside this repository: no git state or CLAUDE.md to attach
-        with tempfile.TemporaryDirectory(prefix="ai-plan-") as cwd:
-            done = runner(args, input=prompt, capture_output=True, text=True,
-                          encoding="utf-8", env=env, cwd=cwd, timeout=TIMEOUT)
-        if done.returncode != 0:
-            raise PlanFailed(f"claude 종료 코드 {done.returncode}")
-        body = json.loads(done.stdout)
-        cost = body.get("total_cost_usd")
-        models = sorted(body["modelUsage"])
-        if body.get("is_error"):
-            raise PlanFailed("claude가 오류를 돌려주었습니다")
-        if MODEL not in models:
-            raise PlanFailed("정한 모델이 답하지 않았습니다")
-        reply = body["structured_output"]
-        if not isinstance(reply, dict):
-            raise PlanFailed("claude의 답이 형식에 맞지 않습니다")
-    except PlanFailed as e:
-        raise PlanFailed(str(e), cost) from None
-    except Exception as e:                      # timeout, missing binary, unreadable reply
-        raise PlanFailed(f"claude 호출 실패({type(e).__name__})", cost) from None
-    return {"reply": reply, "models": models, "cost_usd": cost}
+        return claude_cli.run(prompt, runner, binary_path=_binary(), model=MODEL, system=SYSTEM,
+                              schema=SCHEMA, timeout=TIMEOUT, prefix="ai-plan-", budget=budget)
+    except claude_cli.ClaudeError as e:
+        raise PlanFailed(str(e), e.cost_usd) from None
 
 
 # ------------------------------------------------------------------ the day's spend

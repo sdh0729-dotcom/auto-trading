@@ -10,16 +10,12 @@ Only `lab bot pick` (the daily job) imports this: the app never calls Claude."""
 from __future__ import annotations
 
 import json
-import os
-import shutil
 import subprocess
-import tempfile
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 from autotrade.app.paper.auto import RecordLog
 from autotrade.app.paper.ledger import KST
-from autotrade.bot import account, paths
+from autotrade.bot import account, claude_cli, paths
 from autotrade.disclosure import store as events_store
 
 ACCOUNT = "ai2"
@@ -47,40 +43,17 @@ class PickFailed(Exception):
 
 
 def _binary() -> str:
-    own = Path.home() / ".local" / "bin" / "claude"
-    return str(own) if own.exists() else (shutil.which("claude") or str(own))
+    return claude_cli.binary()
 
 
 def call_claude(prompt: str, runner=subprocess.run, *, system: str = SYSTEM,
                 schema: dict = SCHEMA) -> dict:
     """One tool-less, setting-less call of the `claude` CLI: {reply, models, cost_usd}."""
-    args = [_binary(), "-p", "--safe-mode", "--tools", "", "--strict-mcp-config",
-            "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands",
-            "--model", MODEL, "--system-prompt", system, "--output-format", "json",
-            "--json-schema", json.dumps(schema)]
-    env = {"HOME": str(Path.home()), "USER": os.environ.get("USER", ""),
-           "PATH": "/usr/bin:/bin"}             # no keys of ours reach it
     try:
-        # an empty folder outside this repository: no git state or CLAUDE.md to attach
-        with tempfile.TemporaryDirectory(prefix="ai-pick-") as cwd:
-            done = runner(args, input=prompt, capture_output=True, text=True,
-                          encoding="utf-8", env=env, cwd=cwd, timeout=TIMEOUT)
-        if done.returncode != 0:
-            raise PickFailed(f"claude 종료 코드 {done.returncode}")
-        body = json.loads(done.stdout)
-        models = sorted(body["modelUsage"])
-        if body.get("is_error"):
-            raise PickFailed("claude가 오류를 돌려주었습니다")
-        if MODEL not in models:
-            raise PickFailed("정한 모델이 답하지 않았습니다")
-        reply = body["structured_output"]
-        if not isinstance(reply, dict):
-            raise PickFailed("claude의 답이 형식에 맞지 않습니다")
-    except PickFailed:
-        raise
-    except Exception as e:                      # timeout, missing binary, unreadable reply
-        raise PickFailed(f"claude 호출 실패({type(e).__name__})") from None
-    return {"reply": reply, "models": models, "cost_usd": body.get("total_cost_usd")}
+        return claude_cli.run(prompt, runner, binary_path=_binary(), model=MODEL, system=system,
+                              schema=schema, timeout=TIMEOUT, prefix="ai-pick-")
+    except claude_cli.ClaudeError as e:
+        raise PickFailed(str(e)) from None
 
 
 def _score(today: date) -> dict:

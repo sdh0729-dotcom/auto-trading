@@ -964,10 +964,9 @@ class Engine:
                 state = self.ledger.state()
                 if any(o.symbol == symbol for o in state.open_orders("BUY")):
                     raise BrokerError("opposite-pending-order-exists")
-                if qty > state.held(symbol) - state.open_sell_quantity(symbol):
+                if not state.open_sell_quantity(symbol) and qty > state.held(symbol):
                     raise BrokerError("invalid-request", "매도 가능 수량이 부족합니다"
-                                      f"(가능 {max(state.held(symbol) - state.open_sell_quantity(symbol), 0)}주).",
-                                      field="quantity")
+                                      f"(가능 {state.held(symbol)}주).", field="quantity")
                 p = state.active_protection(symbol)
                 if p is not None and p.status == "WATCHING":
                     self.broker.cancel_conditional(p.id)

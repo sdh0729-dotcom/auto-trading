@@ -1011,7 +1011,7 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
                 why = pin_refusal(fields)
                 if why:
                     return refused(403, why)
-            if app_mode() == "live":                 # one auto buy may not exceed the live per-order limit
+            if app_mode() == "live" and "master" in fields:   # one auto buy may not exceed the live per-order limit
                 limits = current_limits()
                 if limits.error or int(amount) > limits.per_order:
                     return refused(400, "1회 매수 금액이 실전 1회 한도를 넘거나 한도가 없습니다. "

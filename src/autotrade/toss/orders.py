@@ -235,7 +235,8 @@ class TossOrderClient:
         params = {"status": status, **({"symbol": symbol} if symbol else {})}
         res = self._c._get("/api/v1/orders", "ORDER_HISTORY", params,
                            headers=self._c._account_headers())
-        return [self._order(o) for o in res["orders"]]
+        return [self._order(o) for o in res["orders"]
+                if o.get("currency", "KRW") == "KRW"]       # dollar orders are not this app's
 
     # ------------------------------------------------------------ conditional orders
     def place_protection(self, *, client_order_id: str, symbol: str, quantity: int,

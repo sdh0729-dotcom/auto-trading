@@ -1281,3 +1281,14 @@ def test_two_quiet_minutes_in_a_row_with_live_prices_are_not_a_gap(env):
     run_steps(env, t(9, 8), t(10, 40), every=10)
     assert not env.incidents("monitoring_gap")
     assert env.engine.coverage(DAY)[STOCK]["no_trade_minutes"] == 2
+
+
+def test_a_sell_that_cannot_work_leaves_the_protection_alone(env):
+    env.hold_limit()
+    env.step(10, 0, 30)
+    before = env.engine.ledger.state().active_protection(STOCK)
+    assert before is not None
+    r = env.engine.request_sell(STOCK, 99, "MARKET", None, "tokBig")      # more than it holds
+    assert not r.ok
+    after = env.engine.ledger.state().active_protection(STOCK)
+    assert after is not None and after.id == before.id and after.status == "WATCHING"

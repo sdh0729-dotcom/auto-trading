@@ -961,7 +961,14 @@ class Engine:
                 if not self._bars_ready(symbol, now):
                     return Result(False, "1분봉 감시가 늦어져 지금은 주문을 받을 수 없습니다. "
                                   "잠시 뒤 다시 시도해 주십시오.", code="invalid-request")
-                p =self.ledger.state().active_protection(symbol)
+                state = self.ledger.state()
+                if any(o.symbol == symbol for o in state.open_orders("BUY")):
+                    raise BrokerError("opposite-pending-order-exists")
+                if qty > state.held(symbol) - state.open_sell_quantity(symbol):
+                    raise BrokerError("invalid-request", "매도 가능 수량이 부족합니다"
+                                      f"(가능 {max(state.held(symbol) - state.open_sell_quantity(symbol), 0)}주).",
+                                      field="quantity")
+                p = state.active_protection(symbol)
                 if p is not None and p.status == "WATCHING":
                     self.broker.cancel_conditional(p.id)
             except BrokerError as e:

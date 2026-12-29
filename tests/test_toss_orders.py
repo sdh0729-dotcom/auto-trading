@@ -444,3 +444,16 @@ def test_cancel_protection_accepts_the_documented_204_without_a_body(tmp_path, r
     oc, _ = make(tmp_path)
     oc.cancel_protection("k-1")
     assert route.call_count == 1
+
+
+def test_listing_orders_skips_dollar_orders_and_a_null_filled_quantity(tmp_path, respx_mock):
+    us = {**ORDER, "orderId": "u-1", "symbol": "AAPL", "currency": "USD", "quantity": "0.5"}
+    nulled = {**ORDER, "orderId": "k-9", "execution": {**ORDER["execution"],
+                                                       "filledQuantity": None,
+                                                       "filledAmount": None}}
+    respx_mock.get(f"{BASE}/api/v1/orders").mock(
+        return_value=ok(orders=[us, nulled, ORDER]))
+    oc, _ = make(tmp_path)
+    got = oc.list_open_orders()
+    assert [o.order_id for o in got] == ["k-9", "o-1"]
+    assert got[0].filled_quantity == 0

@@ -1,5 +1,6 @@
 """daily_us.sh: static checks and hermetic runs with a stub `uv`, `date` and `osascript`
 (no network, no real data)."""
+import os
 import plistlib
 import shutil
 import subprocess
@@ -148,5 +149,14 @@ def test_failure_notifies_and_stops_after_three(tmp_path, fail):
 def test_a_held_lock_blocks(tmp_path):
     box = Sandbox(tmp_path)
     (box.logs / ".lock-us").mkdir(parents=True)
+    (box.logs / ".lock-us" / "pid").write_text(str(os.getpid()))      # a live owner
     box.run()
     assert box.lines("calls") == [] and (box.logs / ".lock-us").exists()
+
+
+def test_a_lock_left_by_a_dead_process_is_cleared(tmp_path):
+    box = Sandbox(tmp_path)
+    (box.logs / ".lock-us").mkdir(parents=True)
+    (box.logs / ".lock-us" / "pid").write_text("999999")             # nobody has this pid
+    box.run()
+    assert box.lines("calls") != []

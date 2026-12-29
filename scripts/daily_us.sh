@@ -16,6 +16,25 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UV="${UV:-$HOME/.local/bin/uv}"
 OSASCRIPT="${OSASCRIPT:-/usr/bin/osascript}"
 LOGDIR="$ROOT/data/logs"
+
+# A lock directory that remembers its owner: one left by a dead process (a crash, a reboot) is
+# removed instead of blocking every later run for good.
+take_lock() {
+  local dir="$1"
+  if ! mkdir "$dir" 2>/dev/null; then
+    local pid; pid=$(cat "$dir/pid" 2>/dev/null)
+    if [ -n "$pid" ]; then
+      kill -0 "$pid" 2>/dev/null && return 1          # the owner is still running
+    elif [ -z "$(find "$dir" -maxdepth 0 -mmin +120 2>/dev/null)" ]; then
+      return 1                                        # no owner written: stale only after 2 h
+    fi
+    rm -rf "$dir" && mkdir "$dir" 2>/dev/null || return 1
+  fi
+  echo $$ >"$dir/pid"
+  return 0
+}
+drop_lock() { rm -rf "$1"; }
+
 mkdir -p "$LOGDIR"
 TODAY=$(TZ=America/New_York date +%F)
 DOW=$(TZ=America/New_York date +%u)             # 1 = Monday ... 7 = Sunday
@@ -28,8 +47,8 @@ notify() {
 [ -e "$LOGDIR/us-done-$TODAY" ] && exit 0
 FAILS=$(cat "$LOGDIR/us-fail-$TODAY" 2>/dev/null || echo 0)
 [ "$FAILS" -lt 3 ] || exit 0
-mkdir "$LOGDIR/.lock-us" 2>/dev/null || exit 0  # a run is already going
-trap 'rmdir "$LOGDIR/.lock-us"' EXIT
+take_lock "$LOGDIR/.lock-us" || exit 0  # a run is already going
+trap 'drop_lock "$LOGDIR/.lock-us"' EXIT
 
 LOG="$LOGDIR/us-$TODAY.log"
 cd "$ROOT" || exit 1
@@ -53,7 +72,7 @@ if [ "$DAY_OK" = 1 ]; then
   notify "$DONE_MSG"
 else
   echo $((FAILS + 1)) >"$LOGDIR/us-fail-$TODAY"
-  if grep -q "403\|access_denied" "$LOG"; then
+  if grep -qE "status=403|access_denied" "$LOG"; then
     notify "토스 연결 거부(403): 집 IP가 바뀐 듯 — 토스 콘솔에 새 IP 등록 필요"
   else
     notify "미국 수집·가상 운용 실패 — $LOG 확인"

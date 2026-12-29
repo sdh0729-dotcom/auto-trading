@@ -35,6 +35,25 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UV="${UV:-$HOME/.local/bin/uv}"
 LOGDIR="$ROOT/data/logs"
+
+# A lock directory that remembers its owner: one left by a dead process (a crash, a reboot) is
+# removed instead of blocking every later run for good.
+take_lock() {
+  local dir="$1"
+  if ! mkdir "$dir" 2>/dev/null; then
+    local pid; pid=$(cat "$dir/pid" 2>/dev/null)
+    if [ -n "$pid" ]; then
+      kill -0 "$pid" 2>/dev/null && return 1          # the owner is still running
+    elif [ -z "$(find "$dir" -maxdepth 0 -mmin +120 2>/dev/null)" ]; then
+      return 1                                        # no owner written: stale only after 2 h
+    fi
+    rm -rf "$dir" && mkdir "$dir" 2>/dev/null || return 1
+  fi
+  echo $$ >"$dir/pid"
+  return 0
+}
+drop_lock() { rm -rf "$1"; }
+
 mkdir -p "$LOGDIR"
 TODAY=$(TZ=Asia/Seoul date +%F)
 DOW=$(TZ=Asia/Seoul date +%u)                  # 1 = Monday ... 7 = Sunday
@@ -116,8 +135,8 @@ if ! { [ "$DOW" -ge 2 ] && [ "$DOW" -le 6 ]; }; then
   PICK_DUE=0
   [ ! -e "$LOGDIR/pick-done-$TODAY" ] && [ "$PICK_FAILS" -lt 3 ] && PICK_DUE=1
   [ "$PICK_DUE" = 1 ] || [ "$PLAN_DUE" = 1 ] || exit 0
-  mkdir "$LOGDIR/.lock" 2>/dev/null || exit 0
-  trap 'rmdir "$LOGDIR/.lock"' EXIT
+  take_lock "$LOGDIR/.lock" || exit 0
+  trap 'drop_lock "$LOGDIR/.lock"' EXIT
   LOG="$LOGDIR/kr-$TODAY.log"
   cd "$ROOT" || exit 1
   [ "$PICK_DUE" = 1 ] && pick
@@ -155,8 +174,8 @@ if [ "$DONE" = 1 ]; then
 else
   [ "$FAILS" -lt 3 ] || exit 0
 fi
-mkdir "$LOGDIR/.lock" 2>/dev/null || exit 0     # a run is already going
-trap 'rmdir "$LOGDIR/.lock"' EXIT
+take_lock "$LOGDIR/.lock" || exit 0     # a run is already going
+trap 'drop_lock "$LOGDIR/.lock"' EXIT
 
 LOG="$LOGDIR/kr-$TODAY.log"
 cd "$ROOT" || exit 1
@@ -184,7 +203,7 @@ if [ "$DONE" = 0 ]; then
     notify "국내 일봉·가상 운용 갱신 완료 (data/logs/forward-kr-latest.txt)"
   else
     echo $((FAILS + 1)) >"$LOGDIR/kr-fail-$TODAY"
-    if grep -q "403\|access_denied" "$LOG"; then
+    if grep -qE "status=403|access_denied" "$LOG"; then
       notify "토스 연결 거부(403): 집 IP가 바뀐 듯 — 토스 콘솔에 새 IP 등록 필요"
     else
       notify "국내 수집 실패 — $LOG 확인"

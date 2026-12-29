@@ -18,6 +18,7 @@ from decimal import Decimal
 
 import pandas as pd
 
+from autotrade import notify
 from autotrade.app.paper import control, feed
 from autotrade.app.paper.auto import lots, previous_session
 from autotrade.app.paper.broker import PaperBroker
@@ -167,7 +168,10 @@ class DayTrader(AiTrader):
                                " (어제 못 판 종목을 처음 기회에 팔았습니다)")
                 continue
             if now.time() >= FLATTEN_AT:
-                self._sell_one(self.ledger.state(), symbol, today, "11:50 전량 청산")
+                if not self._sell_one(self.ledger.state(), symbol, today, "11:50 전량 청산") \
+                        and self.ledger.state().held(symbol):
+                    notify.alert(f"{self.name}:flatten:{symbol}:{today}",
+                                 f"{self.name}: 11:50 청산이 안 된 종목 {symbol}")
                 continue
             if quotes is None:
                 try:

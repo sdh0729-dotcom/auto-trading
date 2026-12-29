@@ -20,6 +20,7 @@ from typing import Callable
 
 import pandas as pd
 
+from autotrade import notify
 from autotrade.app.paper import control, feed
 from autotrade.app.paper.auto import (RecordLog, holding_due, lots, previous_session,
                                       stored_closes)
@@ -320,6 +321,7 @@ class AiTrader:
                     f"{TAKE_PROFIT:.0%}를 넘어 전량 매도합니다")
             settings = self._note(liquidate=text, liquidate_from=today.isoformat())
             self._record("", "profit", text)
+            notify.alert(f"{self.name}:liquidate:{today}", f"{self.name}: {text}", every=60)
         if not settings.liquidate:
             return settings
         for symbol in sorted(state.positions):
@@ -337,6 +339,7 @@ class AiTrader:
             return settings
         cash = int(state.cash)
         self._record("", "profit", f"전량 매도를 마쳤습니다. 현금 {cash:,}원을 새 기준으로 다시 시작합니다")
+        notify.alert(f"{self.name}:flat:{today}", f"{self.name}: 전량 매도 완료, 현금 {cash:,}원", every=60)
         return self._note(liquidate=None, liquidate_from=None, base=cash)
 
     def _sessions_since(self, since: str, today: date) -> int:

@@ -59,6 +59,8 @@ class LiveSyncer:
             return
         self._noted[key] = now
         self.ledger.append({"type": "incident", "kind": kind, "detail": detail[:300], "at": now})
+        from autotrade import notify
+        notify.alert(f"live:{kind}", f"실전 사고({kind}): {detail[:100]}")
 
     def _incident(self, detail: str) -> None:
         self.problem = detail

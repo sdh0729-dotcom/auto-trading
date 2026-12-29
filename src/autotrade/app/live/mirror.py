@@ -466,6 +466,8 @@ class AiMirror:
         if text in self._failed:
             return
         self._failed.add(text)
+        from autotrade import notify
+        notify.alert(f"mirror:{text[:60]}", f"AI 따라하기: {text[:120]}")
         try:
             self.engine.ledger.append({"type": "incident", "kind": "engine_error",
                                        "detail": f"AI 따라하기: {text}"[:300]})

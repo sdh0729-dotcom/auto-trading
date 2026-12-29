@@ -176,7 +176,7 @@ FAILS=$(cat "$LOGDIR/kr-fail-$TODAY" 2>/dev/null || echo 0)
 if [ "$DONE" = 1 ]; then
   [ "$BOT_DUE" = 1 ] || { [ "$PICK_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || { [ "$PLAN_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
-    || [ "$SURGE_DUE" = 1 ] \
+    || { [ "$SURGE_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || { [ "$V5_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || { [ "$V6_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; } \
     || [ "$READ_DUE" = 1 ] || exit 0
@@ -241,7 +241,7 @@ fi
 
 # AI-4 ranking: right after the score, before the pick, because it buys at 09:01 from this file.
 # Best effort: own marker, 3 tries a day, own log; a failure is not notified and blocks nothing.
-if [ "$SURGE_DUE" = 1 ] && [ "$DONE" = 1 ]; then   # needs the day's bars, not the score
+if [ "$SURGE_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
   echo "== $(date) bot surge" >>"$LOGDIR/surge-$TODAY.log"
   if "$UV" run lab bot surge >>"$LOGDIR/surge-$TODAY.log" 2>&1; then
     touch "$LOGDIR/surge-done-$TODAY"

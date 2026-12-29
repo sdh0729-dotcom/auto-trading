@@ -1,67 +1,12 @@
-"""The watchlist: stock codes the user follows, in data/app/watchlist.json (a JSON list of codes
-in the order they were added).
+"""The watchlist: stock codes the user follows, in data/app/watchlist.json (a JSON list of
+codes in the order they were added).
 
 Only for looking: it is not the paper auto-buy basket (data/app/basket.json, `basket.py`) and
-nothing in the engine or the auto rules reads it."""
-from __future__ import annotations
+nothing in the engine or the auto rules reads it. At most as many as one page asks Toss for
+(`tossview.MAX_SYMBOLS`)."""
+from autotrade.app.symbol_list import SymbolList
 
-import json
-import threading
-from pathlib import Path
-
-from autotrade.atomicio import atomic_write_json
-from autotrade.app import stocks
-from autotrade.data.store import app_dir
-
-MAX_ITEMS = 30        # equal to what one page asks Toss for (tossview.MAX_SYMBOLS)
-UNREADABLE = "관심 종목 파일(watchlist.json)을 읽을 수 없어 바꾸지 않았습니다"
-_lock = threading.Lock()
-
-
-def path() -> Path:
-    return app_dir() / "watchlist.json"
-
-
-def load() -> list[str] | None:
-    """The codes in the order added: [] without a file, None when it cannot be read or is not
-    a list of stock codes."""
-    try:
-        items = json.loads(path().read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError):
-        return None
-    if not isinstance(items, list) or not all(
-            isinstance(s, str) and stocks.SYMBOL_RE.fullmatch(s) for s in items):
-        return None
-    return items
-
-
-def _write(items: list[str]) -> None:
-    atomic_write_json(path(), items, dir_mode=0o700)
-
-
-def add(symbol: str) -> str | None:
-    """None when `symbol` is on the list now, else why it was not added."""
-    if stocks.lookup(symbol) is None:
-        return "저장된 국내 종목이 아니라 담지 않았습니다"
-    with _lock:
-        items = load()
-        if items is None:
-            return UNREADABLE
-        if symbol in items:
-            return None
-        if len(items) >= MAX_ITEMS:
-            return f"관심 종목은 {MAX_ITEMS}개까지입니다"
-        _write([*items, symbol])
-    return None
-
-
-def remove(symbol: str) -> str | None:
-    with _lock:
-        items = load()
-        if items is None:
-            return UNREADABLE
-        if symbol in items:
-            _write([s for s in items if s != symbol])
-    return None
+_list = SymbolList("watchlist.json", full_message="관심 종목은 {n}개까지입니다",
+                   unreadable="관심 종목 파일(watchlist.json)을 읽을 수 없어 바꾸지 않았습니다")
+MAX_ITEMS, UNREADABLE = _list.MAX_ITEMS, _list.UNREADABLE
+path, load, add, remove = _list.path, _list.load, _list.add, _list.remove

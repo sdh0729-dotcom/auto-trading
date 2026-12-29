@@ -6,7 +6,7 @@ import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
 import { Text } from '@astryxdesign/core/Text'
-import { apiGet, apiPost, type V } from '../api'
+import { apiGet, apiPost, type V, type PostAnswer } from '../api'
 import { stamp, won } from '../format'
 import { PIN_MSG, pinOk, useMode } from '../mode'
 import Fold from './Fold'
@@ -230,7 +230,7 @@ function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; 
     const fields: Record<string, string | true | undefined> = { trail_percent: f.trail_percent, hold_days: f.hold_days, pin: pin || undefined }
     for (const k of ['master', 'trailing', 'dead_cross', 'holding'] as const) if (f[k]) fields[k] = true
     for (const [sym, on] of Object.entries(syms)) if (on) fields[`symbol_${sym}`] = true
-    let r: Awaited<ReturnType<typeof apiPost>>
+    let r: PostAnswer
     try { r = await apiPost('/api/auto/sell', fields) }
     catch { setBusy(false); setErr('서버에 연결하지 못했습니다. 저장됐는지 화면을 새로 고쳐 확인해 주십시오'); return }
     setBusy(false)
@@ -282,7 +282,7 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
     if (busy) return
     if (live && fields.action !== 'cancel' && !pinOk(pin)) { setErr(PIN_MSG); return }
     setErr(null); setBusy(true)
-    let r: Awaited<ReturnType<typeof apiPost>>
+    let r: PostAnswer
     try { r = await apiPost('/api/auto/buy', { ...fields, pin: pin || undefined }) }
     catch { setBusy(false); setErr('서버에 연결하지 못했습니다. 저장됐는지 화면을 새로 고쳐 확인해 주십시오'); return }
     setBusy(false)
@@ -346,7 +346,7 @@ function Ratios({ v, flash, reload }: { v: V; flash?: string; reload: () => void
     if (busy) return
     if (liveMode && !pinOk(pin)) { setErr(PIN_MSG); return }
     setErr(null); setBusy(true)
-    let r: Awaited<ReturnType<typeof apiPost>>
+    let r: PostAnswer
     try { r = await apiPost('/api/auto', { stop, take, pin: pin || undefined }) }
     catch { setBusy(false); setErr('서버에 연결하지 못했습니다. 저장됐는지 화면을 새로 고쳐 확인해 주십시오'); return }
     setBusy(false)
@@ -391,7 +391,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
       if (live && !pinOk(pin)) { setErr(PIN_MSG); return }
       setBusy(true); setErr(null)
       const fields: Record<string, string | true | undefined> = { ...confirm.hidden, agreed: confirm.agreed, pin: live ? pin : undefined }
-      let r: Awaited<ReturnType<typeof apiPost>>
+      let r: PostAnswer
       try { r = await apiPost('/api/auto/sell', fields) }
       catch { setBusy(false); setErr('서버에 연결하지 못했습니다. 저장됐는지 화면을 새로 고쳐 확인해 주십시오'); return }
       setBusy(false)

@@ -4,7 +4,7 @@ import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Text } from '@astryxdesign/core/Text'
-import { apiGet, apiPost, type V } from '../api'
+import { apiGet, apiPost, type V, type PostAnswer } from '../api'
 import { PIN_MSG, pinOk } from '../mode'
 import ModeBadge from '../ModeBadge'
 
@@ -44,7 +44,7 @@ export default function Live({ state }: { state: 'loading' | 'ready' | 'error' }
     if (needPin && lock > 0) { setMsg({ ok: false, text: `PIN이 잠겨 있습니다. ${lock}초 뒤에 다시 시도해 주십시오` }); return }
     if (needPin && !pinOk(pin)) { setMsg({ ok: false, text: PIN_MSG }); return }
     setMsg(null); setBusy(true)
-    let r: Awaited<ReturnType<typeof apiPost>>
+    let r: PostAnswer
     try { r = await apiPost(path, needPin ? { ...fields, pin } : fields) }
     catch { setBusy(false); setMsg({ ok: false, text: '서버에 연결하지 못했습니다. 처리됐는지 화면을 새로 고쳐 확인해 주십시오' }); return }
     setBusy(false)

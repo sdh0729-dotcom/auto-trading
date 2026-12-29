@@ -5,7 +5,7 @@ import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Text } from '@astryxdesign/core/Text'
-import { apiPost, toApp, type V } from '../api'
+import { apiPost, toApp, type V, type PostAnswer } from '../api'
 import { PIN_MSG, pinOk, useMode } from '../mode'
 import { DOWN, UP, won } from '../format'
 
@@ -29,7 +29,7 @@ export default function Confirm({ view, onBack }: { view: V; onBack: () => void 
     if (busy) return
     if (live && !pinOk(pin)) { setErr(PIN_MSG); return }
     setBusy(true); setErr(null)
-    let r: Awaited<ReturnType<typeof apiPost>>
+    let r: PostAnswer
     try { r = await apiPost('/api/orders/confirm', { token: view.token, pin: live ? pin : undefined }) }
     catch { setBusy(false); setErr('서버에 연결하지 못했습니다. 주문이 나갔는지 미체결 주문과 보유 종목에서 확인해 주십시오'); return }
     setBusy(false)

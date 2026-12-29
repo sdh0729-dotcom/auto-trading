@@ -1,12 +1,39 @@
 import { goto } from './base'
 export type Session = { ok: true; csrf: string; mode: 'paper' | 'live' }
 
+const FORM = { 'Content-Type': 'application/x-www-form-urlencoded' }
+
+/** GET json. `body` is undefined when the answer is not json. No redirect on 401: the caller decides. */
+async function fetchJson<T>(path: string): Promise<{ status: number; body: T | undefined }> {
+  const res = await fetch(path, { credentials: 'same-origin' })
+  return { status: res.status, body: await res.json().catch(() => undefined) }
+}
+
 /** The signed-in session, or null when the server answers 401 (then go to the login page). */
 export async function getSession(): Promise<Session | null> {
-  const res = await fetch('/api/session', { credentials: 'same-origin' })
-  if (res.status === 401) return null
-  if (!res.ok) throw new Error(`session ${res.status}`)
-  return (await res.json()) as Session
+  const r = await fetchJson<Session>('/api/session')
+  if (r.status === 401) return null
+  if (r.status < 200 || r.status >= 300 || !r.body) throw new Error(`session ${r.status}`)
+  return r.body
+}
+
+/** GET an /api path that must answer ok; null on 401 (then the caller goes to login). */
+async function getOk<T>(path: string): Promise<T | null> {
+  const r = await fetchJson<T>(path)
+  if (r.status === 401) return null
+  if (r.status < 200 || r.status >= 300 || r.body === undefined) throw new Error(`${path} ${r.status}`)
+  return r.body
+}
+
+/** POST a form with the session's csrf token; the server's json answer, or null when there is no session (login is shown). */
+async function postForm(path: string, fields: Record<string, string>): Promise<{ status: number; text: string } | null> {
+  const session = await getSession()
+  if (session === null) { goto('/login'); return null }
+  const res = await fetch(path, {
+    method: 'POST', credentials: 'same-origin', headers: FORM,
+    body: new URLSearchParams({ ...fields, csrf: session.csrf }),
+  })
+  return { status: res.status, text: await res.text() }
 }
 
 export type Holding = {
@@ -27,12 +54,7 @@ export type Dashboard = {
 }
 
 /** The AI accounts' performance; null when the session is gone (401). */
-export async function getDashboard(): Promise<Dashboard | null> {
-  const res = await fetch('/api/dashboard', { credentials: 'same-origin' })
-  if (res.status === 401) return null
-  if (!res.ok) throw new Error(`dashboard ${res.status}`)
-  return (await res.json()) as Dashboard
-}
+export const getDashboard = () => getOk<Dashboard>('/api/dashboard')
 
 export type AiSummary = {
   value: number | null; cash: number; rate: number | null; index_rate: number | null
@@ -59,29 +81,13 @@ export type AiData = {
   } | null
 }
 
-export async function getAi(): Promise<AiData | null> {
-  const res = await fetch('/api/ai', { credentials: 'same-origin' })
-  if (res.status === 401) return null
-  if (!res.ok) throw new Error(`ai ${res.status}`)
-  return (await res.json()) as AiData
-}
+export const getAi = () => getOk<AiData>('/api/ai')
 
 /** Flip an AI account. The body is a form (what the server's guard requires) with the
  *  session's csrf token. Returns null when done, else the reason. */
 export async function switchAi(account: string, action: 'on' | 'off'): Promise<string | null> {
-  const session = await getSession()
-  if (session === null) { goto('/login'); return '로그인이 끝났습니다' }
-  const res = await fetch('/api/ai/switch', {
-    method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ account, action, csrf: session.csrf }),
-  })
-  try {
-    const body = await res.json()
-    return body.ok ? null : String(body.error ?? '바꾸지 못했습니다')
-  } catch {
-    return '바꾸지 못했습니다'
-  }
+  const r = await apiPost('/api/ai/switch', { account, action })
+  return r.status === 401 ? '로그인이 끝났습니다' : r.body.ok ? null : String(r.body.error ?? '바꾸지 못했습니다')
 }
 
 // ---- stock screens -------------------------------------------------------------
@@ -113,26 +119,17 @@ export type ListRow = Row & { price: number | null; change?: number | null }
 
 /** GET json; null on 401 (then go to login), undefined on 404. */
 export async function getJson<T>(url: string): Promise<T | null | undefined> {
-  const res = await fetch(url, { credentials: 'same-origin' })
-  if (res.status === 401) return null
-  if (res.status === 404) return undefined
-  if (!res.ok) throw new Error(`${url} ${res.status}`)
-  return (await res.json()) as T
+  const r = await fetchJson<T>(url)
+  if (r.status === 401) return null
+  if (r.status === 404) return undefined
+  if (r.status < 200 || r.status >= 300 || r.body === undefined) throw new Error(`${url} ${r.status}`)
+  return r.body
 }
 
 /** Add to / remove from the watchlist or the basket. null = done, else the reason. */
 export async function changeList(list: 'watchlist' | 'basket', symbol: string, action: 'add' | 'remove'): Promise<string | null> {
-  const session = await getSession()
-  if (session === null) { goto('/login'); return '로그인이 끝났습니다' }
-  const res = await fetch(`/api/${list}`, {
-    method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ symbol, action, csrf: session.csrf }),
-  })
-  try {
-    const body = await res.json()
-    return body.ok ? null : String(body.error ?? '바꾸지 못했습니다')
-  } catch { return '바꾸지 못했습니다' }
+  const r = await apiPost(`/api/${list}`, { symbol, action })
+  return r.status === 401 ? '로그인이 끝났습니다' : r.body.ok ? null : String(r.body.error ?? '바꾸지 못했습니다')
 }
 
 // ---- paper account (view) + emergency stop --------------------------------------
@@ -158,56 +155,47 @@ export type PaperData = {
     invested?: number | null; bought?: number | null; positions?: number; loss?: number | null } | null
 }
 
-export async function getPaper(): Promise<PaperData | null> {
-  const res = await fetch('/api/paper', { credentials: 'same-origin' })
-  if (res.status === 401) return null
-  if (!res.ok) throw new Error(`paper ${res.status}`)
-  return (await res.json()) as PaperData
-}
+export const getPaper = () => getOk<PaperData>('/api/paper')
 
 /** The emergency stop: same server function as the old button. Returns the server's message. */
 export async function emergencyStop(): Promise<{ ok: boolean; message: string }> {
-  const session = await getSession()
-  if (session === null) { goto('/login'); return { ok: false, message: '로그인이 끝났습니다' } }
-  const res = await fetch('/api/paper/stop', {
-    method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ csrf: session.csrf }),
-  })
-  try { return await res.json() } catch { return { ok: false, message: '처리 결과를 읽지 못했습니다. 화면을 새로 고쳐 비상 정지 상태를 확인해 주십시오' } }
+  const r = await apiPost<{ ok: boolean; message: string }>('/api/paper/stop', {}, null)
+  if (r.status === 401) return { ok: false, message: '로그인이 끝났습니다' }
+  return r.body ?? { ok: false, message: '처리 결과를 읽지 못했습니다. 화면을 새로 고쳐 비상 정지 상태를 확인해 주십시오' }
 }
 
-// ---- orders and auto rules (same server handlers as the old pages; answers as data) -----
+// ---- typed GET/POST used by every screen ---------------------------------------------
+/** What most POST routes answer. Screens read only the fields they know. */
+export type ActionReply = { ok?: boolean; error?: string; message?: string; redirect?: string; kind?: string; [k: string]: V }
+export type PostAnswer = ApiAnswer<ActionReply>
+
+/** Loosely typed server json, for the screens whose answer is not described by an interface yet. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type V = any
 
-export type ApiAnswer = { status: number; body: V }
+export type ApiAnswer<T> = { status: number; body: T }
 
-/** GET an /api path. 401 sends the browser to the login page. */
-export async function apiGet(path: string): Promise<ApiAnswer> {
-  const res = await fetch(path, { credentials: 'same-origin' })
-  if (res.status === 401) { goto('/login'); return { status: 401, body: {} } }
-  return { status: res.status, body: await res.json().catch(() => ({})) }
+/** GET an /api path. 401 sends the browser to the login page. A non-json answer gives an empty body. */
+export async function apiGet<T = V>(path: string): Promise<ApiAnswer<T>> {
+  const r = await fetchJson<T>(path)
+  if (r.status === 401) { goto('/login'); return { status: 401, body: {} as T } }
+  return { status: r.status, body: (r.body ?? {}) as T }
 }
 
-/** POST a form body with the session's csrf token. `fields` may repeat nothing; booleans are
- *  sent as the key alone (a checked box), the way a browser form sends them. */
-export async function apiPost(path: string, fields: Record<string, string | true | undefined>): Promise<ApiAnswer> {
-  const session = await getSession()
-  if (session === null) { goto('/login'); return { status: 401, body: {} } }
-  const body = new URLSearchParams({ csrf: session.csrf })
-  for (const [k, v] of Object.entries(fields)) {
-    if (v === undefined) continue
-    body.set(k, v === true ? 'on' : v)
-  }
-  const res = await fetch(path, {
-    method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body,
-  })
-  const text = await res.text()
-  let parsed: V = {}
-  try { parsed = JSON.parse(text) } catch { parsed = { ok: false, error: '서버가 요청을 받지 않았습니다. 화면을 새로 고친 뒤 다시 해 주십시오' } }
-  return { status: res.status, body: parsed }
+/** POST a form body with the session's csrf token. A boolean true is sent as 'on' (a checked box);
+ *  undefined fields are left out. `unreadable` is the body used when the answer is not json
+ *  (default: a "reload the page" error; pass null to get `undefined` instead). */
+export async function apiPost<T = ActionReply>(
+  path: string, fields: Record<string, string | true | undefined>,
+  unreadable: T | null = { ok: false, error: '서버가 요청을 받지 않았습니다. 화면을 새로 고친 뒤 다시 해 주십시오' } as T,
+): Promise<ApiAnswer<T>> {
+  const clean: Record<string, string> = {}
+  for (const [k, v] of Object.entries(fields)) if (v !== undefined) clean[k] = v === true ? 'on' : v
+  const r = await postForm(path, clean)
+  if (r === null) return { status: 401, body: {} as T }
+  let body: T
+  try { body = JSON.parse(r.text) as T } catch { body = unreadable as T }
+  return { status: r.status, body }
 }
 
 /** An old-page address ("/orders/result/x", "/auto?saved=1") as the new screen's address. */
@@ -218,8 +206,7 @@ export async function logout(): Promise<void> {
   const session = await getSession()
   if (session !== null) {
     await fetch('/logout', {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      method: 'POST', credentials: 'same-origin', headers: FORM,
       body: new URLSearchParams({ csrf: session.csrf }),
     }).catch(() => undefined)
   }

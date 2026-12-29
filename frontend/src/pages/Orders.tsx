@@ -6,7 +6,7 @@ import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
 import { Text } from '@astryxdesign/core/Text'
-import { apiGet, apiPost, type V } from '../api'
+import { apiGet, apiPost, type V, type PostAnswer, type ApiAnswer } from '../api'
 import { DOWN, UP, pct, signedWon, tone, won } from '../format'
 import Confirm from './Confirm'
 import ModeBadge from '../ModeBadge'
@@ -27,7 +27,7 @@ function Result({ handle }: { handle: string }) {
   useEffect(() => {
     let live = true, timer = 0
     const load = async () => {
-      let r: Awaited<ReturnType<typeof apiGet>>
+      let r: ApiAnswer<V>
       try { r = await apiGet(`/api/orders/result/${encodeURIComponent(handle)}`) }
       catch { if (live) timer = window.setTimeout(load, 5000); return }   // network blip: keep looking
       if (!live) return
@@ -215,7 +215,7 @@ export default function Orders({ state }: { state: 'loading' | 'ready' | 'error'
   const cancel = async (id: string) => {
     if (cancelling) return
     setCancelErr(null); setCancelling(true)
-    let r: Awaited<ReturnType<typeof apiPost>>
+    let r: PostAnswer
     try { r = await apiPost('/api/orders/cancel', { order_id: id }) }
     catch { setCancelling(false); setCancelErr('서버에 연결하지 못했습니다. 취소됐는지 미체결 주문을 새로 고쳐 확인해 주십시오'); return }
     setCancelling(false)

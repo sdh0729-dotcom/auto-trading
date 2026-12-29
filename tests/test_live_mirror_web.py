@@ -86,3 +86,19 @@ def test_create_app_keeps_the_mirror_on_its_state(tmp_path, monkeypatch):
     app = create_app(AccountCache(type("C", (), {"get": lambda s: (None, "x")})()),
                      mirror=marker, mode="live")
     assert app.state.mirror is marker
+
+
+def test_a_broken_settings_file_is_refused_not_overwritten(client, tmp_path):
+    (tmp_path / "mirror.json").write_text("{broken", encoding="utf-8")
+    r = post_(client, account="ai4", mode="off")
+    assert r.status_code == 409 and "mirror.json" in r.json()["error"]
+    assert (tmp_path / "mirror.json").read_text(encoding="utf-8") == "{broken"
+    assert client.get("/api/live/mirror").json()["error"]
+
+
+def test_get_shows_what_the_mirror_holds(client, tmp_path):
+    mirror.save(tmp_path / "mirror.json", mirror.Settings(
+        modes={"ai1": "off", "ai4": "live", "ai5": "off"}, owners={"031820": ("ai4",)},
+        qty={"031820": 16}, base={"031820": 0}))
+    d = client.get("/api/live/mirror").json()
+    assert d["holdings"] == [{"symbol": "031820", "owners": ["ai4"], "qty": 16}]

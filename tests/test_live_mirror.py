@@ -88,7 +88,8 @@ def test_broken_settings_file_means_everything_off_with_a_reason(tmp_path):
 def test_settings_round_trip_through_save_and_load(tmp_path):
     path = tmp_path / "mirror.json"
     s = mirror.Settings(modes={"ai1": "off", "ai4": "live", "ai5": "watch"},
-                        cursors={"ai4": 21}, owners={"031820": ("ai4",)}, qty={"031820": 82})
+                        cursors={"ai4": 21}, owners={"031820": ("ai4",)}, qty={"031820": 82},
+                        base={"031820": 5})
     mirror.save(path, s)
     assert mirror.load(path) == (s, None)
     assert oct(path.stat().st_mode & 0o777) == "0o600"
@@ -142,7 +143,9 @@ class Snap:
 
 
 class FakeEngine:
-    """Just what `AiMirror` touches: a clock, a session, held shares, and the two requests."""
+    """Just what `AiMirror` touches: a clock, a session, held shares, and the two requests.
+    Orders look like the real ledger's: a token is used as soon as an order is created, even
+    when Toss then rejects it, and a fill only counts once its status is FILLED."""
 
     def __init__(self, held=None):
         self.now = DAY
@@ -152,7 +155,8 @@ class FakeEngine:
         self.used = {}
         self.orders = {}
         self.calls = []
-        self.refuse = None                      # a Result to answer every request with
+        self.refuse = None                      # a Result answered before any order is created
+        self.mode = "filled"                    # "filled" | "pending" | "rejected"
         self._rates = Rates()
         self.prices = {}
         self.client = SimpleNamespace(
@@ -161,7 +165,9 @@ class FakeEngine:
         self.session = SimpleNamespace(phase=lambda now: self.phase)
         engine = self
         self.ledger = SimpleNamespace(state=lambda: SimpleNamespace(
-            held=lambda s: engine.held.get(s, 0), used_tokens=engine.used, orders=engine.orders))
+            held=lambda s: engine.held.get(s, 0), used_tokens=engine.used, orders=engine.orders,
+            open_orders=lambda side=None: [o for o in engine.orders.values()
+                                           if o.is_open and (side is None or o.side == side)]))
 
     def clock(self):
         return self.now
@@ -169,15 +175,32 @@ class FakeEngine:
     def interval(self):
         return 1
 
+    def _apply(self, o):
+        o.filled_quantity = o.quantity
+        o.status, o.is_open = "FILLED", False
+        self.held[o.symbol] = self.held.get(o.symbol, 0) + (o.quantity if o.side == "BUY"
+                                                              else -o.quantity)
+
+    def fill_pending(self):
+        for o in list(self.orders.values()):
+            if o.is_open:
+                self._apply(o)
+
     def _send(self, side, symbol, qty, token, limits=None):
         self.calls.append(dict(side=side, symbol=symbol, qty=qty, token=token, limits=limits))
         if self.refuse is not None:
             return self.refuse
         oid = f"live-{len(self.calls)}"
+        o = SimpleNamespace(symbol=symbol, side=side, quantity=qty, filled_quantity=0,
+                            status="PENDING", is_open=True)
         self.used[client_order_id_for(token)] = oid
-        self.orders[oid] = SimpleNamespace(quantity=qty)
-        self.held[symbol] = self.held.get(symbol, 0) + (qty if side == "BUY" else -qty)
-        return Result(True, "체결되었습니다")
+        self.orders[oid] = o
+        if self.mode == "filled":
+            self._apply(o)
+        elif self.mode == "rejected":
+            o.status, o.is_open = "REJECTED", False
+            return Result(False, "토스가 주문을 거절했습니다", code="invalid-request")
+        return Result(True, "접수되었습니다" if self.mode == "pending" else "체결되었습니다")
 
     def request_buy(self, symbol, qty, order_type, price, token, **kw):
         return self._send("BUY", symbol, qty, token, kw.get("limits"))
@@ -236,7 +259,7 @@ def test_a_buy_after_switching_on_is_followed_with_the_derived_limits(w):
     assert (call["side"], call["symbol"], call["qty"]) == ("BUY", "031820", 16)   # 100,000 / 6,000
     limits = call["limits"]
     assert (limits.per_order, limits.total_invested, limits.daily_buys, limits.max_positions,
-            limits.daily_loss) == (100_000, 1_000_000, 1_000_000, 10, 200_000)
+            limits.daily_loss) == (105_000, 1_000_000, 1_000_000, 10, 200_000)  # 10% + a 5% margin
     settings, _ = m.settings()
     assert settings.owners == {"031820": ("ai4",)} and settings.qty == {"031820": 16}
     assert call["token"].startswith("auto-mirror-buy-ai4-")
@@ -384,7 +407,7 @@ def test_a_buy_that_could_not_be_sent_today_is_dropped_the_next_day_but_a_sell_k
     m.step()
     assert len(w.engine.calls) == 2
     assert m.settings()[0].cursors["ai4"] == mirror.last_seq(w.ai_path("ai4"))
-    assert any("그날" in t for t in w.texts(m))
+    assert any("제때" in t for t in w.texts(m))
     # a sell is never dropped
     w.engine.refuse = None
     w.engine.now = DAY + timedelta(days=1, hours=1)
@@ -399,3 +422,188 @@ def test_a_buy_that_could_not_be_sent_today_is_dropped_the_next_day_but_a_sell_k
     m.step()
     assert len(w.engine.calls) == first + 1
     assert m.settings()[0].cursors["ai4"] < mirror.last_seq(w.ai_path("ai4"))
+
+
+# ---- the review's findings: each of these failed before the fix ----------------------------
+
+def test_a_rejected_buy_is_not_booked_and_the_users_own_shares_are_never_sold(w):
+    m = w.mirror()
+    w.raise_(m)
+    w.engine.held["031820"] = 20                       # shares the user bought himself
+    w.engine.mode = "rejected"
+    w.ai("ai4", "BUY", "031820")
+    m.step()
+    assert m.settings()[0].qty == {} and m.settings()[0].owners == {}
+    w.engine.mode = "filled"
+    w.engine.now += timedelta(minutes=6)               # after the retry gap: a new attempt
+    m.step()
+    settings, _ = m.settings()
+    assert settings.qty == {"031820": 16}              # booked from the fill, not the request
+    assert settings.base == {"031820": 20}             # what was held outside the mirror
+
+
+def test_a_rejected_buy_never_books_and_never_sells_users_shares_when_the_ai_sells(w):
+    m = w.mirror()
+    w.raise_(m)
+    w.engine.held["031820"] = 20
+    w.engine.mode = "rejected"
+    w.ai("ai4", "BUY", "031820")
+    m.step()
+    w.engine.mode = "filled"
+    w.engine.now += timedelta(minutes=45)              # past the 30-minute window: given up
+    w.ai("ai4", "SELL", "031820", day=w.engine.now)
+    m.step()
+    assert all(c["side"] == "BUY" for c in w.engine.calls)
+    assert w.engine.held["031820"] == 20
+
+
+def test_a_rejected_sell_is_retried_with_a_new_token_and_the_book_is_kept(w):
+    m = w.mirror()
+    w.raise_(m)
+    w.ai("ai4", "BUY", "031820")
+    m.step()
+    w.engine.mode = "rejected"
+    w.ai("ai4", "SELL", "031820")
+    m.step()
+    assert m.settings()[0].qty == {"031820": 16}       # still booked: the shares are still held
+    w.engine.mode = "filled"
+    w.engine.now += timedelta(minutes=6)
+    m.step()
+    sells = [c for c in w.engine.calls if c["side"] == "SELL"]
+    assert len(sells) == 2 and sells[0]["token"] != sells[1]["token"]
+    assert m.settings()[0].qty == {} and w.engine.held["031820"] == 0
+
+
+def test_the_one_share_fallback_passes_limits_that_allow_one_share(w):
+    m = w.mirror()
+    w.raise_(m)
+    w.engine.prices["099390"] = 150_000                # a tenth of the account is 100,000
+    w.snap = Snap(Decimal(1_000_000), Decimal(200_000))
+    w.ai("ai4", "BUY", "099390")
+    m.step()
+    [call] = w.engine.calls
+    assert call["qty"] == 1 and call["limits"].per_order >= 150_000
+    assert call["limits"].total_invested == 1_000_000
+
+
+def test_a_refusal_that_will_not_go_away_does_not_block_the_next_fills(w):
+    m = w.mirror()
+    w.raise_(m)
+    w.engine.refuse = Result(False, "동시 보유 한도", code="account-restricted")
+    w.ai("ai4", "BUY", "031820")
+    m.step()
+    w.engine.refuse = None
+    w.ai("ai4", "BUY", "091810")
+    m.step()
+    assert [c["symbol"] for c in w.engine.calls] == ["031820", "091810"]
+    assert m.settings()[0].qty.get("091810")
+
+
+def test_a_sell_waits_while_the_buy_it_follows_is_not_filled_yet(w):
+    m = w.mirror()
+    w.raise_(m)
+    w.engine.mode = "pending"
+    w.ai("ai4", "BUY", "031820")
+    w.ai("ai4", "SELL", "031820")
+    m.step()
+    assert [c["side"] for c in w.engine.calls] == ["BUY"]
+    assert m.settings()[0].qty == {}                   # not booked before it filled
+    w.engine.fill_pending()
+    w.engine.mode = "filled"
+    m.step()
+    assert [c["side"] for c in w.engine.calls] == ["BUY", "SELL"]
+    assert w.engine.held["031820"] == 0 and m.settings()[0].qty == {}
+
+
+def test_the_book_follows_actual_exits_and_the_users_own_shares_are_never_sold(w):
+    m = w.mirror()
+    w.raise_(m)
+    w.engine.held["031820"] = 30                       # the user's own
+    w.ai("ai4", "BUY", "031820")
+    m.step()
+    assert w.engine.held["031820"] == 46
+    w.engine.held["031820"] = 30                       # the protection sold the 16 mirrored shares
+    m.step()                                           # the next look reconciles the book
+    assert m.settings()[0].qty == {} and m.settings()[0].owners == {}
+    w.ai("ai4", "SELL", "031820")
+    m.step()
+    assert w.engine.held["031820"] == 30 and [c["side"] for c in w.engine.calls] == ["BUY"]
+    w.ai("ai4", "BUY", "031820")                       # a new AI buy is followed again
+    m.step()
+    assert [c["side"] for c in w.engine.calls] == ["BUY", "BUY"]
+
+
+def test_a_sell_never_takes_more_than_was_added_above_the_users_own_shares(w):
+    m = w.mirror()
+    w.raise_(m)
+    w.engine.held["031820"] = 30
+    w.ai("ai4", "BUY", "031820")
+    m.step()
+    w.engine.held["031820"] = 40                       # the user sold 6 of his own shares
+    w.ai("ai4", "SELL", "031820")
+    m.step()
+    sell = [c for c in w.engine.calls if c["side"] == "SELL"][-1]
+    assert sell["qty"] == 10
+
+
+def test_lowering_a_mode_keeps_following_the_sells_of_what_is_already_held(w):
+    m = w.mirror()
+    w.raise_(m, "ai4")
+    w.raise_(m, "ai1")
+    w.ai("ai4", "BUY", "031820")
+    w.ai("ai1", "BUY", "031820")
+    m.step()
+    w.raise_(m, "ai4", "off")
+    w.ai("ai4", "SELL", "031820")
+    w.ai("ai4", "BUY", "091810")                       # a new buy is not followed while off
+    m.step()
+    assert [c["side"] for c in w.engine.calls] == ["BUY"]
+    w.ai("ai1", "SELL", "031820")
+    m.step()
+    assert [c["side"] for c in w.engine.calls] == ["BUY", "SELL"]    # nothing was stranded
+    w.raise_(m, "ai1", "watch")
+    w.ai("ai1", "BUY", "099390")
+    m.step()
+    assert len(w.engine.calls) == 2
+
+
+def test_apply_refuses_to_overwrite_a_broken_settings_file(w):
+    m = w.mirror()
+    (w.tmp / "mirror.json").write_text("{broken", encoding="utf-8")
+    with pytest.raises(ValueError):
+        m.apply("ai4", "off")
+    assert (w.tmp / "mirror.json").read_text(encoding="utf-8") == "{broken"
+
+
+def test_apply_refuses_when_the_ai_ledger_cannot_be_read(w):
+    m = w.mirror()
+    w.ai_path("ai4").mkdir()                           # exists but is not a readable file
+    with pytest.raises(OSError):
+        m.apply("ai4", "live")
+
+
+def test_a_failed_sell_keeps_the_owner_so_another_ais_buy_does_not_buy_a_second_lot(w):
+    m = w.mirror()
+    w.raise_(m, "ai1")
+    w.raise_(m, "ai4")
+    w.ai("ai1", "BUY", "031820")
+    m.step()
+    w.engine.mode = "rejected"
+    w.ai("ai1", "SELL", "031820")
+    w.ai("ai4", "BUY", "031820")
+    m.step()
+    buys = [c for c in w.engine.calls if c["side"] == "BUY"]
+    assert len(buys) == 1
+    assert "ai1" in m.settings()[0].owners["031820"]
+
+
+def test_a_buy_is_given_up_after_thirty_minutes_even_on_the_same_day(w):
+    m = w.mirror()
+    w.raise_(m)
+    w.ai("ai4", "BUY", "031820")
+    w.engine.refuse = Result(False, "현재가를 받지 못해", code="invalid-request")
+    m.step()
+    w.engine.now = DAY + timedelta(minutes=31)
+    m.step()
+    assert len(w.engine.calls) == 1
+    assert m.settings()[0].cursors["ai4"] == mirror.last_seq(w.ai_path("ai4"))

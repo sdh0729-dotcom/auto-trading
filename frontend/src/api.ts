@@ -166,12 +166,124 @@ export async function emergencyStop(): Promise<{ ok: boolean; message: string }>
 
 // ---- typed GET/POST used by every screen ---------------------------------------------
 /** What most POST routes answer. Screens read only the fields they know. */
-export type ActionReply = { ok?: boolean; error?: string; message?: string; redirect?: string; kind?: string; [k: string]: V }
+export type ActionReply = {
+  ok?: boolean; error?: string; message?: string; redirect?: string; note?: string | null
+  sell_error?: string; buy_error?: string
+}
 export type PostAnswer = ApiAnswer<ActionReply>
 
-/** Loosely typed server json, for the screens whose answer is not described by an interface yet. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type V = any
+// ---- /api/home (the real Toss account) -------------------------------------------------
+export type RealHolding = {
+  symbol: string; name: string; market: string; currency: string; quantity: number | null
+  avg_price: number | null; last_price: number | null; value_krw: number | null
+  pnl_krw: number | null; pnl_rate: number | null
+}
+export type RealFill = {
+  symbol: string; name: string; side: 'BUY' | 'SELL'; quantity: number | null
+  avg_price: number | null; filled_at: string | null; currency: string
+}
+export type RealSnapshot = {
+  total_krw: number | null; day_pnl_krw: number | null; cash_krw: number | null
+  holdings: RealHolding[]; fills: RealFill[] | null; usd_krw: number | null
+  taken_at: string; problems: string[]
+}
+export type HomeData = {
+  ok: true; snapshot: RealSnapshot | null; reason: string | null; old: boolean; loading: boolean
+  cards: { value: number | null; cash: number | null; pnl: number | null; bought: number | null; pnl_rate: number | null } | null
+  history: { d: string; v: number }[]
+}
+
+// ---- the paper / live order screens (/api/orders, review, result) --------------------------
+/** What the paper pages add to every answer: engine note, alerts, questions, the stop. */
+type PageBase = {
+  ok: boolean; live: boolean; note: string | null; alerts: string[]
+  questions: { symbol: string; name: string; text: string }[]; stop: { reason: string } | null
+}
+export type OrderStock = { symbol: string; name: string; delisted: boolean }
+export type OrderMarket = {
+  price: number | null; change: number | null; rate: number | null; prev_close: number | null
+  open: number | null; high: number | null; low: number | null; upper: number | null
+  lower: number | null; volume: number | null; warnings: string[] | null
+}
+export type PendingOrder = {
+  id: string; name: string; symbol: string; side: 'BUY' | 'SELL'; remaining: number
+  quantity: number; price: number | null; protective: boolean
+}
+export type OrdersData = PageBase & {
+  view: string; symbol: string; stock: OrderStock | null; unknown_symbol: boolean
+  error: string | null; ledger_error: string | null; side: 'BUY' | 'SELL'; q: string
+  pending: PendingOrder[] | null; market: OrderMarket | null
+  holding: { qty: number; avg: number; pnl: number | null } | null
+  cash: number | null; hints: { amount: number; qty: number }[]; tick: number | null
+  /** The commission rate (a fraction). The server sends no tax rate: the review screen has the real tax. */
+  fee: number; sellable: number; ticks: string
+  entered: { amount?: string; quantity?: string; price?: string; order_type?: 'LIMIT' | 'MARKET' }
+  picker: boolean; found: OrderStock[] | null
+  held: { symbol: string; name: string; qty: number }[]; wanted: { symbol: string; name: string }[]
+}
+export type OrderEstimate = {
+  unit: number; gross: number; commission: number; tax: number; total: number
+  protection: { take_trigger: number; take_price: number; stop_trigger: number; stop_price: number } | null
+}
+export type OrderReview = {
+  kind: 'order'; token: string
+  order: { symbol: string; side: 'BUY' | 'SELL'; qty: number; order_type: 'LIMIT' | 'MARKET'; price: number | null }
+  estimate: OrderEstimate; quote: number | null; stock_name: string; protective_open: boolean
+  stop_percent: string; take_percent: string
+}
+export type CancelReview = {
+  kind: 'cancel'; token: string; stock_name: string
+  cancelled: { symbol: string; remaining: number; price: number | null }
+}
+export type Review = OrderReview | CancelReview
+/** What /api/orders/review and /api/orders/cancel answer: a review, a redirect, or an error (the order page with `error`). */
+export type ReviewAnswer = (Review & { error?: undefined; redirect?: undefined }) | (Partial<OrdersData> & { kind?: undefined; redirect?: string })
+export type OrderResult = {
+  ok?: boolean; error?: string; text: string; refresh: boolean; stock_name: string | null; done_average: number | null
+  done: { symbol: string; side: 'BUY' | 'SELL'; quantity: number; price: number | null; status: string; filled_quantity: number } | null
+}
+
+// ---- /api/auto and the live helpers -------------------------------------------------------
+export type AutoRecord = { at: string; symbol: string; rule: string; text: string; name: string; label: string }
+export type AutoData = PageBase & {
+  live: boolean; unusable: string | null; stop_percent: string; take_percent: string
+  limits: { total_invested: number; daily_buys: number; max_positions: number; daily_loss: number; per_order: number; error: string | null }
+  ledger_error: string | null
+  protections: { name: string; record: { quantity: number; status: string; expire_date: string
+    first: { trigger_price: number }; second: { trigger_price: number } } }[] | null
+  events: { title: string; at: string; name: string | null; text: string }[] | null
+  incidents: { label: string; at: string; detail: string }[] | null
+  autosell: {
+    settings: { master: boolean; trailing: boolean; dead_cross: boolean; holding: boolean; trail_percent: number | string; hold_days: number | string }
+    error: string | null; holdings: { symbol: string; name: string; on: boolean }[] | null
+    records: AutoRecord[]; ready: boolean
+  }
+  autobuy: {
+    settings: { master: boolean; reserve: boolean; golden: boolean; amount: number | string }
+    error: string | null; records: AutoRecord[]; ready: boolean
+    basket: { symbol: string; name: string }[]
+    reservations: { id: string; symbol: string; name: string; qty: number; day: string }[]
+  }
+}
+/** POST /api/auto/sell: saved (redirect), a refusal, or the "this sells right now" confirm page. */
+export type SummaryReply = ActionReply & { result?: 'ok' | 'stopped' | 'fail' }
+export type SellReply = ActionReply & {
+  view?: string; rows?: { name: string; label: string }[]; hidden?: Record<string, string>; agreed?: string
+}
+export type MirrorData = {
+  ok: true; available: boolean; error: string | null; live_trading_on?: boolean
+  accounts: Record<string, { mode: string }>
+  holdings: { symbol: string; owners: string[]; qty: number }[]
+  records: { at: string; symbol: string; rule: string; text: string }[]
+}
+export type AdoptItems = { items: { symbol: string; name: string; quantity: number; avg_price: string }[]; note: string | null }
+export type ReduceItems = { items: { symbol: string; name: string; quantity: number }[] }
+export type UsItem = {
+  symbol: string; name: string; quantity: string; avg_price: string; last_price: string | null
+  plan: { take_trigger: string; stop_trigger: string } | null; problem: string | null
+  protection: { source: 'app' | 'other'; take: string | null; stop: string | null } | null
+}
+export type UsItems = { items: UsItem[]; note: string | null }
 
 /** GET /api/live/settings */
 export type LiveSettings = {
@@ -183,7 +295,7 @@ export type LiveSettings = {
 export type ApiAnswer<T> = { status: number; body: T }
 
 /** GET an /api path. 401 sends the browser to the login page. A non-json answer gives an empty body. */
-export async function apiGet<T = V>(path: string): Promise<ApiAnswer<T>> {
+export async function apiGet<T>(path: string): Promise<ApiAnswer<T>> {
   const r = await fetchJson<T>(path)
   if (r.status === 401) { goto('/login'); return { status: 401, body: {} as T } }
   return { status: r.status, body: (r.body ?? {}) as T }

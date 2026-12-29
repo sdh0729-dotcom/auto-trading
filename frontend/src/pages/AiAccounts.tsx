@@ -4,7 +4,8 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
-import { Table } from '@astryxdesign/core/Table'
+import Table from '../DataTable'
+import LogTable from '../LogTable'
 import { Text } from '@astryxdesign/core/Text'
 import { getAi, switchAi, type AiAccount, type AiData } from '../api'
 import { DOWN, UP, drawdown, pct, shares, signedWon, stamp, tone, won } from '../format'
@@ -117,16 +118,12 @@ function Detail({ a, stop, judgeAfter, reload }: {
           ]} />
       </Stack>
 
-      <Stack gap={2} className="panel">
-        <Heading level={3}>판단 기록</Heading>
-        <Table data={a.records.map((r, i) => ({ ...r, id: String(i) }))} idKey="id" density="compact"
-          emptyState={<Text color="secondary">기록이 없습니다</Text>}
-          columns={[
-            { key: 'at', header: '시각', renderCell: (r) => <Text>{stamp(r.at)}</Text> },
-            { key: 'name', header: '종목', renderCell: (r) => <Text>{r.name}</Text> },
-            { key: 'text', header: '내용', renderCell: (r) => <Text color="secondary">{r.text}</Text> },
-          ]} />
-      </Stack>
+      <LogTable title="판단 기록" rows={a.records} empty="기록이 없습니다" n={Infinity}
+        columns={[
+          { key: 'at', header: '시각', renderCell: (r) => <Text>{stamp(r.at)}</Text> },
+          { key: 'name', header: '종목', renderCell: (r) => <Text>{r.name}</Text> },
+          { key: 'text', header: '내용', renderCell: (r) => <Text color="secondary">{r.text}</Text> },
+        ]} />
 
       {a.missed.length > 0 && (
         <Stack gap={2} className="panel">

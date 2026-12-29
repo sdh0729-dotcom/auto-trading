@@ -53,27 +53,6 @@ export default function App() {
     document.title = mode === 'live' ? '[실전] 자동매매' : '자동매매'
   }, [mode])
 
-  // phone card tables: copy each column header onto its cells so CSS can print it as a label.
-  // Batched to one pass per frame; a table whose first column is a time keeps that column as a normal row.
-  useEffect(() => {
-    let raf = 0
-    const label = () => {
-      raf = 0
-      document.querySelectorAll('table').forEach((t) => {
-        const heads = Array.from(t.querySelectorAll('thead th')).map((h) => h.textContent?.trim() ?? '')
-        if (/^(시각|날짜|체결|시간)$/.test(heads[0] ?? '')) t.setAttribute('data-first-time', '')
-        t.querySelectorAll('tbody tr').forEach((r) => Array.from(r.children).forEach((c, i) => {
-          if (heads[i] !== undefined && c.getAttribute('data-label') !== heads[i]) c.setAttribute('data-label', heads[i])
-        }))
-      })
-    }
-    const schedule = () => { if (!raf) raf = window.requestAnimationFrame(label) }
-    schedule()
-    const mo = new MutationObserver(schedule)
-    mo.observe(document.body, { childList: true, subtree: true })
-    return () => { mo.disconnect(); if (raf) window.cancelAnimationFrame(raf) }
-  }, [])
-
   const live = mode === 'live'
   const detail = path.match(/^\/app\/stocks\/([^/]+)\/?$/)
   const tab = path.match(/^\/app\/(stocks|watchlist|basket|signals)\/?$/)?.[1]

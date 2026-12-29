@@ -5,15 +5,16 @@ import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { Stack } from '@astryxdesign/core/Stack'
-import { Table } from '@astryxdesign/core/Table'
+import Table from '../DataTable'
 import { Text } from '@astryxdesign/core/Text'
 import { changeList, getJson, type ListRow, type Reading, type StocksData } from '../api'
 import { UP, DOWN, capKrw, indexLevel, pct, shares, tone, won } from '../format'
 import { useMode } from '../mode'
 import { RefreshBar } from '../PageState'
+import { StockLink } from '../StockLink'
 
 const TABS = [['stocks', '종목'], ['watchlist', '관심'], ['basket', '바구니'], ['signals', '신호']] as const
-const name = (r: { symbol: string; name: string }) => <a href={`/app/stocks/${r.symbol}`}>{r.name}</a>
+const name = (r: { symbol: string; name: string }) => <StockLink symbol={r.symbol} name={r.name} />
 
 function useJson<T>(url: string, deps: unknown[] = []) {
   const [data, setData] = useState<T | null | undefined>(undefined)

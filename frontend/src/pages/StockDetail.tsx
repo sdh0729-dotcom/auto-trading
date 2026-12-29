@@ -5,9 +5,9 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
-import { Table } from '@astryxdesign/core/Table'
+import Table from '../DataTable'
 import { Text } from '@astryxdesign/core/Text'
-import { apiPost, changeList, getJson, type StockData } from '../api'
+import { apiPost, changeList, getJson, type StockData, type SummaryReply } from '../api'
 import { DOWN, UP, pct, signedWon, stamp, tone, won } from '../format'
 import LineChart from './LineChart'
 import { useMode } from '../mode'
@@ -42,8 +42,8 @@ export default function StockDetail({ symbol }: { symbol: string }) {
     if (asking) return
     setAsking(true); setAskNote(null)
     try {
-      const r = await apiPost(`/api/stocks/${encodeURIComponent(symbol)}/summary`, {})
-      const why = r.body?.error ?? r.body?.reason ?? r.body?.message
+      const r = await apiPost<SummaryReply>(`/api/stocks/${encodeURIComponent(symbol)}/summary`, {})
+      const why = r.body?.error ?? r.body?.message
       setAskNote(r.body?.result === 'ok' ? '요약을 만들었습니다' : r.body?.result === 'stopped' ? '요약을 만들 수 없는 상태입니다' : `요약 실패${why ? `: ${why}` : ''}`)
     } catch { setAskNote('요약 실패: 서버에 연결하지 못했습니다') }
     finally { setAsking(false) }

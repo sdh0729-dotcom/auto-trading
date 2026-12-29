@@ -5,7 +5,7 @@ import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Text } from '@astryxdesign/core/Text'
-import { apiPost, toApp, type V, type PostAnswer } from '../api'
+import { apiPost, toApp, type PostAnswer, type Review } from '../api'
 import { PIN_MSG, pinOk, useMode } from '../mode'
 import { PinInput } from '../PinGate'
 import { DOWN, UP, won } from '../format'
@@ -21,7 +21,7 @@ function Line({ label, children, color }: { label: string; children: React.React
 
 /** The review screen of an order or the cancel of a protective sell (what the server kept
  *  under a one-time token). Sending is a second, deliberate press: POST /api/orders/confirm. */
-export default function Confirm({ view, onBack }: { view: V; onBack: () => void }) {
+export default function Confirm({ view, onBack }: { view: Review; onBack: () => void }) {
   const live = useMode() === 'live'
   const [pin, setPin] = useState('')
   const [busy, setBusy] = useState(false)

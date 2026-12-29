@@ -1,24 +1,25 @@
 import { Banner } from '@astryxdesign/core/Banner'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
-import { Table } from '@astryxdesign/core/Table'
+import Table from '../DataTable'
 import { Text } from '@astryxdesign/core/Text'
-import { getJson, type V } from '../api'
+import { getJson, type HomeData } from '../api'
 import { DOWN, UP, fx, pct, shares, signedWon, tone, won } from '../format'
 import LineChart from './LineChart'
 import ModeBadge from '../ModeBadge'
 import PageState, { RefreshBar } from '../PageState'
 import { usePollingJson } from '../usePolling'
 import { useMode } from '../mode'
+import { StockLink } from '../StockLink'
 
 const KIND: Record<string, string> = { KR: '국내', US: '미국' }
 const price = (n: number | null | undefined, cur: string) =>
   n == null ? '–' : cur === 'USD' ? `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 3 })}` : won(n)
-const kst = (iso: string, full = true) => (full ? iso.slice(0, 19).replace('T', ' ') : iso.slice(5, 16).replace('T', ' '))
+const kst = (iso: string | null, full = true) => (iso == null ? '–' : full ? iso.slice(0, 19).replace('T', ' ') : iso.slice(5, 16).replace('T', ' '))
 
 /** The real Toss account, view only: the four figures, holdings, today's fills, value history. */
 export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }) {
-  const { data: d, failed, reload, updatedAt, refreshing } = usePollingJson<V>(() => getJson<V>('/api/home'), 60_000, state === 'ready')
+  const { data: d, failed, reload, updatedAt, refreshing } = usePollingJson<HomeData>(() => getJson<HomeData>('/api/home'), 60_000, state === 'ready')
   const live = useMode() === 'live'
 
   if (state === 'error' || failed || !d) return <PageState title="내 계좌" state={state} failed={failed} onRetry={reload} />
@@ -58,12 +59,12 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
         <Table data={s?.holdings ?? []} idKey="symbol" density="compact"
           emptyState={<Text color="secondary">{s ? '보유 종목이 없습니다' : '확인 불가'}</Text>}
           columns={[
-            { key: 'n', header: '종목', renderCell: (h: V) => <Text weight="semibold"><a href={`/app/stocks/${h.symbol}`}>{h.name}</a> <Text color="secondary">{h.symbol} · {KIND[h.market] ?? h.market}</Text></Text> },
-            { key: 'q', header: '보유', align: 'end', renderCell: (h: V) => <Text>{shares(h.quantity)}</Text> },
-            { key: 'a', header: '평균 단가', align: 'end', renderCell: (h: V) => <Text>{price(h.avg_price, h.currency)}</Text> },
-            { key: 'p', header: '현재가', align: 'end', renderCell: (h: V) => <Text>{price(h.last_price, h.currency)}</Text> },
-            { key: 'v', header: '평가금액', align: 'end', renderCell: (h: V) => <Text>{won(h.value_krw)}</Text> },
-            { key: 'l', header: '평가손익', align: 'end', renderCell: (h: V) => <span style={{ color: tone(h.pnl_krw) }}>{signedWon(h.pnl_krw)} ({pct(h.pnl_rate)})</span> },
+            { key: 'n', header: '종목', renderCell: (h) => <Text weight="semibold"><StockLink symbol={h.symbol} name={h.name} /> <Text color="secondary">{h.symbol} · {KIND[h.market] ?? h.market}</Text></Text> },
+            { key: 'q', header: '보유', align: 'end', renderCell: (h) => <Text>{shares(h.quantity)}</Text> },
+            { key: 'a', header: '평균 단가', align: 'end', renderCell: (h) => <Text>{price(h.avg_price, h.currency)}</Text> },
+            { key: 'p', header: '현재가', align: 'end', renderCell: (h) => <Text>{price(h.last_price, h.currency)}</Text> },
+            { key: 'v', header: '평가금액', align: 'end', renderCell: (h) => <Text>{won(h.value_krw)}</Text> },
+            { key: 'l', header: '평가손익', align: 'end', renderCell: (h) => <span style={{ color: tone(h.pnl_krw) }}>{signedWon(h.pnl_krw)} ({pct(h.pnl_rate)})</span> },
           ]} />
         {s?.usd_krw != null && <Text type="supporting" color="secondary">달러 금액은 1달러당 {fx(s.usd_krw)}원으로 환산했습니다.</Text>}
       </Stack>
@@ -71,14 +72,14 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
       <Stack gap={3} className="panel">
         <Heading level={2}>오늘 체결</Heading>
         {s === null || s.fills === null ? <Text color="secondary">확인 불가</Text> : (
-          <Table data={s.fills.map((f: V, i: number) => ({ ...f, id: String(i) }))} idKey="id" density="compact"
+          <Table data={s.fills.map((f, i) => ({ ...f, id: String(i) }))} idKey="id" density="compact"
             emptyState={<Text color="secondary">이날 주문한 것 중 체결된 내역이 없습니다</Text>}
             columns={[
-              { key: 'n', header: '종목', renderCell: (f: V) => <Text>{f.name}</Text> },
-              { key: 's', header: '구분', renderCell: (f: V) => <span style={{ color: f.side === 'BUY' ? UP : DOWN }}>{f.side === 'BUY' ? '매수' : '매도'}</span> },
-              { key: 'q', header: '수량', align: 'end', renderCell: (f: V) => <Text>{shares(f.quantity)}</Text> },
-              { key: 'p', header: '평균 체결가', align: 'end', renderCell: (f: V) => <Text>{price(f.avg_price, f.currency)}</Text> },
-              { key: 't', header: '체결', align: 'end', renderCell: (f: V) => <Text>{kst(f.filled_at, false)}</Text> },
+              { key: 'n', header: '종목', renderCell: (f) => <Text>{f.name}</Text> },
+              { key: 's', header: '구분', renderCell: (f) => <span style={{ color: f.side === 'BUY' ? UP : DOWN }}>{f.side === 'BUY' ? '매수' : '매도'}</span> },
+              { key: 'q', header: '수량', align: 'end', renderCell: (f) => <Text>{shares(f.quantity)}</Text> },
+              { key: 'p', header: '평균 체결가', align: 'end', renderCell: (f) => <Text>{price(f.avg_price, f.currency)}</Text> },
+              { key: 't', header: '체결', align: 'end', renderCell: (f) => <Text>{kst(f.filled_at, false)}</Text> },
             ]} />
         )}
       </Stack>

@@ -4,9 +4,9 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
-import { Table } from '@astryxdesign/core/Table'
+import Table from '../DataTable'
 import { Text } from '@astryxdesign/core/Text'
-import { apiPost, emergencyStop, getPaper, toApp, type PaperData, type V } from '../api'
+import { apiPost, emergencyStop, getPaper, toApp, type PaperData, type Review, type ReviewAnswer } from '../api'
 import Confirm from './Confirm'
 import { DOWN, UP, pct, shares, signedWon, tone, won } from '../format'
 import ModeBadge from '../ModeBadge'
@@ -49,7 +49,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState<{ ok: boolean; message: string } | null>(null)
-  const [review, setReview] = useState<V>(null)
+  const [review, setReview] = useState<Review | null>(null)
   const [actionErr, setActionErr] = useState<string | null>(null)
   const [acting, setActing] = useState(false)
   // one dangerous action at a time: a second press while one is in flight is ignored
@@ -68,7 +68,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
 
   // a one-time review of a sale (kept on the server until confirmed); nothing is sent here
   const askSell = (kind: 'sell_now' | 'answer', symbol: string) => once(async () => {
-    const r = await apiPost('/api/orders/review', { kind, symbol })
+    const r = await apiPost<ReviewAnswer>('/api/orders/review', { kind, symbol })
     if (r.body?.kind === 'order') setReview(r.body); else setActionErr(r.body?.error ?? '확인 화면을 만들지 못했습니다')
   })
   const keep = (symbol: string) => once(async () => {
@@ -76,7 +76,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
     if (r.body?.redirect) goto(toApp(r.body.redirect)); else setActionErr('처리하지 못했습니다')
   })
   const cancelOrder = (id: string) => once(async () => {
-    const r = await apiPost('/api/orders/cancel', { order_id: id })
+    const r = await apiPost<ReviewAnswer>('/api/orders/cancel', { order_id: id })
     if (r.body?.redirect) goto(toApp(r.body.redirect))
     else if (r.body?.kind === 'cancel') setReview(r.body)
     else setActionErr(r.body?.error ?? '취소하지 못했습니다')

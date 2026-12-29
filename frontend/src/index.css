@@ -188,3 +188,9 @@ details.fold[open] > summary { margin-bottom: 4px; }
 [data-mode='live'] .panel thead th, [data-mode='live'] .panel table th { background: #f6e9ea; color: #5c2a2f; }
 [data-mode='live'] .kpi { border-color: #ecd5d7; }
 [data-mode='live'] a:focus-visible, [data-mode='live'] button:focus-visible { outline-color: #7a1620; }
+
+/* ---- PIN confirm dialog ---- */
+.pin-backdrop { position: fixed; inset: 0; z-index: 100; background: rgba(15, 23, 42, .55); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.pin-dialog { background: #fff; border-radius: 16px; padding: 22px; width: 100%; max-width: 420px; max-height: 90vh; overflow-y: auto; box-shadow: 0 20px 50px rgba(0,0,0,.3); box-sizing: border-box; }
+.pin-summary { font-size: 15px; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; }
+.pin-summary ul { margin: 6px 0 0; padding-left: 20px; }

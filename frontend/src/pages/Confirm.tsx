@@ -7,6 +7,7 @@ import { Stack } from '@astryxdesign/core/Stack'
 import { Text } from '@astryxdesign/core/Text'
 import { apiPost, toApp, type V, type PostAnswer } from '../api'
 import { PIN_MSG, pinOk, useMode } from '../mode'
+import { PinInput } from '../PinGate'
 import { DOWN, UP, won } from '../format'
 
 const SIDE: Record<string, string> = { BUY: '매수', SELL: '매도' }
@@ -47,9 +48,7 @@ export default function Confirm({ view, onBack }: { view: V; onBack: () => void 
         <Banner status="warning" title="보호 매도(손절·익절) 주문입니다. 취소하면 보호가 풀립니다."
           description="가격이 감시 가격 범위 안이면 엔진이 보호 매도를 다시 겁니다." />
         {err && <Banner role="alert" status="error" title={err} />}
-        {live && <input type="password" inputMode="numeric" maxLength={6} autoComplete="off" value={pin}
-          onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} aria-label="PIN 6자리" placeholder="PIN 6자리"
-          style={{ padding: '10px 12px', fontSize: 16, borderRadius: 8, border: '1px solid #d1d5db' }} />}
+        {live && <PinInput value={pin} onChange={setPin} />}
         <Stack direction="horizontal" gap={2}>
           <Button label="보호 매도 주문 취소하기" type="submit" variant="destructive" isLoading={busy} />
           <Button label="돌아가기" type="button" variant="ghost" onClick={onBack} />
@@ -87,9 +86,7 @@ export default function Confirm({ view, onBack }: { view: V; onBack: () => void 
         </>
       )}
       {err && <Banner role="alert" status="error" title={err} />}
-      {live && <input type="password" inputMode="numeric" maxLength={6} autoComplete="off" value={pin}
-        onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} aria-label="PIN 6자리" placeholder="PIN 6자리"
-        style={{ padding: '10px 12px', fontSize: 16, borderRadius: 8, border: '1px solid #d1d5db' }} />}
+      {live && <PinInput value={pin} onChange={setPin} />}
       <Stack direction="horizontal" gap={2}>
         <Button label={`${live ? '실전' : '모의'} ${SIDE[o.side]} 보내기`} type="submit" variant={buy ? 'primary' : 'destructive'} isLoading={busy} isDisabled={!buy && !!view.protective_open} />
         <Button label="돌아가기" type="button" variant="ghost" onClick={onBack} />

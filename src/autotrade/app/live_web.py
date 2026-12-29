@@ -75,13 +75,15 @@ def register(app: FastAPI) -> None:
     async def mirror_read():
         m = getattr(app.state, "mirror", None)
         if m is None:
-            return {"ok": True, "available": False, "accounts": {}, "records": [],
+            return {"ok": True, "available": False, "accounts": {}, "holdings": [], "records": [],
                     "error": "실전 엔진이 없어 AI 따라하기를 쓸 수 없습니다"}
         current, why = m.settings()
         return {"ok": True, "available": True, "error": why,
                 "live_trading_on": settings.load_state()["enabled"],
                 "accounts": {a: {"mode": current.modes.get(a, "off")}
                              for a in ai_mirror.MIRRORED},
+                "holdings": [{"symbol": sym, "owners": list(current.owners.get(sym, ())),
+                              "qty": qty} for sym, qty in sorted(current.qty.items())],
                 "records": await run_in_threadpool(m.records, 30)}
 
     @app.post("/api/live/mirror")
@@ -102,7 +104,10 @@ def register(app: FastAPI) -> None:
             if control.stop_active():
                 return refuse("비상 정지 중에는 실제 주문으로 켤 수 없습니다. Mac에서 해제한 뒤 "
                               "켜 주십시오", 409)
-        await run_in_threadpool(m.apply, account, mode)
+        try:
+            await run_in_threadpool(m.apply, account, mode)
+        except (ValueError, OSError) as e:           # a file that cannot be read is never written over
+            return refuse(str(e), 409)
         note = None
         if mode == "live" and not settings.load_state()["enabled"]:
             note = "실전 매매 스위치가 꺼져 있어 주문은 그 스위치를 켠 뒤부터 나갑니다"

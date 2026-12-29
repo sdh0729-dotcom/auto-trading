@@ -955,9 +955,30 @@ def app_run(port: Optional[int] = typer.Option(None, min=1, max=65535,
         for t in threads:
             if t is not None:
                 t.join(timeout=30)
+        _join_workers()
         for e in engines:
             if e is not None:
                 e.release()
+
+
+_WORKERS: list = []          # every background worker thread, joined when the server stops
+
+
+def _spawn(name: str, mode: str, target, stop_event):
+    """Start `target(stop_event)` as the paper or the live app, remembered so shutdown can wait
+    for it (a worker may be in the middle of an order)."""
+    import threading
+
+    thread = threading.Thread(target=_in_mode(mode, target), args=(stop_event,), name=name,
+                              daemon=True)
+    thread.start()
+    _WORKERS.append(thread)
+    return thread
+
+
+def _join_workers(timeout: float = 30) -> None:
+    for t in _WORKERS:
+        t.join(timeout=timeout)
 
 
 def _in_mode(mode: str, target):
@@ -984,8 +1005,7 @@ def _start_auto_sell(engine, stop_event, mode: str = "paper"):
     except Exception as e:                       # names the problem, never a secret
         typer.echo(f"자동 매도를 시작하지 못했습니다({type(e).__name__})")
         return None
-    threading.Thread(target=_in_mode(mode, seller.run), args=(stop_event,),
-                     name=f"{mode}-auto", daemon=True).start()
+    _spawn(f"{mode}-auto", mode, seller.run, stop_event)
     return seller
 
 
@@ -1003,8 +1023,7 @@ def _start_auto_buy(engine, stop_event, mode: str = "paper"):
     except Exception as e:                       # names the problem, never a secret
         typer.echo(f"자동 매수를 시작하지 못했습니다({type(e).__name__})")
         return None
-    threading.Thread(target=_in_mode(mode, buyer.run), args=(stop_event,),
-                     name=f"{mode}-auto-buy", daemon=True).start()
+    _spawn(f"{mode}-auto-buy", mode, buyer.run, stop_event)
     return buyer
 
 
@@ -1022,8 +1041,7 @@ def _start_ai_mirror(engine, stop_event):
     except Exception as e:                       # names the problem, never a secret
         typer.echo(f"AI 따라하기를 시작하지 못했습니다({type(e).__name__})")
         return None
-    threading.Thread(target=_in_mode("live", follower.run), args=(stop_event,),
-                     name="live-ai-mirror", daemon=True).start()
+    _spawn("live-ai-mirror", "live", follower.run, stop_event)
     return follower
 
 
@@ -1045,8 +1063,7 @@ def _start_ai(engine, stop_event):
         except Exception as e:                   # names the problem, never a secret
             typer.echo(f"AI 모의 계좌({name})를 시작하지 못했습니다({type(e).__name__})")
             continue
-        threading.Thread(target=ai.run, args=(stop_event,), name=f"paper-{name}",
-                         daemon=True).start()
+        _spawn(f"paper-{name}", "paper", ai.run, stop_event)
         traders[name] = ai
     return traders
 

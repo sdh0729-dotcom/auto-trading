@@ -297,12 +297,21 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
                 "can_sell": pos.status not in ("protected", "exiting", "stop_unfilled")})
         return out
 
+    def current_limits():
+        """The limits this app is bound by: the live app has none until the user writes them
+        (the paper defaults must never apply to real money)."""
+        if app_mode() == "live":
+            from autotrade.app.live.engine import load_live_limits
+            return load_live_limits()
+        return load_limits()
+
     def portfolio_view(state, holdings) -> dict | None:
         """Sector weights and the review of the holdings; None = a price is unknown.
         Sectors are read from the cache file only (no network on a request)."""
         sectors = portfolio.load_sectors()
         data = [{**h, "sector": sectors.get(h["symbol"])} for h in holdings]
-        result = portfolio.review(data, state.cash)
+        cash = display_cash(state.cash)          # live: the real buying power, not the 1e9 symbol
+        result = portfolio.review(data, Decimal(0) if cash is None else cash)
         if result is not None:
             for row in result["rows"]:
                 row["name"] = _name(row["symbol"])
@@ -365,7 +374,7 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
                 "pnl": None if unrealized is None else realized + unrealized}
 
     def usage_view(state, quotes, today, summary) -> dict:
-        limits = load_limits()
+        limits = current_limits()
         if limits.error:
             return {"error": limits.error}
         rates = app.state.engine.cost_rates if app.state.engine is not None else None
@@ -886,7 +895,7 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
                          for i in reversed(state.incidents[-EVENTS_SHOWN:])]
         return render(request, "auto.html", status, tab="auto", error=error, saved=saved,
                       unusable=unusable, stop_percent=_percent(stop_rate),
-                      take_percent=_percent(take_rate), limits=load_limits(),
+                      take_percent=_percent(take_rate), limits=current_limits(),
                       ledger_error=broken, protections=protections, events=events,
                       incidents=incidents, autosell=autosell_view(state),
                       sell_error=sell_error, sell_saved=sell_saved,
@@ -1003,7 +1012,7 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
                 if why:
                     return refused(403, why)
             if app_mode() == "live":                 # one auto buy may not exceed the live per-order limit
-                limits = load_limits()
+                limits = current_limits()
                 if limits.error or int(amount) > limits.per_order:
                     return refused(400, "1회 매수 금액이 실전 1회 한도를 넘거나 한도가 없습니다. "
                                    "실전 설정에서 한도를 먼저 정해 주십시오")

@@ -623,3 +623,18 @@ def test_resume_needs_a_mode_when_both_are_stopped_and_lifts_only_that_one():
     assert r.exit_code == 0, r.output
     assert not _live_stopped() and control.stop_active()
     assert ai_account.load("ai4")[0].on is True            # the paper AI is not the live app's
+
+
+def test_worker_threads_are_started_in_their_mode_and_joined_at_shutdown():
+    import threading
+    from autotrade import cli
+    from autotrade.data.store import app_mode
+
+    seen, stop = [], threading.Event()
+    cli._WORKERS.clear()
+    cli._spawn("w1", "paper", lambda ev: (seen.append(app_mode()), ev.wait()), stop)
+    cli._spawn("w2", "live", lambda ev: (seen.append(app_mode()), ev.wait()), stop)
+    stop.set()
+    cli._join_workers(timeout=5)
+    assert sorted(seen) == ["live", "paper"] and not any(t.is_alive() for t in cli._WORKERS)
+    cli._WORKERS.clear()

@@ -54,7 +54,8 @@ def order_events(cur: Order, info: OrderInfo, at: datetime) -> list[dict]:
     if not cur.is_open:
         return []
     events = _fill_events(cur, info, at)
-    if info.status == "CANCELED" or (info.status == "REJECTED" and info.filled_quantity):
+    if info.status in ("CANCELED", "REPLACED") or (info.status == "REJECTED"
+                                                     and info.filled_quantity):
         events.append({"type": "order_canceled", "order_id": cur.id, "reason": "canceled",
                        "at": at})
     elif info.status == "REJECTED":
@@ -84,6 +85,9 @@ def protection_events(p, info, at: datetime) -> tuple[list[dict], tuple[str, str
         leg, toss_id = fired[0]
         return [{"type": "protection_triggered", "protection_id": p.id, "leg": leg,
                  "at": at}], (leg, str(toss_id))
+    if info.status == "COMPLETED":          # finished without a leg firing: nothing watches
+        return [{"type": "protection_canceled", "protection_id": p.id,
+                 "reason": "토스에서 발동 없이 끝났습니다", "at": at}], None
     if info.status == "EXPIRED":
         return [{"type": "protection_expired", "protection_id": p.id, "reason": "expired",
                  "at": at}], None

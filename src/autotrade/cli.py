@@ -955,9 +955,30 @@ def app_run(port: Optional[int] = typer.Option(None, min=1, max=65535,
         for t in threads:
             if t is not None:
                 t.join(timeout=30)
+        _join_workers()
         for e in engines:
             if e is not None:
                 e.release()
+
+
+_WORKERS: list = []          # every background worker thread, joined when the server stops
+
+
+def _spawn(name: str, mode: str, target, stop_event):
+    """Start `target(stop_event)` as the paper or the live app, remembered so shutdown can wait
+    for it (a worker may be in the middle of an order)."""
+    import threading
+
+    thread = threading.Thread(target=_in_mode(mode, target), args=(stop_event,), name=name,
+                              daemon=True)
+    thread.start()
+    _WORKERS.append(thread)
+    return thread
+
+
+def _join_workers(timeout: float = 30) -> None:
+    for t in _WORKERS:
+        t.join(timeout=timeout)
 
 
 def _in_mode(mode: str, target):
@@ -984,8 +1005,7 @@ def _start_auto_sell(engine, stop_event, mode: str = "paper"):
     except Exception as e:                       # names the problem, never a secret
         typer.echo(f"자동 매도를 시작하지 못했습니다({type(e).__name__})")
         return None
-    threading.Thread(target=_in_mode(mode, seller.run), args=(stop_event,),
-                     name=f"{mode}-auto", daemon=True).start()
+    _spawn(f"{mode}-auto", mode, seller.run, stop_event)
     return seller
 
 
@@ -1003,8 +1023,7 @@ def _start_auto_buy(engine, stop_event, mode: str = "paper"):
     except Exception as e:                       # names the problem, never a secret
         typer.echo(f"자동 매수를 시작하지 못했습니다({type(e).__name__})")
         return None
-    threading.Thread(target=_in_mode(mode, buyer.run), args=(stop_event,),
-                     name=f"{mode}-auto-buy", daemon=True).start()
+    _spawn(f"{mode}-auto-buy", mode, buyer.run, stop_event)
     return buyer
 
 
@@ -1022,8 +1041,7 @@ def _start_ai_mirror(engine, stop_event):
     except Exception as e:                       # names the problem, never a secret
         typer.echo(f"AI 따라하기를 시작하지 못했습니다({type(e).__name__})")
         return None
-    threading.Thread(target=_in_mode("live", follower.run), args=(stop_event,),
-                     name="live-ai-mirror", daemon=True).start()
+    _spawn("live-ai-mirror", "live", follower.run, stop_event)
     return follower
 
 
@@ -1045,8 +1063,7 @@ def _start_ai(engine, stop_event):
         except Exception as e:                   # names the problem, never a secret
             typer.echo(f"AI 모의 계좌({name})를 시작하지 못했습니다({type(e).__name__})")
             continue
-        threading.Thread(target=ai.run, args=(stop_event,), name=f"paper-{name}",
-                         daemon=True).start()
+        _spawn(f"paper-{name}", "paper", ai.run, stop_event)
         traders[name] = ai
     return traders
 
@@ -1156,17 +1173,33 @@ STOP_APP_HINT = ("앱이 켜져 있어 초기화하지 않았습니다. 먼저 �
                  "~/Library/LaunchAgents/com.autotrade.app.plist")
 
 
+def _stop_modes(mode: str) -> tuple[str, ...]:
+    if mode not in ("both", "paper", "live"):
+        _fail("--mode는 both, paper, live 중 하나여야 합니다")
+    return ("paper", "live") if mode == "both" else (mode,)
+
+
 @web_app.command("stop")
-def app_stop():
-    """Emergency stop: block new buys and cancel open paper buys (app running or not).
-    Protective sells stay. Nothing is sold."""
+def app_stop(mode: str = typer.Option("both", help="both (default), paper or live: which "
+                                                   "app's emergency stop to turn on")):
+    """Emergency stop: block new buys (app running or not). Paper: also cancel open paper buys
+    and switch the AI accounts off. Live: the flag only (open buys at Toss are checked in the
+    Toss app). Protective sells stay. Nothing is sold."""
     from autotrade.app.paper import control
     from autotrade.app.paper.ledger import Ledger, LedgerError
+    from autotrade.data.store import use_mode
 
-    try:
-        control.engage_stop(CLI_STOP_REASON)
-    except OSError as e:
-        _fail(f"비상 정지를 켜지 못했습니다({type(e).__name__})")
+    for m in _stop_modes(mode):
+        try:
+            with use_mode(m):
+                control.engage_stop(CLI_STOP_REASON)
+        except OSError as e:
+            _fail(f"{m} 비상 정지를 켜지 못했습니다({type(e).__name__})")
+    if "live" in _stop_modes(mode):
+        typer.echo("실전 비상 정지를 켰습니다. 토스의 미체결 주문은 토스 앱에서 직접 확인해 주십시오.")
+    if "paper" not in _stop_modes(mode):
+        typer.echo("해제: uv run lab app resume --mode live")
+        return
     from autotrade.bot import account as ai_account
 
     try:
@@ -1180,40 +1213,59 @@ def app_stop():
         return [{"type": "order_canceled", "order_id": i, "reason": "canceled"}
                 for i in canceled]
     try:
-        ledger = Ledger()
-        if ledger.state().open_orders("BUY"):   # nothing open: nothing is written
-            ledger.transact(cancels)            # safe beside a running app (file lock)
+        with use_mode("paper"):
+            ledger = Ledger()
+            if ledger.state().open_orders("BUY"):   # nothing open: nothing is written
+                ledger.transact(cancels)            # safe beside a running app (file lock)
     except (LedgerError, OSError) as e:
         _fail(f"정지는 켰지만 미체결 모의 매수를 취소하지 못했습니다: {e}")
     typer.echo(f"비상 정지를 켰습니다. 미체결 모의 매수 {len(canceled)}건을 취소했습니다.")
     typer.echo("보호 매도(손절·익절)는 남겨 두었고, 보유분은 팔지 않았습니다.")
-    typer.echo("해제: uv run lab app resume")
+    typer.echo("해제: uv run lab app resume --mode paper|live")
 
 
 @web_app.command("resume")
-def app_resume():
-    """Release the emergency stop (asks to type 해제). Only on this Mac."""
+def app_resume(mode: Optional[str] = typer.Option(
+        None, help="paper or live: which app's stop to release (needed when both are on)")):
+    """Release an emergency stop (asks to type 해제). Only on this Mac. One app at a time."""
     from autotrade.app.paper import control
+    from autotrade.data.store import use_mode
 
-    info = control.stop_info()
+    stopped = []
+    for m in ("paper", "live"):
+        with use_mode(m):
+            if control.stop_info() is not None:
+                stopped.append(m)
+    if mode is None:
+        if len(stopped) > 1:
+            _fail("모의와 실전이 모두 정지 중입니다. --mode paper 또는 --mode live로 하나를 "
+                  "골라 주십시오")
+        mode = stopped[0] if stopped else "paper"
+    elif mode not in ("paper", "live"):
+        _fail("--mode는 paper 또는 live 중 하나여야 합니다")
+    with use_mode(mode):
+        info = control.stop_info()
     if info is None:
         typer.echo("비상 정지 상태가 아닙니다")
         return
-    typer.echo(f"비상 정지 중입니다: {info['reason']}")
+    typer.echo(f"{mode} 비상 정지 중입니다: {info['reason']}")
     answer = typer.prompt(f"해제하려면 {RESUME_WORD} 라고 입력해 주십시오", default="",
                           show_default=False)
     if answer.strip() != RESUME_WORD:
         _fail("해제하지 않았습니다. 정지는 그대로입니다")
-    from autotrade.app.paper import auto_buy
-    from autotrade.bot import account as ai_account
-
     try:
-        ai_account.switch_off_all()
-        auto_buy.switch_off()          # releasing the stop never restarts the buying
-        control.release_stop()
+        with use_mode(mode):
+            if mode == "paper":
+                from autotrade.app.paper import auto_buy
+                from autotrade.bot import account as ai_account
+
+                ai_account.switch_off_all()
+                auto_buy.switch_off()      # releasing the stop never restarts the buying
+            control.release_stop()
     except OSError as e:
         _fail(f"정지를 해제하지 못했습니다({type(e).__name__})")
-    typer.echo("비상 정지를 해제했습니다. 새 모의 매수를 할 수 있습니다")
+    typer.echo(f"{mode} 비상 정지를 해제했습니다. 새 매수를 할 수 있습니다"
+               + (" (따라하기와 자동 매수는 직접 다시 켜야 합니다)" if mode == "live" else ""))
 
 
 @web_app.command("paper-report")

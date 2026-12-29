@@ -637,3 +637,56 @@ def test_ai1_never_sells_on_a_fall(world):
     world.at(10, 30)
     bot.step()
     assert held(bot) == SYMBOLS[:3] and texts(bot, "sell") == []
+
+
+def test_ai4_sells_everything_when_the_account_is_25_percent_up_and_starts_over(world):
+    surge_file([SYMBOLS[9], SYMBOLS[4], SYMBOLS[6]])
+    bot = fourth(world)
+    bot.step()
+    assert len(held(bot)) == 3
+    for s in held(bot):
+        world.client.price[s] = 30_000              # the three names tripled
+    world.score(asof=DAY)
+    surge_file([SYMBOLS[1], SYMBOLS[2], SYMBOLS[3]], asof=DAY)
+    world.open_day(DAY2)
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    assert held(bot) == sorted([SYMBOLS[1], SYMBOLS[2], SYMBOLS[3]])    # sold, then bought anew
+    assert texts(bot, "profit") and len(texts(bot, "sell")) == 3
+    got = account.load("ai4")[0]
+    assert got.liquidate is None and got.base and got.base > account.START * 1.25
+
+
+def test_ai4_keeps_its_names_below_the_25_percent_line(world):
+    surge_file([SYMBOLS[9], SYMBOLS[4], SYMBOLS[6]])
+    bot = fourth(world)
+    bot.step()
+    for s in held(bot):
+        world.client.price[s] = 11_000
+    world.open_day(DAY2)
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    assert not texts(bot, "profit") and len(held(bot)) >= 3
+
+
+def test_ai4_sells_all_when_told_to_and_does_not_buy_until_flat(world):
+    surge_file([SYMBOLS[9], SYMBOLS[4], SYMBOLS[6]])
+    bot = fourth(world)
+    bot.step()
+    account.save(replace(account.load("ai4")[0], liquidate="전량 정리"), "ai4")
+    surge_file([SYMBOLS[1], SYMBOLS[2], SYMBOLS[3]], asof=DAY)
+    world.open_day(DAY2)
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    assert account.load("ai4")[0].liquidate is None
+    assert len(texts(bot, "sell")) == 3
+
+
+def test_other_accounts_ignore_the_profit_rule(world):
+    bot = bought(world)
+    for s in held(bot):
+        world.client.price[s] = 30_000
+    world.open_day(DAY2)
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    assert not texts(bot, "profit")

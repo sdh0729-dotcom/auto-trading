@@ -183,5 +183,26 @@ def test_us_protect_needs_pin_live_on_and_goes_to_the_protector(client):
     assert us.calls == []
     assert post_(client, "/api/live/us/protect", pin="123456", symbol="NVDA").json()["ok"] is True
     assert us.calls == [("protect", "NVDA", "0.03", "0.06")]
-    assert post_(client, "/api/live/us/cancel", symbol="NVDA").json()["ok"] is True
+    assert post_(client, "/api/live/us/cancel", pin="123456", symbol="NVDA").json()["ok"] is True
     assert us.calls[-1] == ("cancel", "NVDA")
+
+
+def test_us_cancel_needs_the_pin_and_a_toss_error_is_a_clear_refusal(client):
+    from autotrade.toss.auth import TossApiError
+    us = FakeUs()
+    client.app.state.engine = FakeEngine(FakeSyncer())
+    client.app.state.engine.us = us
+    assert post_(client, "/api/live/us/cancel", symbol="NVDA").status_code == 403
+    assert post_(client, "/api/live/us/cancel", pin="000000", symbol="NVDA").status_code == 403
+    assert us.calls == []
+
+    def boom(symbol):
+        raise TossApiError(500, "internal", "r-1")
+    us.cancel = boom
+    r = post_(client, "/api/live/us/cancel", pin="123456", symbol="NVDA")
+    assert r.status_code == 502 and r.json()["ok"] is False
+
+
+def test_both_apps_share_one_pin_guard(client):
+    from autotrade.app import live_web  # noqa: F401
+    assert client.app.state.pin_guard is not None

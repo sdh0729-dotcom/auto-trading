@@ -15,6 +15,8 @@ class Fake:
     def __init__(self):
         self.order = {}
         self.open = []
+        self.closed = []
+        self.open_protections = []
         self.cond = {}
 
     def get_order(self, oid):
@@ -22,6 +24,15 @@ class Fake:
 
     def list_open_orders(self, symbol=None):
         return self.open
+
+    def list_closed_orders(self, symbol=None):
+        return self.closed
+
+    def list_open_protections(self, symbol=None):
+        return self.open_protections
+
+    def cancel_protection(self, cid):
+        self.canceled = getattr(self, "canceled", []) + [cid]
 
     def get_protection(self, cid):
         return self.cond[cid]
@@ -80,6 +91,40 @@ def test_an_unknown_order_is_bound_when_exactly_one_matches(tmp_path):
     fake.order["o7"] = info(order_id="o7")
     s.sync_once()
     assert link.get("orders", o.id)["toss_order_id"] == "o7"
+    assert link.get("orders", o.id)["state"] == "accepted"
+
+
+def test_an_unknown_order_matches_when_toss_gives_the_time_as_text(tmp_path):
+    s, ledger, link, fake, o, _ = setup(tmp_path)
+    link.put("orders", o.id, state="unknown", client_order_id=o.client_order_id, sent_at=NOW)
+    fake.open = [info(order_id="o7", ordered_at="2026-12-22T09:05:03+09:00")]
+    fake.order["o7"] = info(order_id="o7")
+    s.sync_once()
+    assert s.problem is None and link.get("orders", o.id)["toss_order_id"] == "o7"
+
+
+def test_a_market_order_that_already_filled_is_found_among_the_closed_ones(tmp_path):
+    s, ledger, link, fake, o, _ = setup(tmp_path)
+    link.put("orders", o.id, state="unknown", client_order_id=o.client_order_id, sent_at=NOW)
+    fake.closed = [info(order_id="o8", status="FILLED", filled_quantity=10, average_price=70000,
+                        filled_amount=700000, commission=105, tax=0,
+                        ordered_at="2026-12-22T09:05:01+09:00")]
+    fake.order["o8"] = fake.closed[0]
+    s.sync_once()
+    assert link.get("orders", o.id)["state"] == "accepted"
+    assert ledger.state().orders[o.id].status == "FILLED"
+
+
+def test_an_order_stuck_in_sending_is_looked_for_after_two_minutes(tmp_path):
+    s, ledger, link, fake, o, clock = setup(tmp_path)
+    link.put("orders", o.id, state="sending", client_order_id=o.client_order_id, sent_at=NOW)
+    fake.open = [info(order_id="o9", ordered_at="2026-12-22T09:05:03+09:00")]
+    fake.order["o9"] = info(order_id="o9")
+    clock["t"] = NOW + timedelta(seconds=30)
+    s.sync_once()
+    assert link.get("orders", o.id)["state"] == "sending"       # still being sent: left alone
+    clock["t"] = NOW + timedelta(minutes=3)
+    s.sync_once()
     assert link.get("orders", o.id)["state"] == "accepted"
 
 
@@ -187,6 +232,33 @@ def test_a_cycle_runs_without_bars_and_marks_the_sync_fresh(tmp_path, monkeypatc
     assert syncer.fresh()
 
 
+def test_a_sync_problem_and_a_stale_sync_are_shown_as_alerts(tmp_path, monkeypatch):
+    e, syncer, orders = engine(tmp_path, monkeypatch)
+    e.acquire()
+    syncer.sync_once = lambda: setattr(syncer, "problem", "장부 10주, 토스 4주")
+    e.step()
+    assert any("장부 10주" in a for a in e.status()["alerts"])
+    syncer.sync_once = lambda: setattr(syncer, "problem", None)      # healed, but never "fresh"
+    e.step()
+    assert not any("장부 10주" in a for a in e.status()["alerts"])
+
+
+def test_the_prices_of_all_watched_names_come_in_one_request(tmp_path, monkeypatch):
+    e, syncer, orders = engine(tmp_path, monkeypatch)
+    e.acquire()
+    calls = []
+
+    class C(Client):
+        def get_prices(self, symbols):
+            calls.append(list(symbols))
+            raise RuntimeError("boom")
+    e.client = C()
+    e._watched = lambda state: ["005930", "000660"]
+    e.step()
+    assert calls == [["005930", "000660"]]
+    assert any("prices" in a or "RuntimeError" in a for a in e.status()["alerts"])
+
+
 # --- switches ------------------------------------------------------------------------
 
 from autotrade.app.live import settings as live_settings  # noqa: E402
@@ -257,6 +329,118 @@ def test_a_protection_gone_from_toss_is_closed_in_the_ledger(tmp_path):
     fake.get_protection = gone
     s.sync_once()
     assert ledger.state().protections["oco-9"].status == "CANCELED"
+
+
+def at(s, ledger, when):
+    s.clock = ledger.clock = lambda: when
+
+
+def test_a_standing_mismatch_is_written_down_once_not_every_look(tmp_path):
+    s, ledger, link, fake, o = with_position(tmp_path)
+    s.holdings = lambda: {"items": [{"marketCountry": "KR", "symbol": "005930", "quantity": "4"}]}
+    for n in range(6):
+        at(s, ledger, NOW + timedelta(seconds=10 * n))
+        s.sync_once()
+    kinds = [i.kind for i in ledger.state().incidents]
+    assert s.problem and kinds.count("reconcile_mismatch") == 1 and kinds.count("engine_error") == 1
+
+
+def test_holdings_are_compared_again_during_the_day(tmp_path):
+    s, ledger, link, fake, o = with_position(tmp_path)
+    s.holdings = lambda: {"items": [{"marketCountry": "KR", "symbol": "005930", "quantity": "10"}]}
+    s.sync_once()
+    assert s.problem is None
+    s.holdings = lambda: {"items": [{"marketCountry": "KR", "symbol": "005930", "quantity": "4"}]}
+    at(s, ledger, NOW + timedelta(minutes=2))
+    s.sync_once()
+    assert s.problem is None                                # too soon to look again
+    at(s, ledger, NOW + timedelta(minutes=10))
+    s.sync_once()
+    assert s.problem
+
+
+def test_reducing_a_held_position_ends_its_protection_first(tmp_path):
+    s, ledger, link, fake, o = with_position(tmp_path)
+    ledger.append({"type": "protection_registered", "protection_id": "oco-9",
+                   "symbol": "005930", "quantity": 10, "client_order_id": "p-1",
+                   "expire_date": date(2027, 6, 22),
+                   "first": {"order_side": "SELL", "trigger_price": 74200, "order_price": 74200},
+                   "second": {"order_side": "SELL", "trigger_price": 67900, "order_price": 67900},
+                   "at": NOW})
+    link.put("protections", "oco-9", state="accepted", client_order_id="p-1",
+             toss_conditional_id="c1")
+    s.holdings = lambda: {"items": [{"marketCountry": "KR", "symbol": "005930", "quantity": "4"}]}
+    s.reduce("005930")
+    assert fake.canceled == ["c1"]
+    state = ledger.state()
+    assert state.protections["oco-9"].status == "CANCELED" and state.positions["005930"].qty == 4
+
+
+def test_a_replaced_order_is_closed_and_a_finished_protection_that_never_fired_too(tmp_path):
+    s, ledger, link, fake, o, _ = setup(tmp_path)
+    link.put("orders", o.id, state="accepted", client_order_id=o.client_order_id,
+             toss_order_id="o5")
+    fake.order["o5"] = info(order_id="o5", status="REPLACED")
+    s.sync_once()
+    assert not ledger.state().orders[o.id].is_open
+
+
+def test_a_completed_conditional_order_without_a_fired_leg_is_closed(tmp_path):
+    from autotrade.toss.orders import ConditionalInfo
+    s, ledger, link, fake, o = with_position(tmp_path)
+    ledger.append({"type": "protection_registered", "protection_id": "oco-9",
+                   "symbol": "005930", "quantity": 10, "client_order_id": "p-1",
+                   "expire_date": date(2027, 6, 22),
+                   "first": {"order_side": "SELL", "trigger_price": 74200, "order_price": 74200},
+                   "second": {"order_side": "SELL", "trigger_price": 67900, "order_price": 67900},
+                   "at": NOW})
+    link.put("protections", "oco-9", state="accepted", client_order_id="p-1",
+             toss_conditional_id="c1")
+    fake.cond["c1"] = ConditionalInfo(conditional_id="c1", type="OCO", status="COMPLETED",
+                                      symbol="005930", quantity=10,
+                                      legs=({"status": "CANCELED"}, {"status": "CANCELED"}),
+                                      expire_date="2027-06-22")
+    s.sync_once()
+    assert ledger.state().protections["oco-9"].status == "CANCELED"
+
+
+def unknown_protection(tmp_path, state="unknown"):
+    s, ledger, link, fake, o = with_position(tmp_path)
+    ledger.append({"type": "protection_registered", "protection_id": "oco-9",
+                   "symbol": "005930", "quantity": 10, "client_order_id": "p-1",
+                   "expire_date": date(2027, 6, 22),
+                   "first": {"order_side": "SELL", "trigger_price": 74200, "order_price": 74200},
+                   "second": {"order_side": "SELL", "trigger_price": 67900, "order_price": 67900},
+                   "at": NOW})
+    link.put("protections", "oco-9", state=state, client_order_id="p-1", sent_at=NOW)
+    return s, ledger, link, fake
+
+
+def cond(cid="c7", quantity=10):
+    from autotrade.toss.orders import ConditionalInfo
+    return ConditionalInfo(conditional_id=cid, type="OCO", status="WATCHING", symbol="005930",
+                           quantity=quantity, legs=(), expire_date="2027-06-22")
+
+
+def test_an_unconfirmed_protection_found_open_at_toss_is_bound(tmp_path):
+    s, ledger, link, fake = unknown_protection(tmp_path)
+    fake.open_protections = [cond()]
+    fake.cond["c7"] = cond()
+    s.sync_once()
+    assert link.get("protections", "oco-9")["state"] == "accepted"
+    assert link.get("protections", "oco-9")["toss_conditional_id"] == "c7"
+    assert ledger.state().protections["oco-9"].status == "WATCHING"
+
+
+def test_an_unconfirmed_protection_toss_never_had_is_closed_after_ten_minutes(tmp_path):
+    s, ledger, link, fake = unknown_protection(tmp_path)
+    s.sync_once()
+    assert ledger.state().protections["oco-9"].status == "WATCHING"     # young: wait
+    later = NOW + timedelta(minutes=11)
+    s.clock = ledger.clock = lambda: later
+    s.sync_once()
+    assert ledger.state().protections["oco-9"].status == "CANCELED"
+    assert link.get("protections", "oco-9")["state"] == "refused"
 
 
 # --- shares bought in the Toss app are adopted into the ledger (never sent as an order) ---
@@ -460,3 +644,20 @@ def test_request_buy_uses_the_limits_it_is_given(tmp_path, monkeypatch):
         e.request_buy("005930", 1, "MARKET", None, "auto-mirror-buy-ai4-b",
                       limits=MIRROR_LIMITS)                 # passed the limits: it reached Toss
     assert len(orders.calls) == 1
+
+
+def test_the_live_engine_previews_a_market_buy_and_a_sell_without_crashing(tmp_path, monkeypatch):
+    e, _, _ = engine(tmp_path, monkeypatch)
+    buy = e.preview("005930", "BUY", 10, "MARKET", None, 70000)
+    assert buy["unit"] == 70100                         # one tick of slippage on 70,000
+    assert buy["commission"] == 106                     # 701,000 * 0.00015, rounded up
+    assert buy["total"] == 701_000 + 106 and buy["tax"] == 0
+    sell = e.preview("005930", "SELL", 10, "MARKET", None, 70000)
+    assert sell["unit"] == 69900 and sell["tax"] == 1259     # 699,000 * 0.0018, rounded up
+    limit = e.preview("005930", "BUY", 1, "LIMIT", 70000, 70000)
+    assert limit["unit"] == 70000
+
+
+def test_the_fee_rate_of_a_live_engine_is_not_zero(tmp_path, monkeypatch):
+    e, _, _ = engine(tmp_path, monkeypatch)
+    assert e.cost_rates.commission == Decimal("0.00015")

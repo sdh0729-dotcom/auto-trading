@@ -156,6 +156,8 @@ class FakeEngine:
         self.orders = {}
         self.calls = []
         self.refuse = None                      # a Result answered before any order is created
+        self.partial = None                     # a SELL fills this many shares, then is canceled
+        self.incidents = []
         self.mode = "filled"                    # "filled" | "pending" | "rejected"
         self._rates = Rates()
         self.prices = {}
@@ -164,10 +166,17 @@ class FakeEngine:
                                      for s in syms if s in self.prices])
         self.session = SimpleNamespace(phase=lambda now: self.phase)
         engine = self
-        self.ledger = SimpleNamespace(state=lambda: SimpleNamespace(
-            held=lambda s: engine.held.get(s, 0), used_tokens=engine.used, orders=engine.orders,
-            open_orders=lambda side=None: [o for o in engine.orders.values()
-                                           if o.is_open and (side is None or o.side == side)]))
+        self.ledger = SimpleNamespace(
+            append=lambda ev: engine.incidents.append(ev),
+            state=lambda: SimpleNamespace(
+                held=lambda s: engine.held.get(s, 0), used_tokens=engine.used,
+                orders=engine.orders,
+                open_sell_quantity=lambda s: sum(o.quantity - o.filled_quantity
+                                                 for o in engine.orders.values()
+                                                 if o.is_open and o.side == "SELL"
+                                                 and o.symbol == s),
+                open_orders=lambda side=None: [o for o in engine.orders.values()
+                                               if o.is_open and (side is None or o.side == side)]))
 
     def clock(self):
         return self.now
@@ -195,6 +204,11 @@ class FakeEngine:
                             status="PENDING", is_open=True)
         self.used[client_order_id_for(token)] = oid
         self.orders[oid] = o
+        if self.partial is not None and side == "SELL":
+            part, self.partial = self.partial, None
+            o.filled_quantity, o.status, o.is_open = part, "CANCELED", False
+            self.held[symbol] = self.held.get(symbol, 0) - part
+            return Result(True, "일부만 체결되었습니다")
         if self.mode == "filled":
             self._apply(o)
         elif self.mode == "rejected":
@@ -522,12 +536,12 @@ def test_the_book_follows_actual_exits_and_the_users_own_shares_are_never_sold(w
     w.ai("ai4", "BUY", "031820")
     m.step()
     assert w.engine.held["031820"] == 46
-    w.engine.held["031820"] = 30                       # the protection sold the 16 mirrored shares
+    w.engine.held["031820"] = 0                        # a protection sold the whole position
     m.step()                                           # the next look reconciles the book
     assert m.settings()[0].qty == {} and m.settings()[0].owners == {}
     w.ai("ai4", "SELL", "031820")
     m.step()
-    assert w.engine.held["031820"] == 30 and [c["side"] for c in w.engine.calls] == ["BUY"]
+    assert w.engine.held["031820"] == 0 and [c["side"] for c in w.engine.calls] == ["BUY"]
     w.ai("ai4", "BUY", "031820")                       # a new AI buy is followed again
     m.step()
     assert [c["side"] for c in w.engine.calls] == ["BUY", "BUY"]
@@ -607,3 +621,127 @@ def test_a_buy_is_given_up_after_thirty_minutes_even_on_the_same_day(w):
     m.step()
     assert len(w.engine.calls) == 1
     assert m.settings()[0].cursors["ai4"] == mirror.last_seq(w.ai_path("ai4"))
+
+
+# ---- review fixes (Phase 1-2) -------------------------------------------------------------
+
+def test_a_partly_filled_sell_is_finished_with_the_rest_not_forgotten(w):
+    m = w.mirror()
+    w.raise_(m)
+    w.ai("ai4", "BUY", "031820")
+    m.step()                                            # the mirror holds 16
+    w.engine.partial = 6                                # the sell fills 6, the rest is canceled
+    w.ai("ai4", "SELL", "031820")
+    m.step()
+    assert w.engine.held["031820"] == 10
+    for _ in range(3):
+        w.engine.now += timedelta(minutes=5)
+        m.step()
+    assert w.engine.held["031820"] == 0                 # the other ten were sold too
+    assert [c["qty"] for c in w.engine.calls if c["side"] == "SELL"] == [16, 10]
+    assert m.settings()[0].qty == {} and m.settings()[0].owners == {}
+
+
+def test_a_buy_still_open_does_not_hold_back_another_names_sell(w):
+    m = w.mirror()
+    w.raise_(m)
+    w.ai("ai4", "BUY", "031820")
+    m.step()                                            # 031820 is held
+    w.engine.mode = "pending"
+    w.ai("ai4", "BUY", "091810")
+    m.step()                                            # 091810 sent, not settled
+    w.engine.mode = "filled"
+    w.ai("ai4", "SELL", "031820")
+    m.step()
+    assert ("SELL", "031820") in [(c["side"], c["symbol"]) for c in w.engine.calls]
+
+
+def test_a_buy_given_up_after_a_hundred_attempts_is_recorded_and_skipped(w, monkeypatch):
+    monkeypatch.setattr(mirror, "RETRY_AFTER", timedelta(0))
+    m = w.mirror()
+    w.raise_(m)
+    w.engine.mode = "rejected"
+    w.ai("ai4", "BUY", "031820")
+    for _ in range(130):
+        m.step()
+    assert len([c for c in w.engine.calls if c["side"] == "BUY"]) <= mirror.MAX_ATTEMPTS
+    assert any("그만두었습니다" in t for t in w.texts(m))
+    assert w.engine.incidents
+
+
+def test_a_name_still_held_keeps_its_place_when_the_mode_is_raised_again():
+    s = mirror.Settings(modes={"ai1": "off", "ai4": "off", "ai5": "off"}, cursors={"ai4": 10},
+                        owners={"031820": ("ai4",)}, qty={"031820": 16})
+    assert mirror.set_mode(s, "ai4", "live", tail=99).cursors["ai4"] == 10
+    empty = mirror.Settings(modes=s.modes, cursors={"ai4": 10})
+    assert mirror.set_mode(empty, "ai4", "live", tail=99).cursors["ai4"] == 99
+
+
+def test_a_buy_filled_in_parts_is_booked_once(w):
+    m = w.mirror()
+    w.raise_(m)
+    rows = w.rows["ai4"]
+    rows.append({"type": "order_created", "seq": 2, "order_id": "paper-2", "symbol": "031820",
+                 "side": "BUY", "at": DAY.isoformat()})
+    rows.append({"type": "order_fill", "seq": 3, "order_id": "paper-2", "price": 6000,
+                 "quantity": 40, "at": DAY.isoformat()})
+    rows.append({"type": "order_fill", "seq": 4, "order_id": "paper-2", "price": 6000,
+                 "quantity": 42, "at": DAY.isoformat()})
+    write(w.ai_path("ai4"), rows)
+    m.step()
+    assert len(w.engine.calls) == 1 and m.settings()[0].qty == {"031820": 16}
+    assert m.settings()[0].cursors["ai4"] == 4
+
+
+def test_the_emergency_stop_switches_every_account_off_but_keeps_following_sells(w, monkeypatch):
+    m = w.mirror()
+    w.raise_(m)
+    w.ai("ai4", "BUY", "031820")
+    m.step()
+    monkeypatch.setattr(mirror.control, "stop_active", lambda: True)
+    m.step()
+    assert set(m.settings()[0].modes.values()) == {"off"}
+    monkeypatch.setattr(mirror.control, "stop_active", lambda: False)
+    w.ai("ai4", "SELL", "031820")
+    m.step()
+    assert [c["side"] for c in w.engine.calls] == ["BUY", "SELL"]       # the held name is sold
+
+
+def test_shares_the_user_sold_from_his_own_are_not_taken_from_the_book(w):
+    w.engine.held = {"031820": 5}                       # five of his own
+    m = w.mirror()
+    w.raise_(m)
+    w.ai("ai4", "BUY", "031820")
+    m.step()
+    assert w.engine.held["031820"] == 21 and m.settings()[0].base == {"031820": 5}
+    w.engine.held["031820"] = 18                        # he sold three, in the Toss app
+    m.step()
+    settings = m.settings()[0]
+    assert settings.qty == {"031820": 16} and settings.base == {"031820": 2}
+
+
+def test_the_account_read_survives_a_missing_exchange_rate_and_reads_won_cash_once(tmp_path):
+    reads = []
+
+    class Client:
+        account_seq = 1
+
+        def get_holdings(self):
+            return {"items": [{"currency": "KRW", "symbol": "005930", "marketCountry": "KR"},
+                              {"currency": "USD", "symbol": "NVDA", "marketCountry": "US"}],
+                    "marketValue": {"amount": {"krw": "900000", "usd": "100.5"}}}
+
+        def get_buying_power(self, currency):
+            reads.append(currency)
+            return "250000" if currency == "KRW" else "10"
+
+        def get_exchange_rate(self):
+            raise RuntimeError("no rate")
+
+    engine = FakeEngine()
+    engine.client = Client()
+    m = mirror.AiMirror(engine, path=tmp_path / "m.json", log_path=tmp_path / "l.jsonl",
+                        orders_path=tmp_path / "o.txt")
+    snap = m._read_snapshot()
+    assert snap.total_krw == 1_150_000 and snap.cash_krw == 250_000     # won only: no rate
+    assert reads == ["KRW"]

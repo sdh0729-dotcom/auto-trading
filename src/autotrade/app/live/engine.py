@@ -19,6 +19,19 @@ from autotrade.app.paper.ledger import Ledger, LedgerError
 MIRROR_TOKEN = "auto-mirror-"        # orders of `app.live.mirror`
 FRESH = timedelta(seconds=60)
 UNKNOWN_WAIT = timedelta(minutes=10)
+RECONCILE_EVERY = timedelta(minutes=5)       # holdings are compared this often
+REPEAT_INCIDENT = timedelta(hours=1)        # the same standing problem is written once an hour
+SENDING_WAIT = timedelta(minutes=2)         # a request still on its way is left alone
+
+
+def _when(value) -> datetime | None:
+    """Toss's order time (ISO text, maybe ending in Z) as a time with a zone."""
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 class LiveSyncer:
@@ -26,7 +39,8 @@ class LiveSyncer:
                  holdings: Callable[[], dict] | None = None):
         self.ledger, self.orders, self.link, self.clock = ledger, orders, link, clock
         self.holdings = holdings
-        self._reconciled = None
+        self._reconciled: datetime | None = None
+        self._noted: dict[str, datetime] = {}
         self.last_ok: datetime | None = None
         self.problem: str | None = None
 
@@ -35,15 +49,26 @@ class LiveSyncer:
         return (self.last_ok is not None and self.problem is None
                 and self.clock() - self.last_ok <= FRESH)
 
+    def _write_once(self, kind: str, detail: str) -> None:
+        """An incident line, but the same one only once per REPEAT_INCIDENT: a standing problem
+        seen every 10 seconds must not fill the ledger."""
+        now = self.clock()
+        key = f"{kind}:{detail[:300]}"
+        last = self._noted.get(key)
+        if last is not None and now - last < REPEAT_INCIDENT:
+            return
+        self._noted[key] = now
+        self.ledger.append({"type": "incident", "kind": kind, "detail": detail[:300], "at": now})
+
     def _incident(self, detail: str) -> None:
         self.problem = detail
-        self.ledger.append({"type": "incident", "kind": "engine_error", "detail": detail[:300],
-                            "at": self.clock()})
+        self._write_once("engine_error", detail)
 
     def sync_once(self) -> None:
         now = self.clock()
         try:
             self._resolve_unknown(now)
+            self._resolve_unknown_protections(now)
             self._orders(now)
             self._protections(now)
             self._reconcile(now)          # last: a fill still on its way would look like a gap
@@ -55,7 +80,8 @@ class LiveSyncer:
 
     # -- once a day (and at start): does Toss hold what the ledger says it bought?
     def _reconcile(self, now: datetime) -> None:
-        if self.holdings is None or self._reconciled == now.date():
+        if self.holdings is None or (self._reconciled is not None
+                                     and now - self._reconciled < RECONCILE_EVERY):
             return
         held: dict[str, int] = {}
         for item in self.holdings().get("items", []):
@@ -66,12 +92,11 @@ class LiveSyncer:
                     raise SyncProblem(f"{item.get('symbol')}: 토스 보유 수량을 읽을 수 없습니다")
         for sym, pos in self.ledger.state().positions.items():
             if held.get(sym, 0) < pos.qty:
-                self.ledger.append({"type": "incident", "kind": "reconcile_mismatch",
-                                    "detail": f"{sym}: 장부 {pos.qty}주, 토스 {held.get(sym, 0)}주",
-                                    "at": now})
+                self._write_once("reconcile_mismatch",
+                                 f"{sym}: 장부 {pos.qty}주, 토스 {held.get(sym, 0)}주")
                 raise SyncProblem(f"{sym}: 장부 보유 {pos.qty}주가 토스 보유 {held.get(sym, 0)}주"
                                   "보다 많습니다. 토스 앱에서 확인해 주십시오")
-        self._reconciled = now.date()
+        self._reconciled = now
 
     # -- shares bought in the Toss app: taken into the ledger only on the user's say-so
     def _toss_holdings(self) -> dict[str, dict]:
@@ -146,6 +171,18 @@ class LiveSyncer:
                 raise ValueError("이 종목에 아직 끝나지 않은 주문이 있어 반영할 수 없습니다")
             raise ValueError("장부가 토스보다 많은 수량이 없습니다")
         try:
+            prot = self.ledger.state().active_protection(symbol)
+            if prot is not None:           # the shares it watches are going: end it first
+                entry = self.link.get("protections", prot.id)
+                if entry and entry.get("toss_conditional_id"):
+                    try:
+                        self.orders.cancel_protection(entry["toss_conditional_id"])
+                    except TossApiError as e:
+                        if e.status != 404:
+                            raise ValueError("토스의 보호 매도를 취소하지 못해 반영하지 않았습니다. "
+                                             "토스 앱에서 확인해 주십시오") from None
+                self.ledger.append({"type": "protection_canceled", "protection_id": prot.id,
+                                    "reason": "장부 정리를 위해 닫았습니다", "at": self.clock()})
             self.ledger.append({"type": "position_reduced", "symbol": symbol,
                                 "quantity": item["quantity"], "at": self.clock()})
         except LedgerError as e:
@@ -162,20 +199,69 @@ class LiveSyncer:
                 self.ledger.append_many(events)
 
     def _resolve_unknown(self, now: datetime) -> None:
+        """Orders whose answer never came ("unknown", or "sending" for over SENDING_WAIT: the
+        app stopped mid-request) are looked for among Toss's open AND finished orders, since a
+        market order may have filled at once."""
         state = self.ledger.state()
-        for oid, entry in self.link.find("orders", state="unknown"):
+        waiting = list(self.link.find("orders", state="unknown"))
+        for oid, entry in self.link.find("orders", state="sending"):
+            if now - datetime.fromisoformat(entry["sent_at"]) > SENDING_WAIT:
+                waiting.append((oid, entry))
+        for oid, entry in waiting:
             o = state.orders[oid]
             sent = datetime.fromisoformat(entry["sent_at"])
-            hits = [i for i in self.orders.list_open_orders(o.symbol)
-                    if (i.side, i.quantity, i.price) == (o.side, o.quantity, o.price)
-                    and i.ordered_at is not None and i.ordered_at >= sent - timedelta(seconds=5)]
+            seen = (self.orders.list_open_orders(o.symbol)
+                    + self.orders.list_closed_orders(o.symbol))
+            hits = []
+            for i in seen:
+                at = _when(i.ordered_at)
+                if ((i.side, i.quantity, i.price) == (o.side, o.quantity, o.price)
+                        and at is not None and at.tzinfo is not None
+                        and at >= sent - timedelta(seconds=5)):
+                    hits.append(i)
             if len(hits) == 1:
                 self.link.put("orders", oid, state="accepted", toss_order_id=hits[0].order_id)
             elif len(hits) > 1:
-                raise SyncProblem(f"{oid}: 같은 조건의 열린 주문이 {len(hits)}개라 어느 것인지 모릅니다")
+                raise SyncProblem(f"{oid}: 같은 조건의 주문이 {len(hits)}개라 어느 것인지 모릅니다")
             elif now - sent > UNKNOWN_WAIT:
                 raise SyncProblem(f"{oid}: 보낸 지 10분이 지나도 토스 주문 목록에서 찾지 못했습니다. "
                                   "토스 앱에서 확인해 주십시오")
+
+    def _resolve_unknown_protections(self, now: datetime) -> None:
+        """A protection whose registration was never confirmed ("unknown", or "sending" for
+        over SENDING_WAIT) is matched to an open Toss OCO of the same symbol and quantity. Not
+        found after UNKNOWN_WAIT: Toss never had it, so the ledger closes it (the engine then
+        sees an unprotected holding and registers a new one)."""
+        state = self.ledger.state()
+        bound = {e.get("toss_conditional_id") for _, e in self.link.find("protections",
+                                                                          state="accepted")}
+        waiting = list(self.link.find("protections", state="unknown"))
+        for pid, entry in self.link.find("protections", state="sending"):
+            if now - datetime.fromisoformat(entry["sent_at"]) > SENDING_WAIT:
+                waiting.append((pid, entry))
+        for pid, entry in waiting:
+            p = state.protections.get(pid)
+            if p is None or p.status != "WATCHING":
+                continue
+            hits = [c for c in self.orders.list_open_protections(p.symbol)
+                    if c.type == "OCO" and c.conditional_id not in bound
+                    and Decimal(str(c.quantity)) == Decimal(p.quantity)]
+            sent = datetime.fromisoformat(entry["sent_at"])
+            if len(hits) == 1:
+                self.link.put("protections", pid, state="accepted",
+                              toss_conditional_id=hits[0].conditional_id)
+                bound.add(hits[0].conditional_id)
+            elif len(hits) > 1:
+                raise SyncProblem(f"{pid}: 같은 종목·수량의 열린 조건주문이 {len(hits)}개라 "
+                                  "어느 것인지 모릅니다")
+            elif now - sent > UNKNOWN_WAIT:
+                self.ledger.append_many([
+                    {"type": "protection_canceled", "protection_id": pid,
+                     "reason": "접수를 확인하지 못했고 토스에서도 찾지 못해 닫았습니다", "at": now},
+                    {"type": "incident", "kind": "engine_error",
+                     "detail": f"{p.symbol} 보호 매도 접수를 확인하지 못해 장부에서 닫았습니다",
+                     "at": now}])
+                self.link.put("protections", pid, state="refused")
 
     # -- protections
     def _protections(self, now: datetime) -> None:
@@ -208,7 +294,8 @@ class LiveSyncer:
 
 # ------------------------------------------------------------------------------------------
 from autotrade.app.live import settings as live_settings  # noqa: E402
-from autotrade.app.paper.engine import Engine  # noqa: E402
+from autotrade.app.paper import feed  # noqa: E402
+from autotrade.app.paper.engine import LIMITS_KEEP_DAYS, Engine  # noqa: E402
 from autotrade.app.paper.ledger import kst_day  # noqa: E402
 from autotrade.app.paper.limits import Limits, limits_path, load_limits  # noqa: E402
 from autotrade.app.paper.engine import Result  # noqa: E402
@@ -250,7 +337,15 @@ class LiveEngine(Engine):
         symbols = self._watched(state)
         for sym in symbols:
             self._guard(f"limits:{sym}", lambda s=sym: self._limits_today(s, now))
-            self._guard(f"quote:{sym}", lambda s=sym: self._fetch_quote(s))
+        if symbols:
+            self._guard("prices", lambda: self._fetch_quotes(list(symbols)))
+        self.file.prune_limits(kst_day(now) - timedelta(days=LIMITS_KEEP_DAYS))
+        if self.syncer.problem:
+            self._alerts["sync"] = f"토스와 장부가 맞지 않습니다: {self.syncer.problem}"
+        elif not self.syncer.fresh():
+            self._alerts["sync"] = "토스와의 마지막 확인이 60초를 넘었습니다(새 주문을 받지 않습니다)"
+        else:
+            self._alerts.pop("sync", None)
         self._watch_unprotected(self.ledger.state(), now)
         for sym in sorted(self.ledger.state().positions):
             self._guard(f"protect:{sym}", lambda s=sym: self._protect(s))
@@ -258,6 +353,15 @@ class LiveEngine(Engine):
         self._guard("first-order", self._first_order_check)
         self.file.step_done(now, in_session=self.session.phase(now) == "continuous")
         self._save()
+
+    def _fetch_quotes(self, symbols: list[str]) -> None:
+        """One request for every watched name; a failure is raised so the alert shows it."""
+        got = feed.prices(self.client.get_prices(symbols), symbols)
+        at = self.clock()
+        for sym, price in got.items():
+            self._quotes[sym] = (price, at)
+            if self.session.phase(at) == "continuous":
+                self._apply_price(sym, price, at, self.ledger.state())
 
     def _exit_rates(self, symbol):
         """Live: the saved ratios rule every holding (also shares adopted from the Toss app)."""

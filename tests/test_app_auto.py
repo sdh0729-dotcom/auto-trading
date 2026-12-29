@@ -79,13 +79,14 @@ def test_what_would_sell_at_once_is_asked_first(env, web):
     env.engine.step()
     fields = sell_fields(master="on", holding="on", hold_days="1",
                          **{f"symbol_{STOCK}": "on"})
-    r = web.post("/api/auto/sell", fields)
+    r = web.post("/api/auto/sell", {**fields, "pin": "123456"})
     assert r.status_code == 200
     asked = r.json()
     assert asked["view"] == "auto_confirm.html"
     assert asked["rows"] == [{"name": "삼성전자", "label": auto.RULE_LABELS["holding"]}]
     assert asked["agreed"] == f"{STOCK}:holding"
     assert "csrf" not in asked["hidden"] and "agreed" not in asked["hidden"]
+    assert "pin" not in asked["hidden"]                             # never sent back to the page
     assert asked["hidden"]["master"] == "on"
     assert saved(web) == auto.Settings()                           # nothing yet
     r = web.post("/api/auto/sell", {**asked["hidden"], "agreed": asked["agreed"]})

@@ -66,3 +66,18 @@ def test_stop_engages_the_stop_and_switches_ai_buying_off(env, web):
     assert not any(account.load(n)[0].on for n in account.ACCOUNTS)
     again = web.http.get("/api/paper").json()
     assert again["stop"]["reason"]
+
+
+def test_a_live_stop_leaves_the_paper_ai_accounts_running(env, web, monkeypatch):
+    monkeypatch.setattr("autotrade.app.paper_web.app_mode", lambda: "live")
+    account.save(account.Settings(on=True, from_day="2026-12-30"), "ai4")
+    r = post_stop(web)
+    assert r.status_code == 200 and control.stop_active()
+    assert account.load("ai4")[0].on is True
+
+
+def test_the_live_pages_never_show_the_paper_default_limits(env, web, monkeypatch):
+    monkeypatch.setattr("autotrade.app.paper_web.app_mode", lambda: "live")
+    body = web.http.get("/api/auto").json()
+    assert body["limits"]["error"], "no live limits file: the paper defaults must not apply"
+    assert web.http.get("/api/paper").json()["usage"].get("error")

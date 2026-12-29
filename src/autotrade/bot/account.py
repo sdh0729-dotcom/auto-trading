@@ -43,6 +43,8 @@ class Settings:
     peak_from: str | None = None            # the drawdown peak is counted from here
     tripped: str | None = None              # why the drawdown stop holds the buying
     days: dict = field(default_factory=dict)    # session -> what the day's buying did
+    base: int | None = None                 # AI-4: the value its profit is counted from (None: START)
+    liquidate: str | None = None            # AI-4: why it is selling everything now
 
 
 def _parse(body) -> Settings:
@@ -56,7 +58,13 @@ def _parse(body) -> Settings:
     days = body["days"]
     if not all(isinstance(v, str) for v in days.values()):
         raise ValueError("days")
-    return Settings(body["on"], body["from_day"], body["peak_from"], body["tripped"], dict(days))
+    base, liquidate = body.get("base"), body.get("liquidate")
+    if base is not None and (isinstance(base, bool) or not isinstance(base, int)):
+        raise ValueError("base")
+    if liquidate is not None and not isinstance(liquidate, str):
+        raise ValueError("liquidate")
+    return Settings(body["on"], body["from_day"], body["peak_from"], body["tripped"], dict(days),
+                    base, liquidate)
 
 
 def load(name: str = "ai1") -> tuple[Settings, str | None]:

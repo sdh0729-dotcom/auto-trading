@@ -19,6 +19,7 @@ from autotrade.app.live import pin as live_pin
 from autotrade.app.live import settings
 from autotrade.app.paper import control
 from autotrade.app.paper.engine import load_exit_rates
+from autotrade.toss.auth import TossApiError
 from autotrade.app.paper.limits import LIMIT_KEYS, load_limits
 
 log = logging.getLogger(__name__)
@@ -34,7 +35,9 @@ async def _fields(request: Request) -> dict[str, str]:
 
 
 def register(app: FastAPI) -> None:
-    guard = live_pin.PinGuard()
+    if getattr(app.state, "pin_guard", None) is None:
+        app.state.pin_guard = live_pin.PinGuard()
+    guard = app.state.pin_guard
 
     def refuse(message: str, status: int = 400):
         return JSONResponse({"ok": False, "error": message}, status_code=status)
@@ -271,6 +274,9 @@ def register(app: FastAPI) -> None:
     @app.post("/api/live/us/cancel")
     async def us_cancel(request: Request):
         fields = await _fields(request)
+        bad = need_pin(fields)
+        if bad is not None:
+            return bad
         us = us_of()
         if us is None:
             return refuse("실전 엔진이 없습니다", 409)
@@ -281,6 +287,9 @@ def register(app: FastAPI) -> None:
             await run_in_threadpool(us.cancel, symbol)
         except ValueError as e:
             return refuse(str(e), 409)
+        except TossApiError as e:
+            return refuse(f"토스가 보호 주문 취소를 받지 않았습니다 ({e.status} {e.code}). "
+                          "토스 앱에서 확인해 주십시오", 502)
         return {"ok": True}
 
     @app.post("/api/live/resume")

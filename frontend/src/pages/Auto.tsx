@@ -6,14 +6,28 @@ import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
 import { Text } from '@astryxdesign/core/Text'
-import { apiGet, apiPost, getSession, type V } from '../api'
-import { won } from '../format'
+import { apiGet, apiPost, type V } from '../api'
+import { stamp, won } from '../format'
+import { PIN_MSG, pinOk, useMode } from '../mode'
+import Fold from './Fold'
+import ModeBadge from '../ModeBadge'
 
 const field: React.CSSProperties = { padding: '10px 12px', fontSize: 16, width: '100%', boxSizing: 'border-box',
   border: '1px solid var(--color-border-secondary, #d1d5db)', borderRadius: 8 }
 /** The live app asks for the PIN when a rule is switched on or the ratios change. */
 const PinCtx = createContext('')
-const kst = (iso: string) => iso.slice(5, 19).replace('T', ' ')
+const kst = (iso: string) => stamp(iso)
+const NET = '서버에 연결하지 못했습니다. 처리됐는지 화면을 새로 고쳐 확인해 주십시오'
+
+/** Long logs show the newest few; the rest opens on demand. */
+function useShown<T>(rows: T[], n = 5) {
+  const [all, setAll] = useState(false)
+  const shown = all ? rows : rows.slice(0, n)
+  const toggle = rows.length > n
+    ? <Button label={all ? '접기' : `더 보기 (${rows.length - n}건 더)`} size="sm" variant="ghost" onClick={() => setAll(!all)} />
+    : null
+  return { shown, toggle }
+}
 
 function Check({ checked, onChange, children, disabled }: { checked: boolean; onChange: (b: boolean) => void; children: React.ReactNode; disabled?: boolean }) {
   return <label style={{ display: 'block' }}><input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} /> {children}</label>
@@ -27,32 +41,35 @@ const MIRROR_MODES: [string, string][] = [['off', '끔'], ['watch', '지켜보�
 function Mirror({ pin }: { pin: string }) {
   const [d, setD] = useState<V>(null)
   const [pick, setPick] = useState<Record<string, string>>({})
+  const rec = useShown((d?.records ?? []) as V[], 5)
   const [msg, setMsg] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const [busy, setBusy] = useState('')
   const load = () => apiGet('/api/live/mirror').then((r) => {
     setD(r.body)
     setPick(Object.fromEntries(Object.entries(r.body?.accounts ?? {}).map(([a, x]) => [a, (x as V).mode])))
-  })
+  }).catch(() => setMsg('AI 따라하기 상태를 읽지 못했습니다. 화면을 새로 고쳐 주십시오'))
   useEffect(() => { load() }, [])
   const apply = async (account: string) => {
     if (busy) return
+    if (pick[account] === 'live' && !pinOk(pin)) { setMsg(PIN_MSG); return }   // only the real-order mode needs the PIN
     setBusy(account); setMsg(null); setNote(null)
-    const r = await apiPost('/api/live/mirror', { account, mode: pick[account], pin: pin || undefined })
-    setBusy('')
-    if (r.body?.ok) { setNote(r.body.note ?? null); await load() } else setMsg(r.body?.error ?? '바꾸지 못했습니다')
+    try {
+      const r = await apiPost('/api/live/mirror', { account, mode: pick[account], pin: pin || undefined })
+      if (r.body?.ok) { setNote(r.body.note ?? null); await load() } else setMsg(r.body?.error ?? '바꾸지 못했습니다')
+    } catch { setMsg(NET) } finally { setBusy('') }
   }
   return (
     <Stack gap={2} className="panel">
       <Heading level={3}>AI 따라하기</Heading>
-      <Note>AI 모의 계좌가 사고판 것을 실계좌에서도 똑같이 합니다. 한 종목에 쓰는 돈은 실계좌 총자산의 10%이고, 한도는 총자산에서 자동으로 정해집니다. 켠 뒤에 AI가 하는 거래만 따라 하고, 이미 가진 종목은 따라 사지 않습니다. 실계좌에 산 종목만 팔며, 직접 산 종목은 건드리지 않습니다. 실제 돈이 사람이 보지 않는 동안 움직이고, 모의와 체결가가 다를 수 있습니다. 비상 정지 중에는 따라 사지 않습니다. 끄거나 지켜보기로 바꿔도 이미 따라 산 종목은 AI가 팔 때 계속 따라 팝니다(새로 사지는 않습니다). 실제 주문으로 켜려면 위 PIN 칸에 PIN을 넣으십시오.</Note>
+      <Fold summary="AI 따라하기가 하는 일과 위험 (펼쳐서 읽기)"><Note>AI 모의 계좌가 사고판 것을 실계좌에서도 똑같이 합니다. 한 종목에 쓰는 돈은 실계좌 총자산의 10%이고, 한도는 총자산에서 자동으로 정해집니다. 켠 뒤에 AI가 하는 거래만 따라 하고, 이미 가진 종목은 따라 사지 않습니다. 실계좌에 산 종목만 팔며, 직접 산 종목은 건드리지 않습니다. 실제 돈이 사람이 보지 않는 동안 움직이고, 모의와 체결가가 다를 수 있습니다. 비상 정지 중에는 따라 사지 않습니다. 끄거나 지켜보기로 바꿔도 이미 따라 산 종목은 AI가 팔 때 계속 따라 팝니다(새로 사지는 않습니다). 실제 주문으로 켜려면 위 PIN 칸에 PIN을 넣으십시오.</Note></Fold>
       {msg && <Banner role="alert" status="error" title={msg} />}
       {note && <Banner status="warning" title={note} />}
       {d && !d.available && <Banner status="warning" title={d.error} />}
       {d?.available && d.live_trading_on === false && <Banner status="warning" title="실전 매매 스위치가 꺼져 있습니다. 실제 주문으로 해도 그 스위치를 켜기 전에는 주문이 나가지 않습니다." />}
       {d?.error && d.available && <Banner role="alert" status="error" title={d.error} />}
       {d?.available && Object.keys(d.accounts).map((a) => (
-        <Stack key={a} direction="horizontal" gap={2} align="center">
+        <Stack key={a} direction="horizontal" gap={2} align="center" wrap="wrap">
           <Text><b>{MIRROR_NAMES[a] ?? a}</b></Text>
           <select style={{ ...field, width: 'auto' }} value={pick[a] ?? 'off'} onChange={(e) => setPick({ ...pick, [a]: e.target.value })} aria-label={`${a} 따라하기`}>
             {MIRROR_MODES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
@@ -65,15 +82,16 @@ function Mirror({ pin }: { pin: string }) {
         <Table data={(d.holdings as V[]).map((r) => ({ ...r, id: r.symbol }))} idKey="id" density="compact"
           columns={[{ key: 's', header: '따라 산 종목', renderCell: (r: V) => <Text>{r.symbol}</Text> },
                     { key: 'q', header: '수량', align: 'end', renderCell: (r: V) => <Text>{r.qty}주</Text> },
-                    { key: 'o', header: '산 AI', renderCell: (r: V) => <Text>{(r.owners as string[]).join(', ')}</Text> }]} />
+                    { key: 'o', header: '산 AI', renderCell: (r: V) => <Text>{(r.owners as string[]).map((o) => MIRROR_NAMES[o] ?? o).join(', ')}</Text> }]} />
       )}
       {d?.available && (
-        <Table data={(d.records as V[]).map((r, i) => ({ ...r, id: String(i) }))} idKey="id" density="compact"
+        <Table data={rec.shown.map((r, i) => ({ ...r, id: String(i) }))} idKey="id" density="compact"
           emptyState={<Text color="secondary">아직 기록이 없습니다</Text>}
           columns={[{ key: 't', header: '시각', renderCell: (r: V) => <Text>{kst(r.at)}</Text> },
                     { key: 's', header: '종목', renderCell: (r: V) => <Text>{r.symbol || '-'}</Text> },
                     { key: 'x', header: '내용', renderCell: (r: V) => <Text>{r.text}</Text> }]} />
       )}
+      {d?.available && rec.toggle}
     </Stack>
   )
 }
@@ -84,23 +102,27 @@ function Adopt({ pin, reload }: { pin: string; reload: () => void }) {
   const [note, setNote] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState('')
-  const load = () => apiGet('/api/live/adoptable').then((r) => { setRows(r.body?.items ?? []); setNote(r.body?.note ?? null) })
+  const load = () => apiGet('/api/live/adoptable').then((r) => { setRows(r.body?.items ?? []); setNote(r.body?.note ?? null) }).catch(() => { setRows([]); setMsg('목록을 읽지 못했습니다. 화면을 새로 고쳐 주십시오') })
   const [out, setOut] = useState<V[]>([])
-  const loadOut = () => apiGet('/api/live/reducible').then((r) => setOut(r.body?.items ?? []))
+  const loadOut = () => apiGet('/api/live/reducible').then((r) => setOut(r.body?.items ?? [])).catch(() => undefined)
   useEffect(() => { load(); loadOut() }, [])
   const reduce = async (symbol: string) => {
     if (busy) return
+    if (!pinOk(pin)) { setMsg(PIN_MSG); return }
     setBusy(symbol); setMsg(null)
-    const r = await apiPost('/api/live/reduce', { symbol, pin: pin || undefined })
-    setBusy('')
-    if (r.body?.ok) { await loadOut(); reload() } else setMsg(r.body?.error ?? '반영하지 못했습니다')
+    try {
+      const r = await apiPost('/api/live/reduce', { symbol, pin })
+      if (r.body?.ok) { await loadOut(); reload() } else setMsg(r.body?.error ?? '반영하지 못했습니다')
+    } catch { setMsg(NET) } finally { setBusy('') }
   }
   const adopt = async (symbol: string) => {
     if (busy) return
+    if (!pinOk(pin)) { setMsg(PIN_MSG); return }
     setBusy(symbol); setMsg(null)
-    const r = await apiPost('/api/live/adopt', { symbol, pin: pin || undefined })
-    setBusy('')
-    if (r.body?.ok) { await load(); reload() } else setMsg(r.body?.error ?? '가져오지 못했습니다')
+    try {
+      const r = await apiPost('/api/live/adopt', { symbol, pin })
+      if (r.body?.ok) { await load(); reload() } else setMsg(r.body?.error ?? '가져오지 못했습니다')
+    } catch { setMsg(NET) } finally { setBusy('') }
   }
   return (
     <Stack gap={2} className="panel">
@@ -132,20 +154,23 @@ function UsProtect({ pin }: { pin: string }) {
   const [note, setNote] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState('')
-  const load = () => apiGet('/api/live/us').then((r) => { setRows(r.body?.items ?? []); setNote(r.body?.note ?? null) })
+  const load = () => apiGet('/api/live/us').then((r) => { setRows(r.body?.items ?? []); setNote(r.body?.note ?? null) }).catch(() => { setRows([]); setMsg('목록을 읽지 못했습니다. 화면을 새로 고쳐 주십시오') })
   useEffect(() => { load() }, [])
   const act = async (path: string, symbol: string) => {
     if (busy) return
+    if (!pinOk(pin)) { setMsg(PIN_MSG); return }
+    if (path.endsWith('/cancel') && !window.confirm(`${symbol}의 손절·익절 보호를 취소할까요? 취소하면 이 종목은 보호 없이 남습니다.`)) return
     setBusy(symbol); setMsg(null)
-    const r = await apiPost(path, { symbol, pin: pin || undefined })
-    setBusy('')
-    if (r.body?.ok) await load(); else setMsg(r.body?.error ?? '처리하지 못했습니다')
+    try {
+      const r = await apiPost(path, { symbol, pin })
+      if (r.body?.ok) await load(); else setMsg(r.body?.error ?? '처리하지 못했습니다')
+    } catch { setMsg(NET) } finally { setBusy('') }
   }
   const usd = (x?: string | null) => (x ? `$${x}` : '-')
   return (
     <Stack gap={2} className="panel">
       <Heading level={3}>해외 보유 종목 손절·익절 걸기</Heading>
-      <Note>누르면 토스에 익절·손절 한 쌍(지정가 매도)이 실제로 걸립니다. 앱이 꺼져도 토스가 감시합니다. 해외 주문은 프리마켓·시간외를 포함해 거래 가능한 모든 시간에 발동하므로, 손절이 얇은 호가에서 불리하게 체결될 수 있습니다. 손절 주문가는 손절 가격의 1% 아래입니다. 위 PIN 칸에 PIN을 넣고 누르십시오. 실전이 켜져 있어야 합니다.</Note>
+      <Fold summary="해외 보호 주문이 하는 일과 위험 (펼쳐서 읽기)"><Note>누르면 토스에 익절·손절 한 쌍(지정가 매도)이 실제로 걸립니다. 앱이 꺼져도 토스가 감시합니다. 해외 주문은 프리마켓·시간외를 포함해 거래 가능한 모든 시간에 발동하므로, 손절이 얇은 호가에서 불리하게 체결될 수 있습니다. 손절 주문가는 손절 가격의 1% 아래입니다. 위 PIN 칸에 PIN을 넣고 누르십시오. 실전이 켜져 있어야 합니다.</Note></Fold>
       {msg && <Banner role="alert" status="error" title={msg} />}
       {note && <Banner status="warning" title={note} />}
       <Table data={(rows ?? []).map((r) => ({ ...r, id: r.symbol }))} idKey="id" density="compact"
@@ -162,20 +187,35 @@ function UsProtect({ pin }: { pin: string }) {
 }
 
 function Log({ title, rows, empty }: { title: string; rows: V[]; empty: string }) {
+  const { shown, toggle } = useShown(rows ?? [], 5)
   return (
     <Stack gap={2} className="panel">
       <Heading level={3}>{title}</Heading>
-      <Table data={rows.map((r, i) => ({ ...r, id: String(i) }))} idKey="id" density="compact"
+      <Table data={shown.map((r, i) => ({ ...r, id: String(i) }))} idKey="id" density="compact"
         emptyState={<Text color="secondary">{empty}</Text>}
         columns={[{ key: 't', header: '시각', renderCell: (r: V) => <Text>{kst(r.at)}</Text> },
                   { key: 'n', header: '종목', renderCell: (r: V) => <Text>{r.name}</Text> },
                   { key: 'x', header: '내용', renderCell: (r: V) => <Text color="secondary">{r.label} · {r.text}</Text> }]} />
+      {toggle}
+    </Stack>
+  )
+}
+
+function MoreTable({ title, rows, empty, columns, n = 5 }: { title: string; rows: V[] | null; empty: string; columns: V[]; n?: number }) {
+  const { shown, toggle } = useShown(rows ?? [], n)
+  return (
+    <Stack gap={2} className="panel">
+      <Heading level={3}>{title}</Heading>
+      <Table data={shown.map((p: V, i: number) => ({ ...p, id: String(i) }))} idKey="id" density="compact"
+        emptyState={<Text color="secondary">{rows === null ? '확인 불가' : empty}</Text>} columns={columns} />
+      {toggle}
     </Stack>
   )
 }
 
 function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; flash?: string; reload: () => void; askConfirm: (c: V) => void }) {
   const pin = useContext(PinCtx)
+  const live = useMode() === 'live'
   const s = v.autosell.settings
   const [f, setF] = useState({ master: !!s.master, trailing: !!s.trailing, dead_cross: !!s.dead_cross, holding: !!s.holding,
     trail_percent: String(s.trail_percent), hold_days: String(s.hold_days) })
@@ -184,6 +224,8 @@ function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; 
   const [busy, setBusy] = useState(false)
   const save = async () => {
     if (busy) return
+    // turning anything on needs the PIN in the live app; saving everything off does not
+    if (live && (f.master || f.trailing || f.dead_cross || f.holding || Object.values(syms).some(Boolean)) && !pinOk(pin)) { setErr(PIN_MSG); return }
     setBusy(true); setErr(null)
     const fields: Record<string, string | true | undefined> = { trail_percent: f.trail_percent, hold_days: f.hold_days, pin: pin || undefined }
     for (const k of ['master', 'trailing', 'dead_cross', 'holding'] as const) if (f[k]) fields[k] = true
@@ -229,6 +271,7 @@ function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; 
 
 function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: string; reload: () => void }) {
   const pin = useContext(PinCtx)
+  const live = useMode() === 'live'
   const b = v.autobuy.settings
   const [f, setF] = useState({ master: !!b.master, reserve: !!b.reserve, golden: !!b.golden, amount: String(b.amount) })
   const [sym, setSym] = useState<string>(v.autobuy.basket[0]?.symbol ?? '')
@@ -237,6 +280,7 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
   const [busy, setBusy] = useState(false)
   const act = async (fields: Record<string, string | true | undefined>) => {
     if (busy) return
+    if (live && fields.action !== 'cancel' && !pinOk(pin)) { setErr(PIN_MSG); return }
     setErr(null); setBusy(true)
     let r: Awaited<ReturnType<typeof apiPost>>
     try { r = await apiPost('/api/auto/buy', { ...fields, pin: pin || undefined }) }
@@ -260,8 +304,8 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
       <Note>아래에 예약한 종목을 예약일 장중에 한 번 삽니다.</Note>
       <Check disabled={off} checked={f.golden} onChange={(x) => setF({ ...f, golden: x })}>골든크로스 <b>(검증 안 됨)</b></Check>
       <Note>바구니 종목의 5일선이 20일선 위로 지나면 다음 거래일에 삽니다. 켠 뒤 처음 열리는 장부터, 이미 가진 종목은 빼고 삽니다.</Note>
-      <Banner status="warning" title="과거 시험이 나빴습니다."
-        description="2020-07~2022-07 국내 거래대금 상위 200종목, 500만 원 10종목: 손절 −6%·익절 +12%로 팔면 -40.4%, 데드크로스로 팔면 -31.7%, 같은 기간 KODEX200 보유는 +14.4%. 켜지 않기를 권합니다." />
+      <Fold summary="과거 시험이 나빴습니다 · 켜지 않기를 권합니다 (자세히 보기)"><Banner status="warning" title="과거 시험이 나빴습니다."
+        description="2020-07~2022-07 국내 거래대금 상위 200종목, 500만 원 10종목: 손절 −6%·익절 +12%로 팔면 -40.4%, 데드크로스로 팔면 -31.7%, 같은 기간 KODEX200 보유는 +14.4%. 켜지 않기를 권합니다." /></Fold>
       <Note>골든크로스 1회 매수 금액(원)</Note>
       <input style={field} inputMode="numeric" disabled={off} value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} aria-label="1회 매수 금액" />
       <Button label="자동 매수 저장" variant="primary" isDisabled={off || busy} onClick={save} />
@@ -293,12 +337,14 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
 
 function Ratios({ v, flash, reload }: { v: V; flash?: string; reload: () => void }) {
   const pin = useContext(PinCtx)
+  const liveMode = useMode() === 'live'
   const [stop, setStop] = useState<string>(v.stop_percent)
   const [take, setTake] = useState<string>(v.take_percent)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const save = async () => {
     if (busy) return
+    if (liveMode && !pinOk(pin)) { setErr(PIN_MSG); return }
     setErr(null); setBusy(true)
     let r: Awaited<ReturnType<typeof apiPost>>
     try { r = await apiPost('/api/auto', { stop, take, pin: pin || undefined }) }
@@ -330,8 +376,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [pin, setPin] = useState('')
-  const [live, setLive] = useState(false)
-  useEffect(() => { getSession().then((x) => setLive(x?.mode === 'live')).catch(() => undefined) }, [])
+  const live = useMode() === 'live'
   const [loadErr, setLoadErr] = useState(false)
   const flash = new URLSearchParams(window.location.search).get('saved') ?? undefined
   const load = () => apiGet('/api/auto').then((r) => { if (r.status >= 500 || !r.body?.autosell) throw new Error('auto'); setV(r.body); setLoadErr(false) }).catch(() => setLoadErr(true))
@@ -343,6 +388,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
   if (confirm) {
     const go = async () => {
       if (busy) return
+      if (live && !pinOk(pin)) { setErr(PIN_MSG); return }
       setBusy(true); setErr(null)
       const fields: Record<string, string | true | undefined> = { ...confirm.hidden, agreed: confirm.agreed, pin: live ? pin : undefined }
       let r: Awaited<ReturnType<typeof apiPost>>
@@ -354,12 +400,14 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
     }
     return (
       <Stack className="pg" gap={4}>
-        <Heading level={1}>자동 매도 확인</Heading>
+        <Heading level={1}>{live ? '실전 자동 매도 확인' : '자동 매도 확인'}</Heading>
         <div className="panel"><Stack gap={3}>
           <Heading level={2}>켜면 바로 팔립니다</Heading>
           <Text>아래는 지금 이미 조건에 걸려 있어, 저장하면 정규장에서 곧바로 시장가로 팝니다(장이 닫혀 있으면 다음 정규장).</Text>
           {confirm.rows.map((r: V, i: number) => <Text key={i} weight="semibold">{r.name} <Text color="secondary">{r.label}</Text></Text>)}
           {err && <Banner role="alert" status="error" title={err} />}
+          {live && <input style={field} type="password" inputMode="numeric" maxLength={6} autoComplete="off" value={pin}
+            onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} aria-label="PIN 6자리" placeholder="PIN 6자리" />}
           <Stack direction="horizontal" gap={2}>
             <Button label="알겠습니다. 켜고 팝니다" variant="destructive" isLoading={busy} onClick={go} />
             <Button label="취소" variant="ghost" onClick={() => setConfirm(null)} />
@@ -374,7 +422,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
   return (
     <PinCtx.Provider value={live ? pin : ''}>
     <Stack className="pg" gap={5}>
-      <Heading level={1}>자동 매매</Heading>
+      <Stack gap={1}><ModeBadge kind={live ? 'live-order' : 'paper-mine'} /><Heading level={1}>{live ? '실전 자동 매매' : '자동 매매'}</Heading></Stack>
       {live && (
         <div className="panel"><Stack gap={2}>
           <Banner status="warning" title="실전 자동 규칙은 사람이 보지 않는 동안 실제 돈으로 주문합니다."
@@ -383,7 +431,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
             onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} aria-label="PIN 6자리" placeholder="PIN 6자리" />
         </Stack></div>
       )}
-      {v.stop && <Banner role="alert" status="error" title={`비상 정지 중: ${v.stop.reason}`} description="새 매수를 막았습니다. 해제는 Mac에서 uv run lab app resume 로만 합니다." />}
+      {v.stop && <Banner role="alert" status="error" title={`비상 정지 중: ${v.stop.reason}`} description={live ? '새 매수를 막았습니다. 해제는 "실전 설정"에서 PIN으로 합니다.' : '새 매수를 막았습니다. 해제는 Mac에서 uv run lab app resume 로만 합니다.'} />}
       {v.note && <Banner role="alert" status="error" title={v.note} />}
       {v.ledger_error && <Banner role="alert" status="error" title={v.ledger_error} />}
       {live && <Adopt pin={pin} reload={load} />}
@@ -399,7 +447,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
         {v.limits.error ? <Banner role="alert" status="error" title={v.limits.error} /> : (
           <Text>총 투입 {won(v.limits.total_invested)} · 하루 매수 {won(v.limits.daily_buys)} · 보유 {v.limits.max_positions}종목 · 하루 손실 {won(v.limits.daily_loss)} · 1회 매수 {won(v.limits.per_order)}</Text>
         )}
-        <Note>바꾸려면 Mac의 data/app/limits.json 파일을 고칩니다.</Note>
+        <Note>{live ? '바꾸려면 "실전 설정"에서 PIN으로 정합니다.' : '바꾸려면 Mac의 data/app/limits.json 파일을 고칩니다.'}</Note>
       </Stack>
       <Stack gap={2} className="panel">
         <Heading level={3}>걸려 있는 보호 매도</Heading>
@@ -410,22 +458,14 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
                     { key: 's', header: '손절 감시', align: 'end', renderCell: (p: V) => <Text>{won(p.record.second.trigger_price)}</Text> },
                     { key: 'x', header: '상태', renderCell: (p: V) => <Text color="secondary">{p.record.status === 'ORDERED' ? '발동됨' : '감시 중'} · 만료 {p.record.expire_date}</Text> }]} />
       </Stack>
-      <Stack gap={2} className="panel">
-        <Heading level={3}>사고 기록</Heading>
-        <Table data={(v.incidents ?? []).map((p: V, i: number) => ({ ...p, id: String(i) }))} idKey="id" density="compact"
-          emptyState={<Text color="secondary">{v.incidents === null ? '확인 불가' : '기록된 사고가 없습니다'}</Text>}
-          columns={[{ key: 't', header: '시각', renderCell: (i: V) => <Text>{kst(i.at)}</Text> },
-                    { key: 'l', header: '종류', renderCell: (i: V) => <Text>{i.label}</Text> },
-                    { key: 'd', header: '내용', renderCell: (i: V) => <Text color="secondary">{i.detail}</Text> }]} />
-      </Stack>
-      <Stack gap={2} className="panel">
-        <Heading level={3}>모든 동작 기록(최근 100건)</Heading>
-        <Table data={(v.events ?? []).map((p: V, i: number) => ({ ...p, id: String(i) }))} idKey="id" density="compact"
-          emptyState={<Text color="secondary">{v.events === null ? '확인 불가' : '기록이 없습니다'}</Text>}
-          columns={[{ key: 't', header: '시각', renderCell: (e: V) => <Text>{kst(e.at)}</Text> },
-                    { key: 'l', header: '동작', renderCell: (e: V) => <Text>{e.title}</Text> },
-                    { key: 'd', header: '내용', renderCell: (e: V) => <Text color="secondary">{e.name ?? ''}{e.name && e.text ? ' · ' : ''}{e.text}</Text> }]} />
-      </Stack>
+      <MoreTable title="사고 기록" rows={v.incidents} empty="기록된 사고가 없습니다"
+        columns={[{ key: 't', header: '시각', renderCell: (i: V) => <Text>{kst(i.at)}</Text> },
+                  { key: 'l', header: '종류', renderCell: (i: V) => <Text>{i.label}</Text> },
+                  { key: 'd', header: '내용', renderCell: (i: V) => <Text color="secondary">{i.detail}</Text> }]} />
+      <MoreTable title="모든 동작 기록(최근 100건)" rows={v.events} empty="기록이 없습니다" n={10}
+        columns={[{ key: 't', header: '시각', renderCell: (e: V) => <Text>{kst(e.at)}</Text> },
+                  { key: 'l', header: '동작', renderCell: (e: V) => <Text>{e.title}</Text> },
+                  { key: 'd', header: '내용', renderCell: (e: V) => <Text color="secondary">{e.name ?? ''}{e.name && e.text ? ' · ' : ''}{e.text}</Text> }]} />
     </Stack>
     </PinCtx.Provider>
   )

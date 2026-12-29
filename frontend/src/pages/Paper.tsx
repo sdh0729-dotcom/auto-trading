@@ -8,7 +8,9 @@ import { Table } from '@astryxdesign/core/Table'
 import { Text } from '@astryxdesign/core/Text'
 import { apiPost, emergencyStop, getPaper, toApp, type PaperData, type V } from '../api'
 import Confirm from './Confirm'
-import { DOWN, UP, pct, signedWon, tone, won } from '../format'
+import { DOWN, UP, pct, shares, signedWon, tone, won } from '../format'
+import ModeBadge from '../ModeBadge'
+import { useMode } from '../mode'
 
 const SIDE = { BUY: ['매수', UP], SELL: ['매도', DOWN] } as const
 const stateText = (h: NonNullable<PaperData['holdings']>[number]) =>
@@ -29,6 +31,9 @@ function Kpi({ label, value, color, sub }: { label: string; value: string; color
 }
 
 export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' }) {
+  const isLive = useMode() === 'live'
+  const title = isLive ? '실전 주문' : '모의 계좌'
+  const resume = isLive ? '해제는 "실전 설정"에서 PIN으로 합니다.' : '해제는 Mac에서 `uv run lab app resume`로만 합니다.'
   const [d, setD] = useState<PaperData | null>(null)
   const [failed, setFailed] = useState(false)
   const [confirming, setConfirming] = useState(false)
@@ -77,24 +82,25 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
     else setActionErr(r.body?.error ?? '취소하지 못했습니다')
   })
 
-  if (review) return <Stack className="pg" gap={4}><Heading level={1}>모의 계좌</Heading><Confirm view={review} onBack={() => setReview(null)} /></Stack>
-  if (state === 'error' || failed) return <Stack className="pg"><Heading level={1}>모의 계좌</Heading><Text color="secondary">서버에 연결하지 못했습니다. 잠시 뒤 다시 열어 주십시오.</Text></Stack>
-  if (!d) return <Stack className="pg"><Heading level={1}>모의 계좌</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
+  if (review) return <Stack className="pg" gap={4}><Heading level={1}>{title}</Heading><Confirm view={review} onBack={() => setReview(null)} /></Stack>
+  if (state === 'error' || failed) return <Stack className="pg"><Heading level={1}>{title}</Heading><Text color="secondary">서버에 연결하지 못했습니다. 잠시 뒤 다시 열어 주십시오.</Text></Stack>
+  if (!d) return <Stack className="pg"><Heading level={1}>{title}</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
   const s = d.summary
 
   return (
     <Stack className="pg" gap={5}>
       <Stack direction="horizontal" justify="between" align="center" gap={3}>
         <Stack gap={1}>
-          <Heading level={1}>모의 계좌</Heading>
-          <Text type="supporting" color="secondary">가상 돈입니다. 실제 주문이 아닙니다.</Text>
+          <ModeBadge kind={isLive ? 'live-order' : 'paper-mine'} />
+          <Heading level={1}>{title}</Heading>
+          <Text type="supporting" color="secondary">{isLive ? '실제 돈으로 주문하는 화면입니다. 주문은 PIN이 필요합니다.' : '가상 돈입니다. 실제 주문이 아닙니다.'}</Text>
         </Stack>
         {!d.stop && !confirming && <Button label="비상 정지" variant="destructive" onClick={() => setConfirming(true)} />}
       </Stack>
 
       {confirming && (
         <Banner status="warning" title="비상 정지를 켤까요?"
-          description="새 매수를 모두 막고 미체결 매수를 취소하며 AI 계좌 매수도 끕니다. 보호 매도(손절·익절)는 남습니다. 해제는 Mac에서 `uv run lab app resume`로만 합니다."
+          description={`새 매수를 모두 막고 미체결 매수를 취소${isLive ? '합니다' : '하며 AI 계좌 매수도 끕니다'}. 보호 매도(손절·익절)는 남습니다. ${resume}`}
           endContent={<Stack direction="horizontal" gap={2}>
             <Button label="비상 정지 켜기" variant="destructive" isLoading={busy} onClick={stop} />
             <Button label="취소" variant="ghost" onClick={() => setConfirming(false)} />
@@ -102,8 +108,8 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
       )}
       {done && <Banner role={done.ok ? 'status' : 'alert'} status={done.ok ? 'success' : 'error'} title={done.message} isDismissable onDismiss={() => setDone(null)} />}
       {d.stop && <Banner role="alert" status="error" title={`비상 정지 중: ${d.stop.reason}`}
-        description="새 매수를 막았습니다. 보호 매도(손절·익절)는 남아 있습니다. 해제는 Mac에서 uv run lab app resume 로 합니다." />}
-      {d.note && <Banner role="alert" status="error" title={d.note} description="모의 주문을 받을 수 없습니다." />}
+        description={`새 매수를 막았습니다. 보호 매도(손절·익절)는 남아 있습니다. ${isLive ? resume : '해제는 Mac에서 uv run lab app resume 로 합니다.'}`} />}
+      {d.note && <Banner role="alert" status="error" title={d.note} description={isLive ? '주문을 받을 수 없습니다.' : '모의 주문을 받을 수 없습니다.'} />}
       {d.ledger_error && <Banner role="alert" status="error" title={d.ledger_error} />}
       {d.alerts.length > 0 && <Banner status="warning" title="확인이 필요합니다" description={d.alerts.join(' / ')} />}
       {d.questions.map((q) => (
@@ -131,7 +137,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
           emptyState={<Text color="secondary">{d.holdings === null ? '확인 불가' : '보유 종목이 없습니다'}</Text>}
           columns={[
             { key: 'n', header: '종목', renderCell: (h) => <a href={`/app/stocks/${h.symbol}`}>{h.name}</a> },
-            { key: 'q', header: '보유', align: 'end', renderCell: (h) => <Text>{h.quantity.toLocaleString('ko-KR')}주</Text> },
+            { key: 'q', header: '보유', align: 'end', renderCell: (h) => <Text>{shares(h.quantity)}</Text> },
             { key: 'v', header: '평가금액', align: 'end', renderCell: (h) => <Text>{won(h.value)}</Text> },
             { key: 'p', header: '평가손익', align: 'end', renderCell: (h) => <span style={{ color: tone(h.pnl) }}>{signedWon(h.pnl)} {h.pnl_rate != null && `(${pct(h.pnl_rate)})`}</span> },
             { key: 's', header: '상태', renderCell: (h) => <Text color={h.status === 'protected' ? 'secondary' : 'primary'}>{stateText(h)}{h.auto ? ' · 자동 매도 켜짐' : ''}</Text> },
@@ -140,7 +146,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
               {h.can_sell && <Button label="지금 팔기" size="sm" variant="destructive" isDisabled={acting} onClick={() => askSell('sell_now', h.symbol)} />}
             </Stack> },
           ]} />
-        <Text type="supporting" color="secondary">팔기·취소는 먼저 확인 화면이 나오고, 한 번 더 눌러야 보내집니다.</Text>
+        <Text type="supporting" color="secondary">팔기는 먼저 확인 화면이 나오고 한 번 더 눌러야 보내집니다. 일반 미체결 주문의 취소는 바로 처리되고, 보호 주문(손절·익절)의 취소만 확인 화면을 거칩니다.</Text>
       </Stack>
 
       <Stack gap={2} className="panel">
@@ -166,7 +172,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
       )}
 
       <Stack gap={2} className="panel">
-        <Heading level={2}>오늘 모의 체결</Heading>
+        <Heading level={2}>{isLive ? '오늘 체결' : '오늘 모의 체결'}</Heading>
         <Table data={(d.fills ?? []).map((f, i) => ({ ...f, id: String(i) }))} idKey="id" density="compact"
           emptyState={<Text color="secondary">오늘 체결된 내역이 없습니다</Text>}
           columns={[
@@ -190,7 +196,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
               { k: 'd', label: '오늘 손실', now: won(d.usage.loss), max: won(d.usage.limits.daily_loss) },
               { k: 'e', label: '1회 매수', now: '–', max: `${won(d.usage.limits.per_order)}까지` },
             ]} idKey="k" density="compact" columns={[
-              { key: 'l', header: '한도', renderCell: (r) => <Text>{r.label}</Text> },
+              { key: 'l', header: '항목', renderCell: (r) => <Text>{r.label}</Text> },
               { key: 'n', header: '지금', align: 'end', renderCell: (r) => <Text>{r.now}</Text> },
               { key: 'm', header: '한도', align: 'end', renderCell: (r) => <Text>{r.max}</Text> },
             ]} />

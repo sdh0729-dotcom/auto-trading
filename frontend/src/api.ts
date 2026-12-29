@@ -174,7 +174,7 @@ export async function emergencyStop(): Promise<{ ok: boolean; message: string }>
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ csrf: session.csrf }),
   })
-  try { return await res.json() } catch { return { ok: false, message: '처리 결과를 읽지 못했습니다. 모의 계좌 화면에서 비상 정지 상태를 확인해 주십시오' } }
+  try { return await res.json() } catch { return { ok: false, message: '처리 결과를 읽지 못했습니다. 화면을 새로 고쳐 비상 정지 상태를 확인해 주십시오' } }
 }
 
 // ---- orders and auto rules (same server handlers as the old pages; answers as data) -----

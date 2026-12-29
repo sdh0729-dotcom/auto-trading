@@ -4,9 +4,10 @@ import { Theme } from '@astryxdesign/core/theme'
 import { neutralTheme } from '@astryxdesign/theme-neutral/built'
 import './index.css'
 import App from './App.tsx'
-import { installBase } from './base'
+import { BASE, installBase } from './base'
 
 installBase()
+if (BASE) document.documentElement.dataset.mode = 'live'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

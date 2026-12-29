@@ -4,9 +4,9 @@ export default function BottomTabs({ path, live }: { path: string; live?: boolea
   return (
     <nav className="bottom-tabs" aria-label="주요 메뉴">
       {(live ? LIVE_ITEMS : NAV).map((item) => (
-        <a key={item.href} href={item.href} aria-current={isCurrent(item, path) ? 'page' : undefined}>
+        <a key={item.href} href={item.href} aria-label={item.label} aria-current={isCurrent(item, path, live) ? 'page' : undefined}>
           <item.Icon aria-hidden="true" />
-          {item.label}
+          {item.short ?? item.label}
         </a>
       ))}
     </nav>

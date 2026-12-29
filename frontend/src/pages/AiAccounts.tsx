@@ -4,12 +4,14 @@ import { Badge } from '@astryxdesign/core/Badge'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
-import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Table } from '@astryxdesign/core/Table'
 import { Text } from '@astryxdesign/core/Text'
 import { getAi, switchAi, type AiAccount, type AiData } from '../api'
-import { DOWN, UP, pct, signedWon, tone, won } from '../format'
+import { DOWN, UP, drawdown, pct, shares, signedWon, stamp, tone, won } from '../format'
+import AccountPicker, { isShort } from './AccountPicker'
+import Fold from './Fold'
+import ModeBadge from '../ModeBadge'
 
 const ABOUT: Record<string, string> = {
   ai1: '모델 점수 순서대로 삽니다.',
@@ -29,7 +31,6 @@ const SENDS: Record<string, string> = {
   ai3: '켜져 있는 동안 매일 작업이 Claude(Sonnet)에게 하루 한 번 후보 회사 이름·종목코드·공시 제목과 날짜·공시 읽기 결과, 가진 종목과 보유 거래일을 보냅니다. 시세·점수·금액·평가손익은 보내지 않습니다. Claude Code가 계정 이메일, 날짜, 임시 폴더 경로, OS 정보를 자동으로 붙이며 끌 수 없습니다. 받는 곳은 Anthropic입니다. 하루 비용 한도는 0.2달러입니다.',
   d5: '켜져 있는 동안 매일 아침 Claude에게 뮤즈가 남긴 아침 시장 자료 본문을 보냅니다. 토스 시세 원본·키는 보내지 않습니다. Claude Code가 계정 이메일, 날짜, 임시 폴더 경로, OS 정보를 자동으로 붙이며 끌 수 없습니다. 받는 곳은 Anthropic입니다.',
 }
-const kst = (iso: string) => iso.slice(5, 16).replace('T', ' ')
 
 function Line({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -47,10 +48,13 @@ function Detail({ a, stop, judgeAfter, reload }: {
   const [asking, setAsking] = useState(false)
   const m = a.summary
   const flip = async (action: 'on' | 'off') => {
+    if (busy) return
     setBusy(true); setErr(null); setAsking(false)
-    const why = await switchAi(a.name, action)
-    setBusy(false)
-    if (why) setErr(why); else reload()
+    try {
+      const why = await switchAi(a.name, action)
+      if (why) setErr(why); else reload()
+    } catch { setErr('서버에 연결하지 못했습니다. 바뀌었는지 화면을 새로 고쳐 확인해 주십시오') }
+    finally { setBusy(false) }
   }
   const canOn = a.ready && !stop
   return (
@@ -68,7 +72,7 @@ function Detail({ a, stop, judgeAfter, reload }: {
           ))}
           {err && <Banner role="alert" status="error" title={err} />}
           {!a.ready && <Text color="secondary">매매 엔진이 없어 지금은 바꿀 수 없습니다.</Text>}
-          {SENDS[a.name] && !a.on && <Text type="supporting" color="secondary">{SENDS[a.name]}</Text>}
+          {SENDS[a.name] && !a.on && <Fold summary="켜면 Claude에게 보내는 내용 보기"><Text type="supporting" color="secondary">{SENDS[a.name]}</Text></Fold>}
           <Stack direction="horizontal" gap={2}>
             {(!a.on || a.tripped) && !asking && (
               <Button label={a.tripped ? '다시 켜기' : '켜기'} variant="primary" isDisabled={!canOn || busy}
@@ -92,7 +96,7 @@ function Detail({ a, stop, judgeAfter, reload }: {
             <Line label="평가금액">{won(m.value)}</Line>
             <Line label="수익률"><span style={{ color: tone(m.rate) }}>{pct(m.rate)}</span></Line>
             <Line label="같은 기간 KODEX200"><span style={{ color: tone(m.index_rate) }}>{pct(m.index_rate)}</span></Line>
-            <Line label="최대 낙폭">{m.drawdown == null ? '확인 불가' : `${(m.drawdown * 100).toFixed(1)}%`}</Line>
+            <Line label="최대 낙폭">{m.drawdown == null ? '확인 불가' : drawdown(m.drawdown)}</Line>
             <Line label="예수금">{won(m.cash)}</Line>
             <Line label="첫 매수 뒤">{m.sessions}거래일</Line>
             {m.sessions < judgeAfter && <Text type="supporting" color="secondary">{judgeAfter}거래일 전에는 성과를 판단하지 않습니다.</Text>}
@@ -106,7 +110,7 @@ function Detail({ a, stop, judgeAfter, reload }: {
           emptyState={<Text color="secondary">보유 종목이 없습니다</Text>}
           columns={[
             { key: 'name', header: '종목', renderCell: (h) => <Text>{h.name}</Text> },
-            { key: 'qty', header: '수량', align: 'end', renderCell: (h) => <Text>{h.quantity}</Text> },
+            { key: 'qty', header: '수량', align: 'end', renderCell: (h) => <Text>{shares(h.quantity)}</Text> },
             { key: 'pnl', header: '평가손익', align: 'end', renderCell: (h) => <span style={{ color: tone(h.pnl) }}>{signedWon(h.pnl)}</span> },
             { key: 'left', header: '남은 거래일', align: 'end', renderCell: (h) => <Text>{h.left ?? '–'}</Text> },
           ]} />
@@ -117,7 +121,7 @@ function Detail({ a, stop, judgeAfter, reload }: {
         <Table data={a.records.map((r, i) => ({ ...r, id: String(i) }))} idKey="id" density="compact"
           emptyState={<Text color="secondary">기록이 없습니다</Text>}
           columns={[
-            { key: 'at', header: '시각', renderCell: (r) => <Text>{kst(r.at)}</Text> },
+            { key: 'at', header: '시각', renderCell: (r) => <Text>{stamp(r.at)}</Text> },
             { key: 'name', header: '종목', renderCell: (r) => <Text>{r.name}</Text> },
             { key: 'text', header: '내용', renderCell: (r) => <Text color="secondary">{r.text}</Text> },
           ]} />
@@ -135,10 +139,10 @@ function Detail({ a, stop, judgeAfter, reload }: {
         <Table data={(a.fills ?? []).map((f, i) => ({ ...f, id: String(i) }))} idKey="id" density="compact"
           emptyState={<Text color="secondary">아직 체결이 없습니다</Text>}
           columns={[
-            { key: 'at', header: '시각', renderCell: (f) => <Text>{kst(f.at)}</Text> },
+            { key: 'at', header: '시각', renderCell: (f) => <Text>{stamp(f.at)}</Text> },
             { key: 'name', header: '종목', renderCell: (f) => <Text>{f.name}</Text> },
             { key: 'side', header: '구분', renderCell: (f) => <span style={{ color: f.side === 'BUY' ? UP : DOWN }}>{f.side === 'BUY' ? '매수' : '매도'}</span> },
-            { key: 'q', header: '수량', align: 'end', renderCell: (f) => <Text>{f.quantity}</Text> },
+            { key: 'q', header: '수량', align: 'end', renderCell: (f) => <Text>{shares(f.quantity)}</Text> },
             { key: 'p', header: '가격', align: 'end', renderCell: (f) => <Text>{won(f.price)}</Text> },
           ]} />
       </Stack>
@@ -203,16 +207,17 @@ export default function AiAccounts({ state }: { state: 'loading' | 'ready' | 'er
   return (
     <Stack className="pg" gap={5}>
       <Stack gap={1}>
+        <ModeBadge kind="paper-ai" />
         <Heading level={1}>AI 계좌</Heading>
         <Text type="supporting" color="secondary">
-          계좌마다 가상 {won(data.start)}. 10종목, 1종목 200만 원 이하, 하루 3종목, 09:01~10:00에 삽니다. 실제 돈은 쓰지 않습니다. Mac과 앱이 켜져 있어야 합니다.
+          {isShort(current.name)
+            ? `계좌마다 가상 ${won(data.start)}. 단타 계좌는 장중 조건이 맞을 때 여러 번 사고팔고 11:50에 전량 청산합니다(자세한 규칙은 아래 계좌 설명). 실제 돈은 쓰지 않습니다. Mac과 앱이 켜져 있어야 합니다.`
+            : `계좌마다 가상 ${won(data.start)}. 10종목, 1종목 200만 원 이하, 하루 3종목, 09:01~10:00에 삽니다. 실제 돈은 쓰지 않습니다. Mac과 앱이 켜져 있어야 합니다.`}
         </Text>
       </Stack>
       {data.stop && <Banner role="alert" status="error" title={`비상 정지 중: ${data.stop.reason}`}
         description="AI 계좌들의 새 매수를 껐습니다. 만기 매도는 계속합니다. 해제해도 다시 켜지지 않습니다." />}
-      <SegmentedControl label="계좌 선택" value={current.name} onChange={setTab}>
-        {data.accounts.map((a) => <SegmentedControlItem key={a.name} value={a.name} label={a.title.split(' ')[0]} />)}
-      </SegmentedControl>
+      <AccountPicker accounts={data.accounts} value={current.name} onChange={setTab} />
       <Detail key={current.name} a={current} stop={data.stop != null} judgeAfter={data.judge_after} reload={load} />
       <Notes d={data} />
     </Stack>

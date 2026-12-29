@@ -1,11 +1,12 @@
 import { goto } from '../base'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
 import { Text } from '@astryxdesign/core/Text'
-import { apiPost, getSession, toApp, type V } from '../api'
+import { apiPost, toApp, type V } from '../api'
+import { PIN_MSG, pinOk, useMode } from '../mode'
 import { DOWN, UP, won } from '../format'
 
 const SIDE: Record<string, string> = { BUY: '매수', SELL: '매도' }
@@ -20,13 +21,13 @@ function Line({ label, children, color }: { label: string; children: React.React
 /** The review screen of an order or the cancel of a protective sell (what the server kept
  *  under a one-time token). Sending is a second, deliberate press: POST /api/orders/confirm. */
 export default function Confirm({ view, onBack }: { view: V; onBack: () => void }) {
-  const [live, setLive] = useState(false)
-  useEffect(() => { getSession().then((s) => setLive(s?.mode === 'live')).catch(() => undefined) }, [])
+  const live = useMode() === 'live'
   const [pin, setPin] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const send = async () => {
     if (busy) return
+    if (live && !pinOk(pin)) { setErr(PIN_MSG); return }
     setBusy(true); setErr(null)
     let r: Awaited<ReturnType<typeof apiPost>>
     try { r = await apiPost('/api/orders/confirm', { token: view.token, pin: live ? pin : undefined }) }
@@ -39,7 +40,7 @@ export default function Confirm({ view, onBack }: { view: V; onBack: () => void 
   if (view.kind === 'cancel') {
     const c = view.cancelled
     return (
-      <div className="panel"><Stack gap={3}>
+      <div className="panel"><form onSubmit={(e) => { e.preventDefault(); send() }}><Stack gap={3}>
         <Heading level={2}>보호 매도 취소 확인</Heading>
         <Text weight="semibold">{view.stock_name} <Text color="secondary">{c.symbol}</Text></Text>
         <Text>매도 {c.remaining}주 · 지정가 {won(c.price)}</Text>
@@ -50,17 +51,17 @@ export default function Confirm({ view, onBack }: { view: V; onBack: () => void 
           onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} aria-label="PIN 6자리" placeholder="PIN 6자리"
           style={{ padding: '10px 12px', fontSize: 16, borderRadius: 8, border: '1px solid #d1d5db' }} />}
         <Stack direction="horizontal" gap={2}>
-          <Button label="보호 매도 주문 취소하기" variant="destructive" isLoading={busy} onClick={send} />
-          <Button label="돌아가기" variant="ghost" onClick={onBack} />
+          <Button label="보호 매도 주문 취소하기" type="submit" variant="destructive" isLoading={busy} />
+          <Button label="돌아가기" type="button" variant="ghost" onClick={onBack} />
         </Stack>
-      </Stack></div>
+      </Stack></form></div>
     )
   }
 
   const o = view.order, e = view.estimate
   const buy = o.side === 'BUY'
   return (
-    <div className="panel"><Stack gap={3}>
+    <div className="panel"><form onSubmit={(e) => { e.preventDefault(); send() }}><Stack gap={3}>
       <Heading level={2}>{live ? '실전' : '모의'} {SIDE[o.side]} 확인</Heading>
       <Text weight="semibold">{view.stock_name} <Text color="secondary">{o.symbol}</Text></Text>
       <Line label="주문 방식">{o.order_type === 'LIMIT' ? '지정가' : '시장가'}</Line>
@@ -90,9 +91,9 @@ export default function Confirm({ view, onBack }: { view: V; onBack: () => void 
         onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} aria-label="PIN 6자리" placeholder="PIN 6자리"
         style={{ padding: '10px 12px', fontSize: 16, borderRadius: 8, border: '1px solid #d1d5db' }} />}
       <Stack direction="horizontal" gap={2}>
-        <Button label={`${live ? '실전' : '모의'} ${SIDE[o.side]} 보내기`} variant={buy ? 'primary' : 'destructive'} isLoading={busy} onClick={send} />
-        <Button label="돌아가기" variant="ghost" onClick={onBack} />
+        <Button label={`${live ? '실전' : '모의'} ${SIDE[o.side]} 보내기`} type="submit" variant={buy ? 'primary' : 'destructive'} isLoading={busy} isDisabled={!buy && !!view.protective_open} />
+        <Button label="돌아가기" type="button" variant="ghost" onClick={onBack} />
       </Stack>
-    </Stack></div>
+    </Stack></form></div>
   )
 }

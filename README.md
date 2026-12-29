@@ -1,9 +1,9 @@
 # auto-trading
 
-한국·미국 주식 스윙 전략을 토스증권 Open API 시세로 연구·백테스트하는 Python 연구실입니다.
-연구실과 앱은 실제 계좌에 주문을 넣거나 바꾸거나 취소할 수 없습니다. 계좌 API는 읽기(GET)로만 쓰며, 용도는
-매매 수수료 조회와 보기 전용 화면의 잔고·체결(주문 내역) 확인입니다. 앱의 주문은 Mac 안의 모의 장부에만 적히는
-모의 주문이고, 실전 주문 기능은 아직 없습니다.
+한국·미국 주식 스윙·단타 전략을 토스증권 Open API 시세로 연구·백테스트하고, 모의(연습) 계좌와 실전 앱으로
+운용하는 Python 연구실입니다. 연구 명령(`lab ...`)은 계좌에 주문을 내지 않습니다. 주문은 앱(`lab app run`)만
+냅니다. 모의 앱(`/`)의 주문은 Mac 안의 모의 장부에만 적히고, 실전 앱(`/live/`)은 PIN·한도·비상 정지·같은 주문
+재전송 방지(clientOrderId)를 거친 실주문을 냅니다. LLM은 주문 경로에 들어가지 않습니다(AI 모의 계좌의 모의 주문만 예외).
 
 ```
 uv sync
@@ -36,11 +36,17 @@ uv run lab --help      # sync → collect → screen → validate → verify --f
   2024-09-05 뒤 자료는 읽지 않습니다. 계획: `docs/superpowers/plans/2026-12-05-flow-model.md`
 - 설계: `docs/superpowers/specs/` · 선행 조사: `research/2026-11-19-prior-art.md`
 
-## 앱: 계좌 보기(보기 전용)와 모의 투자
+## 앱: 모의 투자와 실전
 
-실제 계좌의 평가금액·보유 종목·오늘 체결을 Mac과 휴대폰(Tailscale)에서 봅니다(보기 전용). 모의 계좌에서는
-주문과 손절·익절 보호 매도를 연습하고, `uv run lab app paper-report`로 통과 기준을 확인합니다. 실전 주문은 없습니다.
-비밀번호 설정, 실행, 휴대폰 접속, 자동 실행, 모의 투자 방법: [앱 안내](docs/app.md)
+한 서버(`lab app run`, 기본 `--mode both`)가 모의 앱(`/`)과 실전 앱(`/live/`)을 함께 띄웁니다. 모의 계좌에서는
+주문과 손절·익절 보호 매도를 연습하고 `uv run lab app paper-report`로 통과 기준을 확인합니다. 실전 앱은 모의 기준을
+통과한 뒤 사용자가 결정해 켭니다. AI 모의 계좌(ai1~ai5, d1~d5)는 두 모드가 같이 쓰며, ai1·4·5의 모의 매매를 실계좌가
+따라 하는 "AI 따라하기"는 계좌마다 끔/표시만/실제 주문을 직접 고릅니다(기본 끔).
+
+- 비상 정지: `uv run lab app stop [--mode both|paper|live]`(기본 both), 해제는 `lab app resume --mode ...`
+  (둘 다 멈춘 상태면 `--mode` 필수). 실전 정지는 플래그만 켜고, 모의 정지는 AI 계좌도 끕니다.
+- 비밀번호·PIN 설정, 실행, 휴대폰 접속, 자동 실행: [앱 안내](docs/app.md)
+- 실행 중 앱을 다시 켜는 건 장이 열리지 않은 시간에만 합니다(`launchctl kickstart -k gui/$(id -u)/com.autotrade.app`).
 
 ## 자산배분 연구 재현 (Yahoo 데이터)
 

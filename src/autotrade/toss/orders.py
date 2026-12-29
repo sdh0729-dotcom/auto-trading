@@ -24,7 +24,7 @@ from typing import Literal
 
 import httpx
 
-from autotrade.toss.auth import BASE, TossApiError, parse_error
+from autotrade.toss.auth import BASE, parse_error
 from autotrade.toss.client import TossClient
 
 CLIENT_ORDER_ID_RE = re.compile(r"[A-Za-z0-9_\-]{1,36}")
@@ -226,15 +226,34 @@ class TossOrderClient:
     def list_open_orders(self, symbol: str | None = None) -> list[OrderInfo]:
         return self._list("OPEN", symbol)
 
-    def list_closed_orders(self, symbol: str | None = None) -> list[OrderInfo]:
+    def list_closed_orders(self, symbol: str | None = None, *,
+                           since: date | None = None) -> list[OrderInfo]:
         """Finished orders (filled, canceled, rejected): where a market order that filled at
-        once is found when its answer never came."""
-        return self._list("CLOSED", symbol)
+        once is found when its answer never came. One page (Toss's default, 20 orders) unless
+        `since` is given: then every order made on or after that KST day."""
+        if since is None:
+            return self._list("CLOSED", symbol)
+        extra = {"from": since.isoformat(), "limit": 100}
+        out: list[OrderInfo] = []
+        for _ in range(20):
+            res = self._page("CLOSED", symbol, extra)
+            out += self._won_orders(res)
+            if not res.get("hasNext"):
+                return out
+            if not res.get("nextCursor"):
+                break                           # more to come, no way to ask: incomplete
+            extra = {**extra, "cursor": res["nextCursor"]}
+        raise RuntimeError("the list of finished orders is incomplete")
 
     def _list(self, status: str, symbol: str | None) -> list[OrderInfo]:
-        params = {"status": status, **({"symbol": symbol} if symbol else {})}
-        res = self._c._get("/api/v1/orders", "ORDER_HISTORY", params,
-                           headers=self._c._account_headers())
+        return self._won_orders(self._page(status, symbol, {}))
+
+    def _page(self, status: str, symbol: str | None, extra: dict) -> dict:
+        params = {"status": status, **({"symbol": symbol} if symbol else {}), **extra}
+        return self._c._get("/api/v1/orders", "ORDER_HISTORY", params,
+                            headers=self._c._account_headers())
+
+    def _won_orders(self, res: dict) -> list[OrderInfo]:
         return [self._order(o) for o in res["orders"]
                 if o.get("currency", "KRW") == "KRW"]       # dollar orders are not this app's
 

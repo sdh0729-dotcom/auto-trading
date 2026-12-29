@@ -45,6 +45,8 @@ uv run lab --help      # sync → collect → screen → validate → verify --f
 
 - 비상 정지: `uv run lab app stop [--mode both|paper|live]`(기본 both), 해제는 `lab app resume --mode ...`
   (둘 다 멈춘 상태면 `--mode` 필수). 실전 정지는 플래그만 켜고, 모의 정지는 AI 계좌도 끕니다.
+- 접수 여부를 모르는 실전 주문 정리: `uv run lab app link-list`(읽기 전용), `uv run lab app link-resolve <번호> --as
+  accepted|refused|void`(실전 비상 정지 + 앱 끄기 + PIN 필요). 순서는 [앱 안내](docs/app.md)에 있습니다.
 - 비밀번호·PIN 설정, 실행, 휴대폰 접속, 자동 실행: [앱 안내](docs/app.md)
 - 실행 중 앱을 다시 켜는 건 장이 열리지 않은 시간에만 합니다(`launchctl kickstart -k gui/$(id -u)/com.autotrade.app`).
 

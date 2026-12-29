@@ -978,6 +978,13 @@ STOP_APP_HINT = ("앱이 켜져 있어 초기화하지 않았습니다. 먼저 �
                  "~/Library/LaunchAgents/com.autotrade.app.plist")
 
 
+LINK_APP_HINT = ("앱이 켜져 있어 정리하지 않았습니다. 먼저 앱을 끄십시오.\n"
+                 "  자동 실행: launchctl bootout gui/$(id -u)/com.autotrade.app\n"
+                 "  직접 실행: 그 터미널 창에서 Ctrl+C\n"
+                 "정리한 뒤 다시 켜기: launchctl bootstrap gui/$(id -u) "
+                 "~/Library/LaunchAgents/com.autotrade.app.plist")
+
+
 def _stop_modes(mode: str) -> tuple[str, ...]:
     if mode not in ("both", "paper", "live"):
         _fail("--mode는 both, paper, live 중 하나여야 합니다")
@@ -1105,6 +1112,130 @@ def app_resume(mode: Optional[str] = typer.Option(
         _fail(f"정지를 해제하지 못했습니다({type(e).__name__})")
     typer.echo(f"{mode} 비상 정지를 해제했습니다. 새 매수를 할 수 있습니다"
                + (" (따라하기와 자동 매수는 직접 다시 켜야 합니다)" if mode == "live" else ""))
+
+
+def _link_resolver():
+    """The live account's `Resolver` (call inside `use_mode("live")`). Without a usable Toss
+    client it still works, and every look at Toss counts as failed."""
+    from autotrade.app.live.link import LinkFile
+    from autotrade.app.live.resolve import Resolver
+    from autotrade.app.paper.ledger import KST, Ledger
+
+    clock = lambda: datetime.now(KST)               # noqa: E731
+    return Resolver(Ledger(clock=clock, starting_cash=LIVE_START_CASH), LinkFile(),
+                    _toss_orders(), clock)
+
+
+def _toss_orders():
+    from autotrade.toss.orders import TossOrderClient
+
+    try:
+        return TossOrderClient(pipeline.make_client_from_env(pipeline.token_path(),
+                                                             **APP_LIMITS))
+    except Exception as e:                       # names the problem, never a secret
+        typer.echo(f"토스에 접속할 수 없어 조회하지 못합니다({type(e).__name__})", err=True)
+        return None
+
+
+def _link_line(item, now: datetime) -> str:
+    r, sent = item.record, item.sent_at
+    kind = "주문" if item.kind == "orders" else "보호"
+    what = f"{r.symbol} {item.side} {r.quantity}주" if r is not None else "장부에 없음"
+    if sent is None:
+        return f"{item.id}  {kind}  {item.state}  {what}  시각 모름"
+    from autotrade.app.paper.ledger import KST
+
+    minutes = max(0, int((now - sent).total_seconds() // 60))
+    days, hours, minutes = minutes // 1440, minutes // 60 % 24, minutes % 60
+    age = (f"{days}일 " if days else "") + (f"{hours}시간 " if days or hours else "")
+    return (f"{item.id}  {kind}  {item.state}  {what}  "
+            f"{sent.astimezone(KST):%Y-%m-%d %H:%M:%S}  {age}{minutes}분 지남")
+
+
+@web_app.command("link-list")
+def app_link_list():
+    """Live orders and protections whose fate at Toss is unknown, and whether Toss shows them
+    now. Reads only."""
+    from autotrade.app.live.link import LinkError
+    from autotrade.app.paper.ledger import LedgerError
+    from autotrade.data.store import use_mode
+
+    with use_mode("live"):
+        try:
+            resolver = _link_resolver()
+            items = resolver.pending()
+        except (LinkError, LedgerError) as e:
+            _fail(str(e))
+        if not items:
+            typer.echo("정리할 항목이 없습니다")
+            return
+        typer.echo("번호  종류  상태  종목·방향·수량  만든 시각  경과  토스")
+        for item in items:
+            hits = resolver.look(item)
+            seen = ("조회 실패" if hits is None else
+                    f"있음({', '.join(hits)})" if hits else "없음")
+            typer.echo(f"{_link_line(item, resolver.clock())}  {seen}")
+    typer.echo("정리: uv run lab app link-resolve <번호> --as accepted|refused|void")
+
+
+def _ask_pin() -> None:
+    """Ask for the live PIN until it is right; five wrong ones in a row lock this run out."""
+    from autotrade.app.live.pin import PinGuard
+
+    guard = PinGuard()
+    while True:
+        got = guard.verify(typer.prompt("PIN (숫자 6자리)", hide_input=True))
+        if got == "ok":
+            return
+        if got == "unset":
+            _fail("PIN이 없습니다. 먼저 uv run lab app set-pin 을 실행해 주십시오")
+        if got == "locked" or guard.locked_for():
+            _fail("PIN을 여러 번 틀려 잠겼습니다. 아무것도 바꾸지 않았습니다")
+        typer.echo("PIN이 맞지 않습니다", err=True)
+
+
+@web_app.command("link-resolve")
+def app_link_resolve(
+        entry: str = typer.Argument(..., metavar="ID", help="the id shown by link-list"),
+        outcome: str = typer.Option(..., "--as", help="accepted, refused or void"),
+        toss_id: Optional[str] = typer.Option(None, help="Toss's order id (accepted only)")):
+    """Settle by hand one live order or protection whose fate at Toss is unknown. Needs the
+    live emergency stop on, the app off, the PIN and a typed yes. Sends no order."""
+    from autotrade.app.live.link import LinkError
+    from autotrade.app.live.resolve import ResolveRefused, engine_lock
+    from autotrade.app.paper import control
+    from autotrade.app.paper.engine import EngineBusy
+    from autotrade.app.paper.ledger import LedgerError
+    from autotrade.data.store import use_mode
+
+    try:
+        with use_mode("live"):
+            if not control.stop_active():        # before the PIN: nothing to ask it for
+                _fail("실전 비상 정지가 꺼져 있어 실행하지 않았습니다. 먼저 "
+                      "uv run lab app stop --mode live 를 실행해 주십시오")
+            with engine_lock():
+                _ask_pin()
+                resolver = _link_resolver()
+                plan = resolver.plan(entry, outcome, toss_id)
+                typer.echo(_link_line(plan.item, resolver.clock()))
+                typer.echo(f"변경: {plan.item.state} -> {plan.outcome}"
+                           + (f" (토스 번호 {plan.toss_id})" if plan.toss_id else ""))
+                for warning in plan.warnings:
+                    typer.echo(f"주의: {warning}")
+                if typer.prompt("적용하려면 yes 라고 입력해 주십시오", default="",
+                                show_default=False).strip() != "yes":
+                    _fail("적용하지 않았습니다. 바뀐 것은 없습니다")
+                backup = resolver.apply(plan)
+    except EngineBusy:
+        _fail(LINK_APP_HINT)
+    except (ResolveRefused, LinkError, LedgerError) as e:
+        _fail(str(e))
+    except OSError as e:
+        _fail(f"파일을 쓰지 못했습니다({type(e).__name__}). link-list로 확인하고 남아 있으면 같은 "
+              "명령을 다시 실행해 주십시오")
+    typer.echo(f"정리했습니다. 이전 대응 파일: {backup}")
+    typer.echo("비상 정지는 그대로입니다. 앱을 다시 켜고 토스 잔고와 장부의 보유 수량을 비교한 뒤 "
+               "해제해 주십시오: uv run lab app resume --mode live")
 
 
 @web_app.command("paper-report")

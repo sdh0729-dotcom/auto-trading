@@ -99,6 +99,11 @@ Event vocabulary (all carry `at`; the ledger fills it from its clock when missin
                                                    flag was set, or the user's own sell order
                                                    closed while shares are still held; the engine
                                                    starts an unprotected clock there)
+- `manual_resolved` order_id | protection_id, outcome
+                                                 — live only: a person settled an order or
+                                                   protection whose fate at Toss was unknown
+                                                   (`accepted`, `refused`, `void`). A record:
+                                                   it changes nothing (closing is its own event)
 - `incident` kind detail                         — engine_error, unprotected,
                                                    reconcile_mismatch, monitoring_gap
 
@@ -147,6 +152,7 @@ START_SKEW = timedelta(seconds=60)
 
 POSITION_FLAGS = ("unprotected", "out_of_range", "stop_unfilled", "protection_failed")
 INCIDENT_KINDS = ("engine_error", "unprotected", "reconcile_mismatch", "monitoring_gap")
+RESOLUTIONS = ("accepted", "refused", "void")
 ACTIVE_PROTECTION = ("WATCHING", "ORDERED")
 
 
@@ -674,6 +680,17 @@ def _on_position_reduced(s: State, ev: dict, at: datetime) -> None:
         del s.positions[symbol]
 
 
+def _on_manual_resolved(s: State, ev: dict, at: datetime) -> None:
+    if ev.get("outcome") not in RESOLUTIONS:
+        raise _bad(f"unknown outcome {ev.get('outcome')!r}")
+    if ("order_id" in ev) == ("protection_id" in ev):
+        raise _bad("manual_resolved names one order or one protection")
+    if "order_id" in ev:
+        _order(s, ev)
+    else:
+        _protection(s, ev, at)
+
+
 def _on_incident(s: State, ev: dict, at: datetime) -> None:
     kind = ev.get("kind")
     if kind not in INCIDENT_KINDS:
@@ -697,6 +714,7 @@ _HANDLERS: dict[str, Callable[[State, dict, datetime], None]] = {
     "position_status": _on_position_status,
     "position_adopted": _on_position_adopted,
     "position_reduced": _on_position_reduced,
+    "manual_resolved": _on_manual_resolved,
     "incident": _on_incident,
 }
 

@@ -813,6 +813,15 @@ def test_auto_lists_limits_protections_events_and_incidents(env, web):
     assert "[k 1]" not in json.dumps(body, ensure_ascii=False)
 
 
+def test_a_manual_settlement_has_a_korean_title(env, web):
+    web.order()
+    [oid] = env.led.state().orders
+    env.led.append({"type": "manual_resolved", "order_id": oid, "outcome": "void"})
+    event = web.get("/api/auto")["events"][0]
+    assert (event["title"], event["name"], event["text"]) == ("수동 정리", "삼성전자",
+                                                              "확인 불가로 정리")
+
+
 def test_only_the_latest_100_events_are_listed(env, web):
     for i in range(120):
         env.led.append({"type": "incident", "kind": "engine_error", "detail": f"번호{i:03d}"})

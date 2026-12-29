@@ -43,6 +43,8 @@ from autotrade.app.paper.market import tick_size, tick_table
 REVIEW_S = 300                  # an older confirm page sends nothing
 KEPT_REVIEWS, KEPT_RESULTS = 50, 200
 EVENTS_SHOWN = 100
+RESOLUTION_LABELS = {"accepted": "토스 접수 확인", "refused": "토스 거절로 정리",
+                     "void": "확인 불가로 정리"}
 STOP_REASON = "앱에서 비상 정지를 켰습니다"
 SIDE_LABELS = {"BUY": "매수", "SELL": "매도"}
 INCIDENT_LABELS = {"engine_error": "엔진 오류", "unprotected": "보호 없이 방치",
@@ -860,6 +862,9 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
         elif kind == "position_reduced":
             title = "앱 밖 매도 반영"
             parts = [f"{event['quantity']}주"]
+        elif kind == "manual_resolved":
+            title = "수동 정리"
+            parts = [RESOLUTION_LABELS.get(event["outcome"], event["outcome"])]
         elif kind == "incident":
             title = f"사고 기록 · {INCIDENT_LABELS.get(event['kind'], event['kind'])}"
             parts = [_detail(event.get("detail", ""))]

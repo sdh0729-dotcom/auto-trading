@@ -352,6 +352,27 @@ uv run lab sync
   uv run lab app resume
   ```
 
+## 접수 여부를 모르는 실전 주문 정리
+
+토스의 응답을 받지 못한 실전 주문은 앱이 토스 목록에서 스스로 찾아 맞춥니다. 끝내 찾지 못하면 새 매수가
+막힌 채로 남으며, 이때 Mac에서 직접 정리합니다. 이 명령은 주문을 내거나 취소하지 않습니다.
+
+1. `uv run lab app link-list`: 남은 항목과 토스에 보이는지(있음/없음/조회 실패)를 봅니다. 읽기만 합니다.
+2. 토스 앱에서 그 주문이 있었는지 확인합니다.
+3. `uv run lab app stop --mode live`로 실전 비상 정지를 켜고, 앱을 끕니다
+   (`launchctl bootout gui/$(id -u)/com.autotrade.app`). 앱이 켜져 있으면 정리하지 않습니다. 모의 앱도 함께
+   꺼지니 장이 열리지 않은 시간에 하십시오.
+4. 아래 중 하나를 실행하고 PIN과 `yes`를 입력합니다.
+   - `uv run lab app link-resolve <번호> --as accepted --toss-id <토스 번호>`: 토스에 접수된 주문입니다.
+   - `uv run lab app link-resolve <번호> --as refused`: 토스가 거절했습니다. 토스 조회가 되고 주문이 보이지
+     않을 때만 됩니다.
+   - `uv run lab app link-resolve <번호> --as void`: 어떻게 됐는지 알 수 없어 장부에서만 닫습니다.
+5. 앱을 다시 켜고(`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.autotrade.app.plist`) **토스
+   잔고와 장부의 보유 수량을 비교한 뒤** `uv run lab app resume --mode live`로 정지를 해제합니다. void로 닫은
+   매수가 실제로는 체결됐어도 앱이 자동으로 막아 주지 않습니다.
+
+정리하기 전의 대응 파일은 `data/live/app/paper/toss-link-backup/`에 남습니다.
+
 ## 모의 보고와 통과 기준
 
 ```

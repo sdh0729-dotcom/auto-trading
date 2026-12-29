@@ -457,3 +457,26 @@ def test_listing_orders_skips_dollar_orders_and_a_null_filled_quantity(tmp_path,
     got = oc.list_open_orders()
     assert [o.order_id for o in got] == ["k-9", "o-1"]
     assert got[0].filled_quantity == 0
+
+
+# --- the whole list of finished orders ---------------------------------------------------
+
+def test_closed_orders_since_a_day_follow_every_page(tmp_path, respx_mock):
+    route = respx_mock.get(f"{BASE}/api/v1/orders").mock(side_effect=[
+        ok(orders=[{**ORDER, "orderId": "a"}], hasNext=True, nextCursor="n1"),
+        ok(orders=[{**ORDER, "orderId": "b"}], hasNext=False, nextCursor=None)])
+    oc, _ = make(tmp_path)
+    got = oc.list_closed_orders("005930", since=date(2026, 12, 21))
+    assert [o.order_id for o in got] == ["a", "b"]
+    first, second = (dict(c.request.url.params) for c in route.calls)
+    assert first == {"status": "CLOSED", "symbol": "005930", "from": "2026-12-21",
+                     "limit": "100"}
+    assert second == {**first, "cursor": "n1"}
+
+
+def test_an_incomplete_list_of_closed_orders_is_an_error(tmp_path, respx_mock):
+    respx_mock.get(f"{BASE}/api/v1/orders").mock(
+        return_value=ok(orders=[], hasNext=True, nextCursor=None))
+    oc, _ = make(tmp_path)
+    with pytest.raises(RuntimeError):
+        oc.list_closed_orders("005930", since=date(2026, 12, 21))

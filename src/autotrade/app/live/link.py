@@ -9,6 +9,7 @@ opaque ids. The ledger's event vocabulary is left alone and this file sits besid
 - `accepted`  : Toss answered with its id
 - `unknown`   : sent, no usable answer: look it up, never send it again
 - `refused`   : Toss refused it (the ledger order is rejected)
+- `void`      : a person closed it without knowing what became of it (`live/resolve.py`)
 Every write replaces the file whole (tmp + fsync + rename) under one lock."""
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from pathlib import Path
 
 from autotrade.data.store import app_dir
 
-STATES = ("sending", "accepted", "unknown", "refused")
+STATES = ("sending", "accepted", "unknown", "refused", "void")
 KINDS = ("orders", "protections")
 
 

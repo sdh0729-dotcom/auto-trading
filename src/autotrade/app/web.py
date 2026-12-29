@@ -13,7 +13,7 @@ import math
 import re
 import time
 from datetime import datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
@@ -56,12 +56,6 @@ HEADERS = {
     "Referrer-Policy": "same-origin",
 }
 PLAIN_ERROR = "오류가 났습니다. 잠시 뒤에 다시 시도해 주십시오"
-LATER = "다음 단계에서 열립니다"
-UNKNOWN = "확인 불가"
-# data older than this without a failure to blame is labelled as being refreshed
-OLD_AFTER_S = 90
-CHART_WIDTH = 340        # about a phone's card, so that the labels keep their size
-SEARCH_SHOWN = 30
 log = logging.getLogger(__name__)
 
 
@@ -141,8 +135,6 @@ class _HttpOnly:
 RANKS = {"cap": "시가총액", "volume": "거래량", "up": "상승률", "down": "하락률",
          "value": "거래대금"}
 HOME_VOLUME_SHOWN = 6
-SUMMARY_NOTICES = {"ok": "요약을 만들었습니다", "fail": "요약 실패",
-                   "stopped": "요약을 만들 수 없는 상태입니다"}
 
 
 def real_cards(snapshot) -> dict | None:

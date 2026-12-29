@@ -1181,6 +1181,27 @@ def health_report(port: int = typer.Option(8765, min=1, max=65535, help="the app
         raise typer.Exit(1)
 
 
+@web_app.command("mirror-status")
+def app_mirror_status():
+    """The real account against the AI follower: each account's mode, how far behind the AI
+    ledger it is, the shares it holds for the AIs, and its last lines. Reads only."""
+    from autotrade.app.live import mirror
+    from autotrade.data.store import use_mode
+
+    with use_mode("live"):
+        current, why = mirror.load(mirror.default_path())
+        if why:
+            typer.echo(f"설정 문제: {why}")
+        lag = mirror.lag(current)
+        for a in mirror.MIRRORED:
+            mode = current.modes.get(a, "off")
+            typer.echo(f"{a}: {mode}" + (f" · AI 장부보다 {lag[a]}건 뒤" if a in lag else ""))
+        for sym, qty in sorted(current.qty.items()):
+            typer.echo(f"  {sym} {qty}주 ({', '.join(current.owners.get(sym, ())) or '-'})")
+        if not current.qty:
+            typer.echo("  따라하기로 산 보유가 없습니다")
+
+
 @web_app.command("stop")
 def app_stop(mode: str = typer.Option("both", help="both (default), paper or live: which "
                                                    "app's emergency stop to turn on")):

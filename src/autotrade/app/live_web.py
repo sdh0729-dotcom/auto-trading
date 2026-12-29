@@ -93,8 +93,8 @@ def register(app: FastAPI) -> None:
         m = getattr(app.state, "mirror", None)
         if m is not None:
             current, why = m.settings()
-            out["mirror"] = {"error": why, "cursors": dict(getattr(current, "cursors", {}) or {}),
-                             "modes": dict(current.modes)}
+            out["mirror"] = {"error": why, "modes": dict(current.modes),
+                             "lag": ai_mirror.lag(current)}
             if why:
                 out["problems"].append(f"AI 따라하기 설정 문제: {why}")
         return out

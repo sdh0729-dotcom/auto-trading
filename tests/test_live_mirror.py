@@ -745,3 +745,11 @@ def test_the_account_read_survives_a_missing_exchange_rate_and_reads_won_cash_on
     snap = m._read_snapshot()
     assert snap.total_krw == 1_150_000 and snap.cash_krw == 250_000     # won only: no rate
     assert reads == ["KRW"]
+
+
+def test_lag_is_how_far_the_cursor_is_behind_the_ai_ledger(tmp_path, monkeypatch):
+    from autotrade.app.live import mirror
+    monkeypatch.setattr(mirror, "last_seq", lambda p: 12)
+    s = mirror.Settings(modes={"ai1": "real", "ai4": "off", "ai5": "show"},
+                        cursors={"ai1": 9, "ai5": 12})
+    assert mirror.lag(s) == {"ai1": 3, "ai5": 0}      # off accounts are not followed

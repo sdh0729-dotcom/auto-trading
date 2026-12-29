@@ -222,6 +222,12 @@ def _ai_ledger(account: str) -> Path:
     return bot_account.root(account) / "ledger.jsonl"
 
 
+def lag(settings: Settings) -> dict[str, int]:
+    """For each followed account (not "off"): how many AI ledger rows the cursor is behind."""
+    return {a: max(last_seq(_ai_ledger(a)) - int(settings.cursors.get(a, 0)), 0)
+            for a in MIRRORED if settings.modes.get(a, "off") != "off"}
+
+
 class AiMirror:
     """Follows `MIRRORED` AI paper accounts: what one buys, the real account buys; when every AI
     that held a name has sold it, the real account sells it. Only `request_buy` and

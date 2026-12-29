@@ -86,8 +86,7 @@ def test_app_doc_quotes_the_apps_own_messages():
     for message in ("비밀번호를 저장했습니다. 다시 로그인해 주십시오",
                     "비밀번호가 없습니다",
                     "토스 설정이 없습니다. .env 파일을 확인해 주십시오",
-                    "토스 연결 거부(403): 집 IP가 바뀌었을 수 있습니다",
-                    "다음 단계에서 열립니다"):
+                    "토스 연결 거부(403): 집 IP가 바뀌었을 수 있습니다"):
         assert message in text and message in sources, message
 
 

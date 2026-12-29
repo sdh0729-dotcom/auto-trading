@@ -221,6 +221,8 @@ def mismatches(state: State) -> list[str]:
 
 
 class Engine:
+    LABEL = "모의"                  # what the user's messages call this ledger
+
     def __init__(self, broker: PaperBroker, ledger: Ledger, client, session: KrSession,
                  clock: Callable[[], datetime], sleep: Callable[[float], object], *,
                  state_path: str | Path | None = None, lock_path: str | Path | None = None,
@@ -370,7 +372,7 @@ class Engine:
         try:
             state = self.ledger.state()
         except LedgerError as e:
-            self._alerts["ledger"] = f"모의 장부를 읽을 수 없어 감시를 멈췄습니다: {e}"
+            self._alerts["ledger"] = f"{self.LABEL} 장부를 읽을 수 없어 감시를 멈췄습니다: {e}"
             return None
         self._alerts.pop("ledger", None)
         return state
@@ -906,7 +908,7 @@ class Engine:
                     return Result(False, "1분봉 감시가 늦어져 지금은 주문을 받을 수 없습니다. "
                                   "잠시 뒤 다시 시도해 주십시오.", code="invalid-request")
             except LedgerError as e:
-                return Result(False, f"모의 장부를 읽을 수 없어 주문을 받을 수 없습니다: {e}")
+                return Result(False, f"{self.LABEL} 장부를 읽을 수 없어 주문을 받을 수 없습니다: {e}")
             quote = self._fetch_quote(symbol)
             if quote is None:
                 return Result(False, "현재가를 받지 못해 주문을 받을 수 없습니다.",
@@ -933,13 +935,13 @@ class Engine:
                 return Result(False, "이 주문 확인은 이미 다른 주문에 쓰였습니다.",
                               code="invalid-request")
             except LedgerError as e:
-                return Result(False, f"모의 장부 오류로 주문을 받을 수 없습니다: {e}")
+                return Result(False, f"{self.LABEL} 장부 오류로 주문을 받을 수 없습니다: {e}")
             self.file.data["exits"][symbol] = {"stop": str(stop), "take": str(take)}
             if order.filled_quantity:
                 self._guard(f"protect:{symbol}", lambda: self._protect(symbol))
             self._save()
-            return Result(True, "모의 매수가 체결되었습니다." if order.status == "FILLED"
-                          else "모의 매수 주문을 접수했습니다.", order)
+            return Result(True, f"{self.LABEL} 매수가 체결되었습니다." if order.status == "FILLED"
+                          else f"{self.LABEL} 매수 주문을 접수했습니다.", order)
 
     def request_sell(self, symbol: str, qty: int, order_type: str, price: int | None,
                      token: str) -> Result:
@@ -973,19 +975,19 @@ class Engine:
             except BrokerError as e:
                 return Result(False, e.message, code=e.code)
             except LedgerError as e:
-                return Result(False, f"모의 장부를 읽을 수 없어 주문을 받을 수 없습니다: {e}")
+                return Result(False, f"{self.LABEL} 장부를 읽을 수 없어 주문을 받을 수 없습니다: {e}")
             self._fetch_quote(symbol)
             try:
                 order = self.broker.place(req, token=token)
-                result = Result(True, "모의 매도가 체결되었습니다." if order.status == "FILLED"
-                                else "모의 매도 주문을 접수했습니다.", order)
+                result = Result(True, f"{self.LABEL} 매도가 체결되었습니다." if order.status == "FILLED"
+                                else f"{self.LABEL} 매도 주문을 접수했습니다.", order)
             except BrokerError as e:
                 result = Result(False, e.message, code=e.code)
             except TokenReused:
                 result = Result(False, "이 주문 확인은 이미 다른 주문에 쓰였습니다.",
                                 code="invalid-request")
             except LedgerError as e:
-                result = Result(False, f"모의 장부 오류로 주문을 받을 수 없습니다: {e}")
+                result = Result(False, f"{self.LABEL} 장부 오류로 주문을 받을 수 없습니다: {e}")
             self._guard(f"protect:{symbol}", lambda: self._protect(symbol))
             self._save()
             return result
@@ -999,7 +1001,7 @@ class Engine:
             except BrokerError as e:
                 return Result(False, e.message, code=e.code)
             except LedgerError as e:
-                return Result(False, f"모의 장부 오류로 취소하지 못했습니다: {e}")
+                return Result(False, f"{self.LABEL} 장부 오류로 취소하지 못했습니다: {e}")
             self._guard(f"protect:{order.symbol}", lambda: self._protect(order.symbol))
             return Result(True, "주문을 취소했습니다.", order)
 
@@ -1122,7 +1124,7 @@ class Engine:
             state = self.ledger.state()
         except LedgerError as e:
             state = None
-            alerts.append(f"모의 장부를 읽을 수 없습니다: {e}")
+            alerts.append(f"{self.LABEL} 장부를 읽을 수 없습니다: {e}")
         if state is not None:
             for sym, pos in sorted(state.positions.items()):
                 if pos.status == "stop_unfilled":

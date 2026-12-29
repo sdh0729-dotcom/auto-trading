@@ -323,6 +323,8 @@ class LiveEngine(Engine):
     (`request_buy`, `request_sell`, `cancel_order`, protection upkeep) run unchanged on the live
     broker. A buy needs a fresh, problem-free sync."""
 
+    LABEL = "실전"
+
     def __init__(self, *args, syncer: LiveSyncer, **kw):
         kw.setdefault("limits_loader", load_live_limits)
         super().__init__(*args, **kw)

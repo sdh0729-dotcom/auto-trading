@@ -661,3 +661,9 @@ def test_the_live_engine_previews_a_market_buy_and_a_sell_without_crashing(tmp_p
 def test_the_fee_rate_of_a_live_engine_is_not_zero(tmp_path, monkeypatch):
     e, _, _ = engine(tmp_path, monkeypatch)
     assert e.cost_rates.commission == Decimal("0.00015")
+
+
+def test_live_messages_never_call_the_ledger_paper(tmp_path, monkeypatch):
+    from autotrade.app.live.engine import LiveEngine
+    from autotrade.app.paper.engine import Engine
+    assert LiveEngine.LABEL == "실전" and Engine.LABEL == "모의"

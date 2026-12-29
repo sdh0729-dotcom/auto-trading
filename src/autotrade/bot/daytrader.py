@@ -204,6 +204,42 @@ class DayTrader(AiTrader):
         why = self._why.get(today, NO_SIGNAL)
         text = stats if stats else f"거래 없음: {why}"
         self._note(days={today.isoformat(): text})
+        self._snapshot(today, text, why)
+
+    def _candidates(self, today: date) -> list[str]:
+        """The codes this account looked at today, whatever its entry rule (no prices)."""
+        out: list[str] = []
+        for (key, day), got in self._cache.items():
+            if day != today or isinstance(got, (str, bool)) or got is None:
+                continue
+            if key in ("d1",):
+                out += [s for s, _ in got]
+            elif key == "d3":
+                out += list(got)
+            elif key == "d2":
+                out += [c["symbol"] for c in got]
+            elif key == "morning":
+                out += list(got.picks)
+            elif key == "claude":
+                out += [s for s, _ in got[0]]
+        return list(dict.fromkeys(out))
+
+    def _snapshot(self, today: date, text: str, why: str) -> None:
+        """`days/<date>.json`: the day's candidates, why nothing was bought, the log lines of
+        the day. For checking afterwards; quotes and candles are never stored."""
+        from autotrade.atomicio import atomic_write_json
+
+        records = [{"at": r["at"].isoformat(), "symbol": r["symbol"], "rule": r["rule"],
+                    "text": r["text"]}
+                   for r in reversed(self._log.latest(2000)) if kst_day(r["at"]) == today]
+        try:
+            atomic_write_json(account.root(self.name) / "days" / f"{today.isoformat()}.json",
+                              {"day": today.isoformat(), "account": self.name,
+                               "candidates": self._candidates(today), "why": why,
+                               "summary": text, "records": records},
+                              ensure_ascii=False, indent=1)
+        except OSError as e:
+            log.info("%s could not save the day's snapshot: %s", self.name, type(e).__name__)
 
     def _day_stats(self, state: State, today: date) -> str | None:
         """One line on the day's trades (None when there were none): buys, sells, wins and

@@ -530,3 +530,19 @@ def test_the_day_summary_counts_trades_and_profit(world):
     bot.step()
     text = account.load("d1")[0].days[DAY.isoformat()]
     assert "1회 매수" in text and "1회 매도" in text and "1승" in text and "원" in text
+
+
+def test_the_day_leaves_a_snapshot_for_checking_afterwards(world):
+    import json
+    bot = d1_bot(world, [SYM])
+    world.client.volume[SYM] = 10.0
+    breakout(world, SYM)
+    world.at(9, 16, 30)
+    bot.step()
+    world.at(11, 50)
+    bot.step()
+    path = account.root("d1") / "days" / f"{DAY.isoformat()}.json"
+    snap = json.loads(path.read_text(encoding="utf-8"))
+    assert snap["day"] == DAY.isoformat() and snap["candidates"] == [SYM]
+    assert snap["summary"] and any(r["rule"] == "buy" for r in snap["records"])
+    assert "price" not in json.dumps(snap)              # no quotes are stored

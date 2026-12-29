@@ -7,6 +7,7 @@ import { Text } from '@astryxdesign/core/Text'
 import { apiGet, apiPost, type V } from '../api'
 import { usePinGate } from '../PinGate'
 import ModeBadge from '../ModeBadge'
+import AmountInput from '../AmountInput'
 
 const field: React.CSSProperties = { padding: '10px 12px', fontSize: 16, width: '100%', boxSizing: 'border-box',
   border: '1px solid var(--color-border-secondary, #d1d5db)', borderRadius: 8 }
@@ -86,8 +87,7 @@ export default function Live({ state }: { state: 'loading' | 'ready' | 'error' }
         <Note>모두 정해야 매수가 열립니다. 자체 체결 기록으로 계산하며 증권사 평가액이 아닙니다.</Note>
         {LIMITS.map(([k, label]) => (
           <div key={k}><Note>{label}</Note>
-            <input style={field} inputMode="numeric" value={limits[k] ?? ''}
-              onChange={(e) => setLimits({ ...limits, [k]: e.target.value.replace(/[^0-9,]/g, '') })} aria-label={label} /></div>
+            <AmountInput value={limits[k] ?? ''} onChange={(d) => setLimits({ ...limits, [k]: d })} label={label} words={k !== 'max_positions'} /></div>
         ))}
         <Button label="한도 저장" variant="primary" isDisabled={busy} onClick={() => act('/api/live/limits', limits, '한도를 저장했습니다.', <>매수 한도를 저장합니다.<ul>{LIMITS.map(([k, label]) => <li key={k}>{label}: <b>{limits[k] || '–'}</b></li>)}</ul></>)} />
       </Stack></div>

@@ -10,6 +10,7 @@ import { apiGet, apiPost, type V, type PostAnswer, type ApiAnswer } from '../api
 import { DOWN, UP, pct, signedWon, tone, won } from '../format'
 import Confirm from './Confirm'
 import ModeBadge from '../ModeBadge'
+import AmountInput from '../AmountInput'
 import { useMode } from '../mode'
 
 const field: React.CSSProperties = { padding: '10px 12px', fontSize: 16, width: '100%', boxSizing: 'border-box',
@@ -102,8 +103,9 @@ function Form({ v, onReview }: { v: V; onReview: (r: V) => void }) {
   const m = v.market ?? {}
   const [side, setSide] = useState<string>(v.side)
   const [type, setType] = useState<string>(e.order_type ?? 'LIMIT')
-  const [price, setPrice] = useState<string>('price' in e ? e.price : m.price ? String(m.price) : '')
-  const [amount, setAmount] = useState<string>(e.amount ?? '')
+  const digits = (x: unknown) => String(x ?? '').replace(/\D/g, '')
+  const [price, setPrice] = useState<string>('price' in e ? digits(e.price) : m.price ? String(m.price) : '')
+  const [amount, setAmount] = useState<string>(digits(e.amount))
   const [qty, setQty] = useState<string>(e.quantity ?? '')
   const [busy, setBusy] = useState(false)
   const tick = Number(v.tick) || 0
@@ -126,6 +128,12 @@ function Form({ v, onReview }: { v: V; onReview: (r: V) => void }) {
   const radio = (name: string, val: string, cur: string, set: (s: string) => void, label: string) =>
     <label style={{ marginRight: 16 }}><input type="radio" name={name} checked={cur === val} onChange={() => set(val)} /> {label}</label>
   const sell = side === 'SELL'
+  const fee = Number(v.fee) || 0
+  // live preview from what is typed: the unit price is the typed limit price (or the quote), the share count is typed
+  // or what the amount buys. Only shown when the server sent the commission rate.
+  const unit = type === 'LIMIT' ? Number(price) || Number(m.price) || 0 : Number(m.price) || 0
+  const nQty = Number(qty) || (!sell && unit > 0 && Number(amount) > 0 ? Math.floor(Number(amount) / (unit * (1 + fee))) : 0)
+  const preview = fee > 0 && unit > 0 && nQty > 0 ? { qty: nQty, gross: unit * nQty, commission: Math.round(unit * nQty * fee) } : null
   const noSellable = !(Number(v.sellable) > 0)
   return (
     <div className="panel">
@@ -138,7 +146,7 @@ function Form({ v, onReview }: { v: V; onReview: (r: V) => void }) {
             <Text type="supporting" color="secondary">가격(원) · 비우면 현재가{tick ? ` · 호가 단위 ${tick}원` : ''}</Text>
             <Stack direction="horizontal" gap={2}>
               <Button label="−" type="button" onClick={() => step(-1)} />
-              <input style={field} inputMode="numeric" value={price} onChange={(ev) => setPrice(ev.target.value)} aria-label="가격" />
+              <div style={{ flex: 1 }}><AmountInput value={price} onChange={setPrice} label="가격" words={false} /></div>
               <Button label="＋" type="button" onClick={() => step(1)} />
             </Stack>
           </Stack>
@@ -146,7 +154,7 @@ function Form({ v, onReview }: { v: V; onReview: (r: V) => void }) {
         {!sell && (
           <Stack gap={1}>
             <Text type="supporting" color="secondary">금액(원) · 수량을 비우면 이 금액 안에서 살 수 있는 만큼 삽니다</Text>
-            <input style={field} inputMode="numeric" value={amount} onChange={(ev) => { setAmount(ev.target.value); if (ev.target.value) setQty('') }} placeholder="예: 500,000" aria-label="금액" />
+            <AmountInput value={amount} onChange={(d) => { setAmount(d); if (d) setQty('') }} placeholder="예: 500,000" label="금액" />
             <Text type="supporting" color="secondary">{hintText}</Text>
             <Stack direction="horizontal" gap={2} wrap="wrap">
               {[['10만', '100000'], ['50만', '500000'], ['100만', '1000000']].map(([l, a]) =>
@@ -161,6 +169,13 @@ function Form({ v, onReview }: { v: V; onReview: (r: V) => void }) {
           {sell && <Stack direction="horizontal" gap={2} wrap="wrap"><Button label="전량" size="sm" type="button" isDisabled={noSellable} onClick={() => { setAmount(''); setQty(String(v.sellable)) }} />{noSellable && <Text type="supporting" color="secondary">매도할 수 있는 수량이 없습니다</Text>}</Stack>}
         </Stack>
         <Fig label="예수금"><b>{won(v.cash)}</b></Fig>
+        {preview && (
+          <div className="preview" aria-live="polite">
+            <Fig label={sell ? '예상 매도 금액' : '예상 매수 금액'}><b>약 {won(preview.gross)}</b></Fig>
+            <Fig label={`예상 수수료 (${(fee * 100).toFixed(3).replace(/\.?0+$/, '')}%)`}>약 {won(preview.commission)}</Fig>
+            <Text type="supporting" color="secondary">{preview.qty.toLocaleString('ko-KR')}주 기준, 슬리피지와 세금은 빼고 계산한 값입니다. 정확한 금액은 확인 화면에 나옵니다.</Text>
+          </div>
+        )}
         <Button label="주문 확인" type="submit" variant="primary" isLoading={busy} />
         <Text type="supporting" color="secondary">확인 화면에서 수수료와 예상 금액을 한 번 더 보고 주문합니다.</Text>
       </Stack></form>

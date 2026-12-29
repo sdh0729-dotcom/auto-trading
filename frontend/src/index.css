@@ -194,3 +194,19 @@ details.fold[open] > summary { margin-bottom: 4px; }
 .pin-dialog { background: #fff; border-radius: 16px; padding: 22px; width: 100%; max-width: 420px; max-height: 90vh; overflow-y: auto; box-shadow: 0 20px 50px rgba(0,0,0,.3); box-sizing: border-box; }
 .pin-summary { font-size: 15px; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; }
 .pin-summary ul { margin: 6px 0 0; padding-left: 20px; }
+
+/* ---- toasts, usage bars, chips ---- */
+.toasts { position: fixed; left: 50%; transform: translateX(-50%); bottom: 24px; z-index: 90; display: flex; flex-direction: column; gap: 8px; width: min(92vw, 420px); pointer-events: none; }
+@media (max-width: 767px) { .toasts { bottom: 84px; } }
+.toast { pointer-events: auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: #14213d; color: #fff; padding: 12px 16px; border-radius: 12px; font-size: 15px; box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+.toast.is-error { background: #8f1d24; }
+.toast button { background: none; border: 0; color: inherit; font-size: 20px; line-height: 1; cursor: pointer; min-width: 28px; min-height: 28px; }
+.bar { height: 10px; border-radius: 999px; background: #e6eaf3; overflow: hidden; }
+.bar > i { display: block; height: 100%; background: #0f8f86; border-radius: 999px; }
+.bar.is-warn > i { background: #d99a00; } .bar.is-full > i { background: #c9252b; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { padding: 6px 14px; border-radius: 999px; border: 1px solid #cfd7e6; background: #fff; color: #1f2a44; font: inherit; font-size: 14px; cursor: pointer; min-height: 36px; }
+.chip[aria-pressed='true'] { background: #14213d; border-color: #14213d; color: #fff; }
+.input-clear { position: relative; flex: 1; display: flex; }
+.input-clear input { padding-right: 40px !important; }
+.input-clear button { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); background: none; border: 0; font-size: 22px; line-height: 1; color: #5b6475; cursor: pointer; min-width: 32px; min-height: 32px; }

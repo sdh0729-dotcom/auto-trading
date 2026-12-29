@@ -9,6 +9,7 @@ import { ModeCtx, type Mode } from './mode'
 import { BASE } from './base'
 import BottomTabs from './BottomTabs'
 import { PinGateProvider } from './PinGate'
+import { ToastProvider } from './Toast'
 import Dashboard from './pages/Dashboard'
 import AiAccounts from './pages/AiAccounts'
 import Stocks from './pages/Stocks'
@@ -109,6 +110,7 @@ export default function App() {
 
   return (
     <ModeCtx.Provider value={mode}>
+      <ToastProvider>
       <PinGateProvider>
       <AppShell sideNav={side} mobileNav={false} contentPadding={0}>
         <div className="mode-tabs" role="navigation" aria-label="모의와 실전">
@@ -130,6 +132,7 @@ export default function App() {
         <BottomTabs path={path} live={live} />
       </AppShell>
       </PinGateProvider>
+      </ToastProvider>
     </ModeCtx.Provider>
   )
 }

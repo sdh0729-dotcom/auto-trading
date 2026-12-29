@@ -1,5 +1,4 @@
-import { goto } from '../base'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -12,6 +11,8 @@ import { DOWN, UP, drawdown, pct, shares, signedWon, stamp, tone, won } from '..
 import AccountPicker, { isShort } from './AccountPicker'
 import Fold from './Fold'
 import ModeBadge from '../ModeBadge'
+import PageState, { RefreshBar } from '../PageState'
+import { usePollingJson } from '../usePolling'
 
 const ABOUT: Record<string, string> = {
   ai1: '모델 점수 순서대로 삽니다.',
@@ -109,7 +110,7 @@ function Detail({ a, stop, judgeAfter, reload }: {
         <Table data={a.holdings ?? []} idKey="symbol" density="compact"
           emptyState={<Text color="secondary">보유 종목이 없습니다</Text>}
           columns={[
-            { key: 'name', header: '종목', renderCell: (h) => <Text>{h.name}</Text> },
+            { key: 'name', header: '종목', renderCell: (h) => <a href={`/app/stocks/${h.symbol}`}>{h.name}</a> },
             { key: 'qty', header: '수량', align: 'end', renderCell: (h) => <Text>{shares(h.quantity)}</Text> },
             { key: 'pnl', header: '평가손익', align: 'end', renderCell: (h) => <span style={{ color: tone(h.pnl) }}>{signedWon(h.pnl)}</span> },
             { key: 'left', header: '남은 거래일', align: 'end', renderCell: (h) => <Text>{h.left ?? '–'}</Text> },
@@ -181,27 +182,11 @@ function Notes({ d }: { d: AiData }) {
 }
 
 export default function AiAccounts({ state }: { state: 'loading' | 'ready' | 'error' }) {
-  const [data, setData] = useState<AiData | null>(null)
-  const [failed, setFailed] = useState(false)
+  const { data, failed, reload: load, updatedAt, refreshing } = usePollingJson<AiData>(getAi, 60_000, state === 'ready')
   const [tab, setTab] = useState('ai1')
 
-  const load = () => getAi()
-    .then((d) => { if (d === null) goto('/login'); else { setData(d); setFailed(false) } })
-    .catch(() => setFailed(true))
-  useEffect(() => {
-    if (state !== 'ready') return
-    load()
-    const t = window.setInterval(load, 60_000)
-    return () => window.clearInterval(t)
-  }, [state])
-
-  if (state === 'error' || failed) {
-    return <Stack className="pg"><Heading level={1}>AI 계좌</Heading><Text color="secondary">서버에 연결하지 못했습니다. 잠시 뒤 다시 열어 주십시오.</Text></Stack>
-  }
-  if (!data) return <Stack className="pg"><Heading level={1}>AI 계좌</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
-  if (data.accounts.length === 0) {
-    return <Stack className="pg"><Heading level={1}>AI 계좌</Heading><Text color="secondary">표시할 AI 계좌가 없습니다</Text></Stack>
-  }
+  if (state === 'error' || failed || !data) return <PageState title="AI 계좌" state={state} failed={failed} onRetry={load} />
+  if (data.accounts.length === 0) return <PageState title="AI 계좌" state="ready" empty="표시할 AI 계좌가 없습니다" />
   const current = data.accounts.find((a) => a.name === tab) ?? data.accounts[0]
 
   return (
@@ -214,6 +199,7 @@ export default function AiAccounts({ state }: { state: 'loading' | 'ready' | 'er
             ? `계좌마다 가상 ${won(data.start)}. 단타 계좌는 장중 조건이 맞을 때 여러 번 사고팔고 11:50에 전량 청산합니다(자세한 규칙은 아래 계좌 설명). 실제 돈은 쓰지 않습니다. Mac과 앱이 켜져 있어야 합니다.`
             : `계좌마다 가상 ${won(data.start)}. 10종목, 1종목 200만 원 이하, 하루 3종목, 09:01~10:00에 삽니다. 실제 돈은 쓰지 않습니다. Mac과 앱이 켜져 있어야 합니다.`}
         </Text>
+        <RefreshBar updatedAt={updatedAt} onRefresh={load} busy={refreshing} />
       </Stack>
       {data.stop && <Banner role="alert" status="error" title={`비상 정지 중: ${data.stop.reason}`}
         description="AI 계좌들의 새 매수를 껐습니다. 만기 매도는 계속합니다. 해제해도 다시 켜지지 않습니다." />}

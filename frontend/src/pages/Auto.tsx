@@ -10,6 +10,7 @@ import { apiGet, apiPost, type V, type PostAnswer } from '../api'
 import { stamp, won } from '../format'
 import { useMode } from '../mode'
 import { PinInput, usePinGate } from '../PinGate'
+import { useToast } from '../Toast'
 import Fold from './Fold'
 import ModeBadge from '../ModeBadge'
 
@@ -235,7 +236,7 @@ function MoreTable({ title, rows, empty, columns, n = 5 }: { title: string; rows
   )
 }
 
-function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; flash?: string; reload: () => void; askConfirm: (c: V) => void }) {
+function SellRules({ v, off, reload, askConfirm }: { v: V; off: boolean; reload: () => void; askConfirm: (c: V) => void }) {
   const gate = usePinGate()
   const s = v.autosell.settings
   const [f, setF] = useState({ master: !!s.master, trailing: !!s.trailing, dead_cross: !!s.dead_cross, holding: !!s.holding,
@@ -271,8 +272,7 @@ function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; 
     <div className="panel"><Stack gap={3}>
       <Heading level={2}>자동 매도</Heading>
       <Note>처음에는 모두 꺼져 있습니다. 전체, 규칙, 종목을 모두 켜야 동작합니다. 손절·익절은 지금처럼 항상 따로 걸립니다. Mac과 앱이 켜져 있을 때만 동작하며 정규장에서 시장가로 팝니다.</Note>
-      {flash === 'sell' && <Banner role="status" status="success" title="자동 매도 설정을 저장했습니다." />}
-      {err && <Banner role="alert" status="error" title={err} />}
+            {err && <Banner role="alert" status="error" title={err} />}
       {v.autosell.error && <Banner role="alert" status="error" title={v.autosell.error} />}
       {off && <Banner status="warning" title="매매 엔진이 없어 지금은 바꿀 수 없습니다." />}
       <Check disabled={off} checked={f.master} onChange={(b) => setF({ ...f, master: b })}><b>자동 매도 전체 켜기</b></Check>
@@ -298,7 +298,7 @@ function SellRules({ v, off, flash, reload, askConfirm }: { v: V; off: boolean; 
   )
 }
 
-function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: string; reload: () => void }) {
+function BuyRules({ v, off, reload }: { v: V; off: boolean; reload: () => void }) {
   const gate = usePinGate()
   const b = v.autobuy.settings
   const [f, setF] = useState({ master: !!b.master, reserve: !!b.reserve, golden: !!b.golden, amount: String(b.amount) })
@@ -327,8 +327,7 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
     <div className="panel"><Stack gap={3}>
       <Heading level={2}>자동 매수</Heading>
       <Note>처음에는 모두 꺼져 있습니다. 전체와 규칙을 모두 켜야 동작합니다. Mac과 앱이 켜져 있을 때만, 정규장에서 시장가로 삽니다. 산 것에는 손절·익절이 걸리고, 매수 한도·유의 종목 확인·비상 정지는 직접 살 때와 같습니다. 그날 하루만 시도하고 다음 날로 넘기지 않습니다.</Note>
-      {flash === 'buy' && <Banner role="status" status="success" title="자동 매수 설정을 저장했습니다." />}
-      {err && <Banner role="alert" status="error" title={err} />}
+            {err && <Banner role="alert" status="error" title={err} />}
       {v.autobuy.error && <Banner role="alert" status="error" title={v.autobuy.error} />}
       {off && <Banner status="warning" title="매매 엔진이 없어 지금은 바꿀 수 없습니다." />}
       <Check disabled={off} checked={f.master} onChange={(x) => setF({ ...f, master: x })}><b>자동 매수 전체 켜기</b></Check>
@@ -368,7 +367,7 @@ function BuyRules({ v, off, flash, reload }: { v: V; off: boolean; flash?: strin
   )
 }
 
-function Ratios({ v, flash, reload }: { v: V; flash?: string; reload: () => void }) {
+function Ratios({ v, reload }: { v: V; reload: () => void }) {
   const gate = usePinGate()
   const [stop, setStop] = useState<string>(v.stop_percent)
   const [take, setTake] = useState<string>(v.take_percent)
@@ -392,8 +391,7 @@ function Ratios({ v, flash, reload }: { v: V; flash?: string; reload: () => void
     <div className="panel"><Stack gap={3}>
       <Heading level={2}>손절·익절 비율</Heading>
       {v.unusable && <Banner role="alert" status="error" title={v.unusable} />}
-      {flash === '1' && <Banner role="status" status="success" title="저장했습니다. 새로 사는 것부터 적용합니다." />}
-      {err && <Banner role="alert" status="error" title={err} />}
+            {err && <Banner role="alert" status="error" title={err} />}
       <Note>새로 사는 것에만 적용합니다. 손절 1~10%, 익절 2~30%.</Note>
       {v.live ? (
         <>
@@ -414,7 +412,14 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
   const [pin, setPin] = useState('')
   const live = useMode() === 'live'
   const [loadErr, setLoadErr] = useState(false)
-  const flash = new URLSearchParams(window.location.search).get('saved') ?? undefined
+  const toast = useToast()
+  // after a save the page was reloaded with ?saved=...: say it with a toast, then drop the mark from the address
+  useEffect(() => {
+    const k = new URLSearchParams(window.location.search).get('saved')
+    if (!k) return
+    toast(k === 'sell' ? '자동 매도 설정을 저장했습니다.' : k === 'buy' ? '자동 매수 설정을 저장했습니다.' : '저장했습니다. 새로 사는 것부터 적용합니다.')
+    window.history.replaceState(null, '', window.location.pathname)
+  }, [toast])
   const load = () => apiGet('/api/auto').then((r) => { if (r.status >= 500 || !r.body?.autosell) throw new Error('auto'); setV(r.body); setLoadErr(false) }).catch(() => setLoadErr(true))
   useEffect(() => { if (state === 'ready') load() }, [state])
 
@@ -469,11 +474,11 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
       {live && <Adopt reload={load} />}
       {live && <Mirror />}
       {live && <UsProtect />}
-      <SellRules v={v} off={off('autosell')} flash={flash} reload={reloadWith('sell')} askConfirm={setConfirm} />
+      <SellRules v={v} off={off('autosell')} reload={reloadWith('sell')} askConfirm={setConfirm} />
       <Log title="자동 매도 기록" rows={v.autosell.records} empty="자동 매도 기록이 없습니다" />
-      <BuyRules v={v} off={off('autobuy')} flash={flash} reload={reloadWith('buy')} />
+      <BuyRules v={v} off={off('autobuy')} reload={reloadWith('buy')} />
       <Log title="자동 매수 기록" rows={v.autobuy.records} empty="자동 매수 기록이 없습니다" />
-      <Ratios v={v} flash={flash} reload={reloadWith('1')} />
+      <Ratios v={v} reload={reloadWith('1')} />
       <Stack gap={2} className="panel">
         <Heading level={3}>매수 한도(보기만)</Heading>
         {v.limits.error ? <Banner role="alert" status="error" title={v.limits.error} /> : (

@@ -6,6 +6,7 @@ import { Stack } from '@astryxdesign/core/Stack'
 import { Text } from '@astryxdesign/core/Text'
 import { apiGet, apiPost, type V } from '../api'
 import { usePinGate } from '../PinGate'
+import { useToast } from '../Toast'
 import ModeBadge from '../ModeBadge'
 import AmountInput from '../AmountInput'
 
@@ -21,6 +22,7 @@ const LIMITS: [string, string][] = [
 export default function Live({ state }: { state: 'loading' | 'ready' | 'error' }) {
   const [v, setV] = useState<V>(null)
   const gate = usePinGate()
+  const toast = useToast()
   const [limits, setLimits] = useState<Record<string, string>>({})
   const [rates, setRates] = useState({ stop: '', take: '' })
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -49,7 +51,7 @@ export default function Live({ state }: { state: 'loading' | 'ready' | 'error' }
       setBusy(true)
       try {
         const r = await apiPost(path, needPin ? { ...fields, pin } : fields)
-        if (r.body?.ok) { setMsg({ ok: true, text: done }); load(); return null }
+        if (r.body?.ok) { setMsg(null); toast(done); load(); return null }
         return r.body?.error ?? '처리하지 못했습니다'
       } finally { setBusy(false) }
     }

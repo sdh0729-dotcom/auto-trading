@@ -11,6 +11,7 @@ import { DOWN, UP, pct, signedWon, tone, won } from '../format'
 import Confirm from './Confirm'
 import ModeBadge from '../ModeBadge'
 import AmountInput from '../AmountInput'
+import { KeyValueRow } from '../PageState'
 import { useMode } from '../mode'
 
 const field: React.CSSProperties = { padding: '10px 12px', fontSize: 16, width: '100%', boxSizing: 'border-box',
@@ -18,9 +19,7 @@ const field: React.CSSProperties = { padding: '10px 12px', fontSize: 16, width: 
 const STATUS: Record<string, string> = { PENDING: '미체결', PARTIAL_FILLED: '일부 체결', FILLED: '체결', CANCELED: '취소', REJECTED: '거절' }
 const SIDE: Record<string, string> = { BUY: '매수', SELL: '매도' }
 
-function Fig({ label, children, color }: { label: string; children: React.ReactNode; color?: string }) {
-  return <Stack direction="horizontal" justify="between"><Text color="secondary">{label}</Text><span style={{ color }}>{children}</span></Stack>
-}
+const Fig = KeyValueRow
 
 function Result({ handle }: { handle: string }) {
   const live = useMode() === 'live'

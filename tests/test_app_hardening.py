@@ -561,3 +561,9 @@ def test_urlencoded_form_with_parameters_is_accepted(web, content_type):
     response = client.post("/logout", content=urlencode({"csrf": page_csrf(client)}),
                            headers={**SAME, "content-type": content_type})
     assert response.status_code == 303
+
+
+def test_healthz_answers_without_a_login_and_says_nothing_else(web):
+    r = browser(web).get("/healthz")
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert browser(web).get("/healthz", headers={"host": "evil.example"}).status_code == 400

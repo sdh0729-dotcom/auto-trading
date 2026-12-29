@@ -1184,6 +1184,19 @@ def _stop_modes(mode: str) -> tuple[str, ...]:
     return ("paper", "live") if mode == "both" else (mode,)
 
 
+@app.command("health")
+def health_report(port: int = typer.Option(8765, min=1, max=65535, help="the app's port")):
+    """One screen: is the app answering, the emergency stops, how fresh the log and the daily
+    run are, which AI accounts are on. Reads only; exit 1 when something failed."""
+    from autotrade import health
+
+    lines = health.run(url=f"http://127.0.0.1:{port}/healthz")
+    for level, text in lines:
+        typer.echo(f"[{ {'ok': ' 정상', 'warn': ' 주의', 'fail': ' 실패'}[level] }] {text}")
+    if any(level == "fail" for level, _ in lines):
+        raise typer.Exit(1)
+
+
 @web_app.command("stop")
 def app_stop(mode: str = typer.Option("both", help="both (default), paper or live: which "
                                                    "app's emergency stop to turn on")):

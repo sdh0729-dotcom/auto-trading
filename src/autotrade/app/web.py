@@ -251,7 +251,7 @@ def _build_app(cache: AccountCache, client, clock: Callable[[], float], *, engin
             return forged(request)
         # scope["path"] is what the router matches; it does not depend on the Host header
         path = request.scope["path"]
-        if path == "/login" or path.startswith("/static/"):
+        if path in ("/login", "/healthz") or path.startswith("/static/"):
             return None
         if not security.valid_session(request.cookies.get(cookie_name()), clock()):
             if path.startswith("/api/"):            # the React app: it handles the 401 itself
@@ -293,6 +293,11 @@ def _build_app(cache: AccountCache, client, clock: Callable[[], float], *, engin
                 else "처리할 수 없는 요청입니다")
         logged_in = security.valid_session(request.cookies.get(cookie_name()), clock())
         return message(request, "안내", text, error.status_code, logged_in=logged_in)
+
+    @app.get("/healthz")
+    def healthz():
+        """For `lab health` and a watchdog: the process is up. It says nothing else."""
+        return {"ok": True}
 
     @app.get("/login")
     def login_form(request: Request):

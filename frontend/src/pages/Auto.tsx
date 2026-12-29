@@ -325,7 +325,7 @@ export default function Auto({ state }: { state: 'loading' | 'ready' | 'error' }
   if (confirm) {
     const go = async () => {
       setBusy(true); setErr(null)
-      const fields: Record<string, string | true | undefined> = { ...confirm.hidden, agreed: confirm.agreed }
+      const fields: Record<string, string | true | undefined> = { ...confirm.hidden, agreed: confirm.agreed, pin: live ? pin : undefined }
       const r = await apiPost('/api/auto/sell', fields)
       setBusy(false)
       if (r.body?.redirect) goto(`/app${r.body.redirect}`)

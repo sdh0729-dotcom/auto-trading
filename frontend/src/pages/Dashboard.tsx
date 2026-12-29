@@ -1,5 +1,4 @@
-import { goto } from '../base'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Heading } from '@astryxdesign/core/Heading'
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
@@ -11,42 +10,31 @@ import { DOWN, UP, drawdown, pct, shares, signedWon, stamp, tone, won } from '..
 import LineChart, { PALETTE } from './LineChart'
 import AccountPicker, { isShort } from './AccountPicker'
 import ModeBadge from '../ModeBadge'
+import PageState, { RefreshBar } from '../PageState'
+import { usePollingJson } from '../usePolling'
 
 const PERIODS = [['7', '1주'], ['30', '1개월'], ['0', '전체']] as const
 
 export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'error' }) {
-  const [data, setData] = useState<Data | null>(null)
-  const [failed, setFailed] = useState(false)
+  const { data, failed, reload, updatedAt, refreshing } = usePollingJson<Data>(getDashboard, 60_000, state === 'ready')
   const [period, setPeriod] = useState('0')
   const [tab, setTab] = useState('ai1')
+  // off accounts hold their start money and would water down the total return
+  const [activeOnly, setActiveOnly] = useState(false)
 
-  useEffect(() => {
-    if (state !== 'ready') return
-    const load = () => getDashboard()
-      .then((d) => { if (d === null) goto('/login'); else { setData(d); setFailed(false) } })
-      .catch(() => setFailed(true))
-    load()
-    const t = window.setInterval(load, 60_000)
-    return () => window.clearInterval(t)
-  }, [state])
-
-  const accounts = data?.accounts ?? []
+  const allAccounts = data?.accounts ?? []
+  const accounts = activeOnly ? allAccounts.filter((a) => a.on) : allAccounts
   const series = useMemo(() => accounts.map((a, i) => {
     const n = Number(period)
     return { key: a.name, label: a.title.split(' ')[0], color: PALETTE[i % PALETTE.length], dash: isShort(a.name) ? '6 4' : undefined,
              points: n > 0 ? a.curve.slice(-n) : a.curve }
   }).filter((s) => s.points.length > 0), [accounts, period])
 
-  if (state === 'error' || failed) {
-    return <Stack className="pg"><Heading level={1}>성적</Heading>
-      <Text color="secondary">서버에 연결하지 못했습니다. 잠시 뒤 다시 열어 주십시오.</Text></Stack>
-  }
-  if (!data) {
-    return <Stack className="pg"><Heading level={1}>성적</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
-  }
-
+  if (state === 'error' || failed || !data) return <PageState title="성적" state={state} failed={failed} onRetry={reload} />
+  if (allAccounts.length === 0) return <PageState title="성적" state="ready" empty="표시할 AI 계좌가 없습니다" />
   if (accounts.length === 0) {
-    return <Stack className="pg"><Heading level={1}>성적</Heading><Text color="secondary">표시할 AI 계좌가 없습니다</Text></Stack>
+    return <Stack className="pg" gap={3}><Heading level={1}>성적</Heading><Text color="secondary">켜진 AI 계좌가 없습니다</Text>
+      <label><input type="checkbox" checked={activeOnly} onChange={(e) => setActiveOnly(e.target.checked)} /> 활성 계좌만 보기</label></Stack>
   }
   const started = accounts.filter((a) => a.curve.length > 0)
   const priced = accounts.every((a) => a.value != null)   // a missing quote must not look like a loss
@@ -69,8 +57,12 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
         <ModeBadge kind="paper-ai" />
         <Heading level={1}>성적</Heading>
         <Text type="supporting" color="secondary">
-          AI 모의 계좌 {accounts.length}개 · 거래 {judged}일째 (판단은 {data.judge_after}거래일 이후) · 모의 돈이며 실제 주문이 아닙니다
+          AI 모의 계좌 {accounts.length}개{activeOnly ? ` (전체 ${allAccounts.length}개 중 켜진 계좌)` : ''} · 거래 {judged}일째 (판단은 {data.judge_after}거래일 이후) · 모의 돈이며 실제 주문이 아닙니다
         </Text>
+        <Stack direction="horizontal" gap={4} align="center" wrap="wrap">
+          <label><input type="checkbox" checked={activeOnly} onChange={(e) => setActiveOnly(e.target.checked)} /> 활성 계좌만 보기</label>
+          <RefreshBar updatedAt={updatedAt} onRefresh={reload} busy={refreshing} />
+        </Stack>
       </Stack>
 
       <div className="hero">
@@ -129,7 +121,7 @@ export default function Dashboard({ state }: { state: 'loading' | 'ready' | 'err
           data={current.holdings} idKey="symbol" density="compact"
           emptyState={<Text color="secondary">보유 종목이 없습니다</Text>}
           columns={[
-            { key: 'name', header: '종목', renderCell: (h) => <Text>{h.name}</Text> },
+            { key: 'name', header: '종목', renderCell: (h) => <a href={`/app/stocks/${h.symbol}`}>{h.name}</a> },
             { key: 'qty', header: '수량', align: 'end', renderCell: (h) => <Text>{shares(h.quantity)}</Text> },
             { key: 'price', header: '현재가', align: 'end', renderCell: (h) => <Text>{won(h.price)}</Text> },
             { key: 'pnl', header: '평가손익', align: 'end', renderCell: (h) =>

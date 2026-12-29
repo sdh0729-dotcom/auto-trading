@@ -1,5 +1,3 @@
-import { goto } from '../base'
-import { useEffect, useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Stack } from '@astryxdesign/core/Stack'
@@ -9,6 +7,8 @@ import { getJson, type V } from '../api'
 import { DOWN, UP, fx, pct, shares, signedWon, tone, won } from '../format'
 import LineChart from './LineChart'
 import ModeBadge from '../ModeBadge'
+import PageState, { RefreshBar } from '../PageState'
+import { usePollingJson } from '../usePolling'
 import { useMode } from '../mode'
 
 const KIND: Record<string, string> = { KR: '국내', US: '미국' }
@@ -18,21 +18,10 @@ const kst = (iso: string, full = true) => (full ? iso.slice(0, 19).replace('T', 
 
 /** The real Toss account, view only: the four figures, holdings, today's fills, value history. */
 export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }) {
-  const [d, setD] = useState<V>(null)
-  const [failed, setFailed] = useState(false)
+  const { data: d, failed, reload, updatedAt, refreshing } = usePollingJson<V>(() => getJson<V>('/api/home'), 60_000, state === 'ready')
   const live = useMode() === 'live'
-  useEffect(() => {
-    if (state !== 'ready') return
-    const load = () => getJson<V>('/api/home')
-      .then((x) => { if (x === null) goto('/login'); else { setD(x); setFailed(false) } })
-      .catch(() => setFailed(true))
-    load()
-    const t = window.setInterval(load, 60_000)
-    return () => window.clearInterval(t)
-  }, [state])
 
-  if (state === 'error' || failed) return <Stack className="pg"><Heading level={1}>내 계좌</Heading><Banner role="alert" status="error" title="서버에 연결하지 못했습니다" /></Stack>
-  if (!d) return <Stack className="pg"><Heading level={1}>내 계좌</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
+  if (state === 'error' || failed || !d) return <PageState title="내 계좌" state={state} failed={failed} onRetry={reload} />
 
   const s = d.snapshot, c = d.cards
   const up = (n: number | null | undefined) => (n == null || n === 0 ? '' : n > 0 ? 'up' : 'down')
@@ -42,6 +31,7 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
         <ModeBadge kind="live-view" />
         <Heading level={1}>내 계좌</Heading>
         <Text type="supporting" color="secondary">{live ? '토스증권 실계좌 · 이 화면은 보기만 합니다(주문은 "실전 주문"에서 합니다)' : '토스증권 실계좌 · 보기만 합니다(주문은 모의 계좌에서만 합니다)'}</Text>
+        <RefreshBar updatedAt={updatedAt} onRefresh={reload} busy={refreshing} />
       </Stack>
       {s === null && (d.loading
         ? <Banner status="info" title="아직 계좌 정보를 불러오는 중입니다" />
@@ -68,7 +58,7 @@ export default function Real({ state }: { state: 'loading' | 'ready' | 'error' }
         <Table data={s?.holdings ?? []} idKey="symbol" density="compact"
           emptyState={<Text color="secondary">{s ? '보유 종목이 없습니다' : '확인 불가'}</Text>}
           columns={[
-            { key: 'n', header: '종목', renderCell: (h: V) => <Text weight="semibold">{h.name} <Text color="secondary">{h.symbol} · {KIND[h.market] ?? h.market}</Text></Text> },
+            { key: 'n', header: '종목', renderCell: (h: V) => <Text weight="semibold"><a href={`/app/stocks/${h.symbol}`}>{h.name}</a> <Text color="secondary">{h.symbol} · {KIND[h.market] ?? h.market}</Text></Text> },
             { key: 'q', header: '보유', align: 'end', renderCell: (h: V) => <Text>{shares(h.quantity)}</Text> },
             { key: 'a', header: '평균 단가', align: 'end', renderCell: (h: V) => <Text>{price(h.avg_price, h.currency)}</Text> },
             { key: 'p', header: '현재가', align: 'end', renderCell: (h: V) => <Text>{price(h.last_price, h.currency)}</Text> },

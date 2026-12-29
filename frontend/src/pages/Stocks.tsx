@@ -10,6 +10,7 @@ import { Text } from '@astryxdesign/core/Text'
 import { changeList, getJson, type ListRow, type Reading, type StocksData } from '../api'
 import { UP, DOWN, capKrw, indexLevel, pct, shares, tone, won } from '../format'
 import { useMode } from '../mode'
+import { RefreshBar } from '../PageState'
 
 const TABS = [['stocks', '종목'], ['watchlist', '관심'], ['basket', '바구니'], ['signals', '신호']] as const
 const name = (r: { symbol: string; name: string }) => <a href={`/app/stocks/${r.symbol}`}>{r.name}</a>
@@ -18,15 +19,18 @@ function useJson<T>(url: string, deps: unknown[] = []) {
   const [data, setData] = useState<T | null | undefined>(undefined)
   const [failed, setFailed] = useState(false)
   const [n, setN] = useState(0)
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
   useEffect(() => {
     let live = true
+    setRefreshing(true)
     getJson<T>(url).then((d) => {
       if (!live) return
-      if (d === null) goto('/login'); else { setData(d); setFailed(false) }
-    }).catch(() => live && setFailed(true))
+      if (d === null) goto('/login'); else { setData(d); setFailed(false); setUpdatedAt(new Date()) }
+    }).catch(() => live && setFailed(true)).finally(() => live && setRefreshing(false))
     return () => { live = false }
   }, [url, n, ...deps])
-  return { data, failed, reload: () => setN((x) => x + 1) }
+  return { data, failed, updatedAt, refreshing, reload: () => setN((x) => x + 1) }
 }
 
 function Verdict({ r }: { r: Reading | null }) {
@@ -38,21 +42,25 @@ function Verdict({ r }: { r: Reading | null }) {
 function Search({ rank, board, q }: { rank: string; board: string; q: string }) {
   const [text, setText] = useState(q)
   const url = `/api/stocks?${new URLSearchParams({ q, rank, board })}`
-  const { data, failed } = useJson<StocksData>(url)
+  const { data, failed, updatedAt, refreshing, reload } = useJson<StocksData>(url)
   const go = (p: Record<string, string>) => goto(`/app/stocks?${new URLSearchParams({ rank, board, ...p })}`)
   return (
     <Stack gap={4}>
       <form onSubmit={(e) => { e.preventDefault(); go({ q: text.trim() }) }}>
         <Stack direction="horizontal" gap={2}>
-          <input value={text} onChange={(e) => setText(e.target.value)} maxLength={40} aria-label="종목 이름 또는 코드"
-            placeholder="종목 이름 또는 코드" autoComplete="off"
-            style={{ flex: 1, padding: '10px 12px', fontSize: 16, border: '1px solid var(--color-border-secondary, #d1d5db)', borderRadius: 8 }} />
+          <div className="input-clear">
+            <input value={text} onChange={(e) => setText(e.target.value)} maxLength={40} aria-label="종목 이름 또는 코드"
+              placeholder="종목 이름 또는 코드" autoComplete="off"
+              style={{ flex: 1, padding: '10px 12px', fontSize: 16, border: '1px solid var(--color-border-secondary, #d1d5db)', borderRadius: 8 }} />
+            {text && <button type="button" aria-label="검색어 지우기" onClick={() => { setText(''); if (q) go({ q: '' }) }}>×</button>}
+          </div>
           <Button label="검색" type="submit" variant="primary" />
         </Stack>
       </form>
       {failed && <Banner role="alert" status="error" title="서버에 연결하지 못했습니다" />}
       {!data ? <Text color="secondary">불러오는 중입니다</Text> : (
         <>
+          <RefreshBar updatedAt={updatedAt} onRefresh={reload} busy={refreshing} />
           <Stack direction="horizontal" gap={5} wrap="wrap">
             {data.indices.map((i) => <Text key={i.name}><Text color="secondary">{i.name}</Text> <b>{indexLevel(i.value)}</b></Text>)}
           </Stack>
@@ -111,7 +119,7 @@ function Search({ rank, board, q }: { rank: string; board: string; q: string }) 
 }
 
 function Lists({ list }: { list: 'watchlist' | 'basket' }) {
-  const { data, failed, reload } = useJson<{ rows: ListRow[] | null; limit: number; note?: string }>(`/api/${list}`)
+  const { data, failed, reload, updatedAt, refreshing } = useJson<{ rows: ListRow[] | null; limit: number; note?: string }>(`/api/${list}`)
   const live = useMode() === 'live'
   const [err, setErr] = useState<string | null>(null)
   const remove = async (symbol: string) => {
@@ -125,6 +133,7 @@ function Lists({ list }: { list: 'watchlist' | 'basket' }) {
   return (
     <Stack gap={3}>
       <Heading level={2}>{title}{data.rows ? ` (${data.rows.length})` : ''}</Heading>
+      <RefreshBar updatedAt={updatedAt} onRefresh={reload} busy={refreshing} />
       {err && <Banner role="alert" status="error" title={err} />}
       {data.rows === null ? <Text color="secondary">확인 불가: 목록 파일을 읽지 못했습니다</Text> : (
         <Table data={data.rows} idKey="symbol" density="compact"
@@ -142,7 +151,8 @@ function Lists({ list }: { list: 'watchlist' | 'basket' }) {
 }
 
 function Board() {
-  const { data, failed } = useJson<{
+  const [pick, setPick] = useState<string>('전체')
+  const { data, failed, reload, updatedAt, refreshing } = useJson<{
     rows: (ListRow & { source: string; failed: boolean; reading: Reading | null })[]
     counts: Record<string, number>; warning: string; note: string; cap: number
   }>('/api/signals')
@@ -152,9 +162,16 @@ function Board() {
     <Stack gap={3}>
       <Heading level={2}>참고 지표 모아보기</Heading>
       <Banner status="warning" title={data.warning} />
-      <Text weight="semibold">강세 {data.counts['강세']} · 중립 {data.counts['중립']} · 약세 {data.counts['약세']}</Text>
-      <Table data={data.rows} idKey="symbol" density="compact"
-        emptyState={<Text color="secondary">바구니나 관심 종목에 종목을 담으면 여기에 나옵니다</Text>}
+      <RefreshBar updatedAt={updatedAt} onRefresh={reload} busy={refreshing} />
+      <div className="chips" role="group" aria-label="신호 거르기">
+        {(['전체', '강세', '중립', '약세'] as const).map((k) => (
+          <button key={k} type="button" className="chip" aria-pressed={pick === k} onClick={() => setPick(k)}>
+            {k} {k === '전체' ? data.rows.length : data.counts[k] ?? 0}
+          </button>
+        ))}
+      </div>
+      <Table data={pick === '전체' ? data.rows : data.rows.filter((r) => !r.failed && r.reading?.status === 'ok' && r.reading.verdict === pick)} idKey="symbol" density="compact"
+        emptyState={<Text color="secondary">{pick === '전체' ? '바구니나 관심 종목에 종목을 담으면 여기에 나옵니다' : `${pick} 신호인 종목이 없습니다`}</Text>}
         columns={[{ key: 'n', header: '종목', renderCell: (r) => name(r) },
                   { key: 's', header: '출처', renderCell: (r) => <Text color="secondary">{r.source}</Text> },
                   { key: 'v', header: '판정', renderCell: (r) => r.failed ? <Text color="secondary">시세 못 받음</Text> : <Verdict r={r.reading} /> },

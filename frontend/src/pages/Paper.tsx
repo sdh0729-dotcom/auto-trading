@@ -1,5 +1,5 @@
 import { goto } from '../base'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
@@ -10,6 +10,8 @@ import { apiPost, emergencyStop, getPaper, toApp, type PaperData, type V } from 
 import Confirm from './Confirm'
 import { DOWN, UP, pct, shares, signedWon, tone, won } from '../format'
 import ModeBadge from '../ModeBadge'
+import PageState, { RefreshBar } from '../PageState'
+import { usePollingJson } from '../usePolling'
 import { useMode } from '../mode'
 
 const SIDE = { BUY: ['매수', UP], SELL: ['매도', DOWN] } as const
@@ -19,6 +21,15 @@ const stateText = (h: NonNullable<PaperData['holdings']>[number]) =>
   : h.status === 'exiting' ? '보호 매도 진행 중'
   : h.status === 'partially_protected' ? `일부만 보호됨 · 익절 ${won(h.take)} / 손절 ${won(h.stop)}`
   : `보호 없음${h.label && h.status !== 'unprotected' ? ` · ${h.label}` : ''}`
+
+/** A thin bar: `ratio` 0..1 of a limit (amber from 80%, red when full). */
+function Bar({ ratio, label }: { ratio: number | null; label: string }) {
+  if (ratio == null || !Number.isFinite(ratio)) return null
+  const r = Math.max(0, Math.min(1, ratio))
+  return <div className={`bar ${r >= 1 ? 'is-full' : r >= 0.8 ? 'is-warn' : ''}`} role="progressbar" aria-label={label}
+    aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(r * 100)}><i style={{ width: `${r * 100}%` }} /></div>
+}
+const ratio = (now: number | null | undefined, max: number | undefined) => now == null || !max ? null : now / max
 
 function Kpi({ label, value, color, sub }: { label: string; value: string; color?: string; sub?: string }) {
   return (
@@ -34,8 +45,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
   const isLive = useMode() === 'live'
   const title = isLive ? '실전 주문' : '모의 계좌'
   const resume = isLive ? '해제는 "실전 설정"에서 PIN으로 합니다.' : '해제는 Mac에서 `uv run lab app resume`로만 합니다.'
-  const [d, setD] = useState<PaperData | null>(null)
-  const [failed, setFailed] = useState(false)
+  const { data: d, failed, reload: load, updatedAt, refreshing } = usePollingJson<PaperData>(getPaper, 30_000, state === 'ready')
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState<{ ok: boolean; message: string } | null>(null)
@@ -48,16 +58,6 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
     setActing(true); setActionErr(null)
     try { await fn() } catch { setActionErr('서버에 연결하지 못했습니다. 처리됐는지 화면을 새로 고쳐 확인해 주십시오') } finally { setActing(false) }
   }
-
-  const load = () => getPaper()
-    .then((x) => { if (x === null) goto('/login'); else { setD(x); setFailed(false) } })
-    .catch(() => setFailed(true))
-  useEffect(() => {
-    if (state !== 'ready') return
-    load()
-    const t = window.setInterval(load, 30_000)
-    return () => window.clearInterval(t)
-  }, [state])
 
   const stop = async () => {
     if (busy) return
@@ -83,8 +83,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
   })
 
   if (review) return <Stack className="pg" gap={4}><Heading level={1}>{title}</Heading><Confirm view={review} onBack={() => setReview(null)} /></Stack>
-  if (state === 'error' || failed) return <Stack className="pg"><Heading level={1}>{title}</Heading><Text color="secondary">서버에 연결하지 못했습니다. 잠시 뒤 다시 열어 주십시오.</Text></Stack>
-  if (!d) return <Stack className="pg"><Heading level={1}>{title}</Heading><Text color="secondary">불러오는 중입니다</Text></Stack>
+  if (state === 'error' || failed || !d) return <PageState title={title} state={state} failed={failed} onRetry={load} />
   const s = d.summary
 
   return (
@@ -94,6 +93,7 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
           <ModeBadge kind={isLive ? 'live-order' : 'paper-mine'} />
           <Heading level={1}>{title}</Heading>
           <Text type="supporting" color="secondary">{isLive ? '실제 돈으로 주문하는 화면입니다. 주문은 PIN이 필요합니다.' : '가상 돈입니다. 실제 주문이 아닙니다.'}</Text>
+          <RefreshBar updatedAt={updatedAt} onRefresh={load} busy={refreshing} />
         </Stack>
         {!d.stop && !confirming && <Button label="비상 정지" variant="destructive" onClick={() => setConfirming(true)} />}
       </Stack>
@@ -166,7 +166,18 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
         <Stack gap={2} className="panel">
           <Heading level={2}>포트폴리오 평가</Heading>
           <Text>총 평가손익(가격 기준) <span style={{ color: tone(d.portfolio.total_pnl) }}>{signedWon(d.portfolio.total_pnl)} {d.portfolio.total_rate != null && `(${pct(d.portfolio.total_rate)})`}</span></Text>
-          <Text color="secondary">업종 비중: {d.portfolio.sectors.map((x) => `${x.name} ${x.weight}%`).join(' · ')} · 현금 {d.portfolio.cash_weight}%</Text>
+          <Heading level={3}>업종 비중</Heading>
+          {[...d.portfolio.sectors, { name: '현금', weight: d.portfolio.cash_weight }].map((x) => (
+            <div key={x.name}><Stack direction="horizontal" justify="between"><Text>{x.name}</Text><Text color="secondary">{x.weight}%</Text></Stack>
+              <Bar ratio={x.weight / 100} label={`${x.name} 비중`} /></div>
+          ))}
+          {d.portfolio.rows.length > 0 && <>
+            <Heading level={3}>종목 비중</Heading>
+            {d.portfolio.rows.map((x) => (
+              <div key={x.symbol}><Stack direction="horizontal" justify="between"><Text>{x.name} <Text color="secondary">{x.sector}</Text></Text>
+                <Text color="secondary">{x.weight}%{x.rate != null ? ` · 수익률 ${pct(x.rate)}` : ''}</Text></Stack>
+                <Bar ratio={x.weight / 100} label={`${x.name} 비중`} /></div>
+            ))}</>}
           {d.portfolio.warnings.map((w) => <Banner key={w} status="warning" title={w} />)}
         </Stack>
       )}
@@ -190,15 +201,17 @@ export default function Paper({ state }: { state: 'loading' | 'ready' | 'error' 
           <Heading level={2}>한도 사용</Heading>
           {d.usage.error ? <Banner role="alert" status="error" title={d.usage.error} /> : d.usage.limits && (
             <Table data={[
-              { k: 'a', label: '총 투입', now: won(d.usage.invested), max: won(d.usage.limits.total_invested) },
-              { k: 'b', label: '오늘 매수', now: won(d.usage.bought), max: won(d.usage.limits.daily_buys) },
-              { k: 'c', label: '보유 종목', now: `${d.usage.positions}종목`, max: `${d.usage.limits.max_positions}종목` },
-              { k: 'd', label: '오늘 손실', now: won(d.usage.loss), max: won(d.usage.limits.daily_loss) },
-              { k: 'e', label: '1회 매수', now: '–', max: `${won(d.usage.limits.per_order)}까지` },
+              { k: 'a', label: '총 투입', now: won(d.usage.invested), max: won(d.usage.limits.total_invested), use: ratio(d.usage.invested, d.usage.limits.total_invested) },
+              { k: 'b', label: '오늘 매수', now: won(d.usage.bought), max: won(d.usage.limits.daily_buys), use: ratio(d.usage.bought, d.usage.limits.daily_buys) },
+              { k: 'c', label: '보유 종목', now: `${d.usage.positions}종목`, max: `${d.usage.limits.max_positions}종목`, use: ratio(d.usage.positions, d.usage.limits.max_positions) },
+              { k: 'd', label: '오늘 손실', now: won(d.usage.loss), max: won(d.usage.limits.daily_loss), use: ratio(d.usage.loss, d.usage.limits.daily_loss) },
+              { k: 'e', label: '1회 매수', now: '–', max: `${won(d.usage.limits.per_order)}까지`, use: null },
             ]} idKey="k" density="compact" columns={[
               { key: 'l', header: '항목', renderCell: (r) => <Text>{r.label}</Text> },
               { key: 'n', header: '지금', align: 'end', renderCell: (r) => <Text>{r.now}</Text> },
               { key: 'm', header: '한도', align: 'end', renderCell: (r) => <Text>{r.max}</Text> },
+              { key: 'u', header: '사용률', renderCell: (r) => r.use == null ? null
+                : <div style={{ minWidth: 110 }}><Text type="supporting" color="secondary">{Math.round(r.use * 100)}%</Text><Bar ratio={r.use} label={`${r.label} 한도 사용률`} /></div> },
             ]} />
           )}
           <Text type="supporting" color="secondary">총 투입과 오늘 매수에는 미체결 매수가 들어 있습니다.</Text>

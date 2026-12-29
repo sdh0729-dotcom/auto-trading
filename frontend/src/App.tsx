@@ -1,5 +1,5 @@
-import { goto, appPath } from './base'
-import { useEffect, useState } from 'react'
+import { goto, appPath, subscribeNav, navSnapshot } from './base'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { AppShell } from '@astryxdesign/core/AppShell'
 import { SideNav, SideNavHeading, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav'
 import { Button } from '@astryxdesign/core/Button'
@@ -8,6 +8,8 @@ import { NAV, LIVE_ITEMS, isCurrent } from './nav'
 import { ModeCtx, type Mode } from './mode'
 import { BASE } from './base'
 import BottomTabs from './BottomTabs'
+import { PinGateProvider } from './PinGate'
+import { ToastProvider } from './Toast'
 import Dashboard from './pages/Dashboard'
 import AiAccounts from './pages/AiAccounts'
 import Stocks from './pages/Stocks'
@@ -27,6 +29,7 @@ const PAPER_NOTES = [
 ]
 
 export default function App() {
+  const nav = useSyncExternalStore(subscribeNav, navSnapshot)   // re-render at every client-side move
   const path = appPath()
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   // known from the address at once (/live/...), so the live theme never flashes the paper one
@@ -108,6 +111,8 @@ export default function App() {
 
   return (
     <ModeCtx.Provider value={mode}>
+      <ToastProvider>
+      <PinGateProvider>
       <AppShell sideNav={side} mobileNav={false} contentPadding={0}>
         <div className="mode-tabs" role="navigation" aria-label="모의와 실전">
           <a data-mode-link href="/app" aria-current={mode === 'paper' ? 'page' : undefined}>모의</a>
@@ -119,7 +124,7 @@ export default function App() {
           </div>
         )}
         <div className="page-pad-bottom">
-          {body}
+          <div key={nav}>{body}</div>
           {!live && /^\/app\/(paper|orders|auto|ai)/.test(path) && (
             <div className="page paper-notes">{PAPER_NOTES.map((n) => <p key={n}>{n}</p>)}</div>
           )}
@@ -127,6 +132,8 @@ export default function App() {
         </div>
         <BottomTabs path={path} live={live} />
       </AppShell>
+      </PinGateProvider>
+      </ToastProvider>
     </ModeCtx.Provider>
   )
 }

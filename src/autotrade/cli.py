@@ -273,6 +273,7 @@ def collect_events(market: str = typer.Option(..., help="kr | us"),
 
 
 @app.command("v5-record")
+@_expected_errors
 def v5_record():
     """Record the V5 variant's top 10 beside the original score's (record only: no order, no
     account, no AI input reads it). Once per scored day; run after `lab bot score`."""
@@ -287,6 +288,7 @@ def v5_record():
 
 
 @app.command("v5-report")
+@_expected_errors
 def v5_report():
     """V5 vs original top 10: 20-day excess return, once 20 trading days have passed."""
     from autotrade.bot import v5shadow
@@ -295,6 +297,7 @@ def v5_report():
 
 
 @app.command("v6-record")
+@_expected_errors
 def v6_record(backfill: bool = typer.Option(False, "--backfill",
                                             help="also record stored score days not yet recorded")):
     """Record the V6 variant's top 10 (market state + sector inputs) beside the original score's
@@ -315,6 +318,7 @@ def v6_record(backfill: bool = typer.Option(False, "--backfill",
 
 
 @app.command("v6-report")
+@_expected_errors
 def v6_report():
     """V6 vs original top 10: 20-day excess return, once 20 trading days have passed."""
     from autotrade.bot import v6shadow
@@ -323,6 +327,7 @@ def v6_report():
 
 
 @app.command("weekly")
+@_expected_errors
 def weekly_report():
     """Weekly scorecard of the AI paper accounts beside KODEX200 (read only). Prints it and
     writes data/logs/weekly-DATE.txt and weekly-latest.txt."""

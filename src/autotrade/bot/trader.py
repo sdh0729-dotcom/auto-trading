@@ -32,6 +32,7 @@ from autotrade.bot import account, paths
 MAX_POSITIONS = 10
 PER_NAME = 2_000_000                  # won spent on one position, commission included
 DAILY_BUYS = 3
+MIN_CASH = 10_000                    # below this no name is looked up: nothing could be bought
 HOLD_DAYS = 20
 DRAWDOWN = 0.25
 LIQUIDATE_PATIENCE = 3              # sessions a liquidation may wait on a name that cannot be sold
@@ -455,6 +456,9 @@ class AiTrader:
 
     def _buy_pass(self, settings: account.Settings, today: date, now: datetime,
                   opened: datetime) -> None:
+        if self.ledger.state().cash < MIN_CASH:
+            self._note(days={today.isoformat(): "살 현금이 없었습니다"})
+            return
         ranking = self._ranking(today)
         if ranking is None:
             return

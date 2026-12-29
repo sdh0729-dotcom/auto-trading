@@ -723,3 +723,19 @@ def test_ai4_gives_up_a_liquidation_that_a_halted_name_blocks(world, monkeypatch
     got = account.load("ai4")[0]
     assert got.liquidate is None and halted in held(bot)
     assert texts(bot, "profit")
+
+
+def test_a_name_is_not_looked_up_when_there_is_no_cash_left(world, monkeypatch):
+    monkeypatch.setattr(trader, "PER_NAME", 5_000_000)           # the first name takes it all
+    surge_file(SYMBOLS[:4])
+    bot = fourth(world)
+    bot.step()
+    assert account.ledger("ai4").state().cash < trader.MIN_CASH
+    surge_file(SYMBOLS[4:8], asof=DAY)
+    world.open_day(DAY2)
+    world.at(9, 2, day=DAY2)
+    asked = []
+    original = world.client.get_warnings
+    world.client.get_warnings = lambda s: (asked.append(s), original(s))[1]
+    bot.step()
+    assert asked == [] and "현금" in account.load("ai4")[0].days[DAY2.isoformat()]

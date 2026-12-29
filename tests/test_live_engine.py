@@ -426,3 +426,37 @@ def test_a_protection_already_at_the_rates_is_left_alone(tmp_path, monkeypatch):
     e.set_exit_rates(Decimal("0.03"), Decimal("0.03"))
     e._protect("005930")
     assert seen == {"cancel": [], "place": []}
+
+
+# --- orders of the AI mirror ----------------------------------------------------------------
+
+from autotrade.app.paper.limits import Limits  # noqa: E402
+
+MIRROR_LIMITS = Limits(total_invested=1_000_000, per_order=100_000, daily_buys=1_000_000,
+                       max_positions=10, daily_loss=200_000)
+
+
+def test_mirror_token_skips_the_first_order_rules(tmp_path, monkeypatch):
+    e, syncer, orders = engine(tmp_path, monkeypatch)
+    e.acquire()
+    syncer.sync_once()
+    live_settings.set_enabled(True)
+    r = e.request_buy("005930", 2, "MARKET", None, "auto-mirror-buy-ai4-paper-2")
+    assert "1주" not in r.message and "자동 매수를 하지" not in r.message
+    r = e.request_buy("005930", 2, "MARKET", None, "auto-buy-x")
+    assert not r.ok and "자동 매수를 하지" in r.message        # other rules still wait
+
+
+def test_request_buy_uses_the_limits_it_is_given(tmp_path, monkeypatch):
+    from autotrade.app.live.engine import NO_LIVE_LIMITS
+    e, syncer, orders = engine(tmp_path, monkeypatch)
+    e.acquire()
+    syncer.sync_once()
+    live_settings.set_enabled(True)
+    monkeypatch.setattr(e, "_fetch_quote", lambda symbol: 70_000)
+    r = e.request_buy("005930", 1, "MARKET", None, "auto-mirror-buy-ai4-a")
+    assert not r.ok and NO_LIVE_LIMITS in r.message and orders.calls == []
+    with __import__("pytest").raises(AssertionError, match="no order may be sent"):
+        e.request_buy("005930", 1, "MARKET", None, "auto-mirror-buy-ai4-b",
+                      limits=MIRROR_LIMITS)                 # passed the limits: it reached Toss
+    assert len(orders.calls) == 1

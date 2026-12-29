@@ -16,6 +16,7 @@ from autotrade.toss.auth import TossApiError
 from autotrade.app.live.sync import SyncProblem, order_events, protection_events
 from autotrade.app.paper.ledger import Ledger, LedgerError
 
+MIRROR_TOKEN = "auto-mirror-"        # orders of `app.live.mirror`
 FRESH = timedelta(seconds=60)
 UNKNOWN_WAIT = timedelta(minutes=10)
 
@@ -289,9 +290,10 @@ class LiveEngine(Engine):
         state = live_settings.load_state()
         if not state["enabled"]:
             return Result(False, NOT_ENABLED, code="account-restricted")
-        if token.startswith("auto-") and not state["first_order_done"]:
+        mirror = token.startswith(MIRROR_TOKEN)         # the AI mirror waits for no first order
+        if token.startswith("auto-") and not mirror and not state["first_order_done"]:
             return Result(False, AUTO_NEEDS_FIRST, code="account-restricted")
-        if not state["first_order_done"] and qty != 1:
+        if not state["first_order_done"] and qty != 1 and not mirror:
             return Result(False, FIRST_ORDER_ONE, code="account-restricted")
         if not self.syncer.fresh():
             return Result(False, STALE_SYNC, code="invalid-request")

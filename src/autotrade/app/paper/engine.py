@@ -74,7 +74,7 @@ from autotrade.app.paper.broker import BrokerError, PaperBroker, StaleBar
 from autotrade.app.paper.coverage import (MINUTE, EngineFile, continuous_minutes,
                                           continuous_seconds, floor_minute)
 from autotrade.app.paper.ledger import Ledger, LedgerError, State, TokenReused, kst_day
-from autotrade.app.paper.limits import CostRates, check_buy, load_limits
+from autotrade.app.paper.limits import CostRates, Limits, check_buy, load_limits
 from autotrade.app.paper.market import KrSession, can_register, protection_prices
 from autotrade.app.paper.types import ConditionalRequest, Leg, Order, OrderRequest
 from autotrade.data.store import app_dir
@@ -868,9 +868,11 @@ class Engine:
         return self._catch_up(symbol, now, state) is True
 
     def request_buy(self, symbol: str, qty: int, order_type: str, price: int | None,
-                    token: str, *, rates: tuple[Decimal, Decimal] | None = None) -> Result:
+                    token: str, *, rates: tuple[Decimal, Decimal] | None = None,
+                    limits: Limits | None = None) -> Result:
         """`rates`: the (stop, take) the user reviewed; when the setting is no longer that,
-        nothing is sent."""
+        nothing is sent. `limits`: the limits this one buy is checked against instead of the
+        saved ones (the AI mirror derives its own from the account)."""
         with self._lock:
             if not self.running:
                 return self._refusal()
@@ -914,7 +916,7 @@ class Engine:
                     else Decimal(quote) + self._rates.slippage(symbol, Decimal(quote)))
             now = self.clock()
             quotes = {s: q[0] for s, q in self._quotes.items() if self._quote(s, now)}
-            limits = self._limits_loader()
+            limits = limits if limits is not None else self._limits_loader()
             try:
                 order = self.broker.place(
                     req, token=token,

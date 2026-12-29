@@ -34,6 +34,7 @@ PER_NAME = 2_000_000                  # won spent on one position, commission in
 DAILY_BUYS = 3
 HOLD_DAYS = 20
 DRAWDOWN = 0.25
+TAKE_PROFIT = 0.25                  # AI-4 sells everything when the account is this far up
 BUY_AFTER = timedelta(minutes=1)    # after the open: the validation bought at the open
 BUY_FOR = timedelta(minutes=60)
 NO_TRADE_AFTER = timedelta(minutes=10)      # still no trade by then: the next name
@@ -206,6 +207,10 @@ class AiTrader:
         if self.session.phase(now) != "continuous":
             return
         self._sell_pass(state, today)
+        if self.name == SURGER and not error and (settings.on or settings.liquidate):
+            settings = self._take_profit(settings, today)
+            if settings.liquidate:                 # still selling: nothing is bought meanwhile
+                return
         if not settings.on or settings.tripped:
             return
         settings = self._drawdown_stop(settings, self.ledger.state(), today)
@@ -279,6 +284,40 @@ class AiTrader:
                            " (만기일이 지나 처음 기회에 팔았습니다)" if late else "")
         if self.name == STOPPER:
             self._stop_sells(self.ledger.state(), today)
+
+    def _take_profit(self, settings: account.Settings, today: date) -> account.Settings:
+        """AI-4: when the account is TAKE_PROFIT above its base, sell everything; once nothing
+        is left the cash is the new base and the buying starts over."""
+        state = self.ledger.state()
+        if not settings.liquidate:
+            held = sorted(state.positions)
+            if not held:
+                return settings
+            try:
+                quotes = feed.prices(self.client.get_prices(held), held)
+            except Exception as e:
+                log.info("AI-4 prices unavailable: %s", type(e).__name__)
+                return settings
+            if set(held) - set(quotes):
+                return settings
+            current = float(state.cash) + sum(state.positions[s].qty * quotes[s] for s in held)
+            base = settings.base or account.START
+            if current < base * (1 + TAKE_PROFIT):
+                return settings
+            text = (f"계좌가 기준 {base:,}원보다 {current / base - 1:.0%} 올라 "
+                    f"{TAKE_PROFIT:.0%}를 넘어 전량 매도합니다")
+            settings = self._note(liquidate=text)
+            self._record("", "profit", text)
+        if not settings.liquidate:
+            return settings
+        for symbol in sorted(state.positions):
+            self._sell_one(self.ledger.state(), symbol, today, "수익 달성 전량 매도")
+        state = self.ledger.state()
+        if state.positions:
+            return settings
+        cash = int(state.cash)
+        self._record("", "profit", f"전량 매도를 마쳤습니다. 현금 {cash:,}원을 새 기준으로 다시 시작합니다")
+        return self._note(liquidate=None, base=cash)
 
     def _stop_sells(self, state: State, today: date) -> None:
         """AI-5: sell what is worth STOP_LOSS less than it cost. No price: nothing is sold on

@@ -62,6 +62,18 @@ notify() {
   /usr/bin/osascript -e "display notification \"$1\" with title \"auto-trading\"" >/dev/null 2>&1 || true
 }
 
+# A best-effort step: its own marker (NAME-done-DATE) on success, its own failure count
+# (NAME-fail-DATE) otherwise, its output in LOGFILE; it never notifies and blocks nothing.
+best_effort() {                                 # best_effort NAME FAILS LOGFILE command...
+  local name="$1" fails="$2" logfile="$3"; shift 3
+  echo "== $(date) $name" >>"$logfile"
+  if "$@" >>"$logfile" 2>&1; then
+    touch "$LOGDIR/$name-done-$TODAY"
+  else
+    echo $((fails + 1)) >"$LOGDIR/$name-fail-$TODAY"
+  fi
+}
+
 pick() {                                        # needs PICK_FAILS and LOG
   echo "== $(date) bot pick" >>"$LOG"
   "$UV" run lab bot pick >>"$LOG" 2>&1
@@ -242,12 +254,7 @@ fi
 # AI-4 ranking: right after the score, before the pick, because it buys at 09:01 from this file.
 # Best effort: own marker, 3 tries a day, own log; a failure is not notified and blocks nothing.
 if [ "$SURGE_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
-  echo "== $(date) bot surge" >>"$LOGDIR/surge-$TODAY.log"
-  if "$UV" run lab bot surge >>"$LOGDIR/surge-$TODAY.log" 2>&1; then
-    touch "$LOGDIR/surge-done-$TODAY"
-  else
-    echo $((SURGE_FAILS + 1)) >"$LOGDIR/surge-fail-$TODAY"
-  fi
+  best_effort surge "$SURGE_FAILS" "$LOGDIR/surge-$TODAY.log" "$UV" run lab bot surge
 fi
 
 if [ "$PICK_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
@@ -255,12 +262,7 @@ if [ "$PICK_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
 fi
 
 if [ "$DONE" = 1 ] && [ "$READ_DUE" = 1 ]; then
-  echo "== $(date) filings-read" >>"$LOG"
-  if "$UV" run lab filings-read >>"$LOG" 2>&1; then
-    touch "$LOGDIR/reads-done-$TODAY"
-  else
-    echo $((READ_FAILS + 1)) >"$LOGDIR/reads-fail-$TODAY"
-  fi
+  best_effort reads "$READ_FAILS" "$LOG" "$UV" run lab filings-read
 fi
 
 if [ "$PLAN_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
@@ -271,21 +273,11 @@ fi
 # delay a pick or plan. Best effort: own marker, 3 tries a day, own log; a failure is not
 # notified and touches nothing above.
 if [ "$V5_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
-  echo "== $(date) v5-record" >>"$LOGDIR/v5-$TODAY.log"
-  if "$UV" run lab v5-record >>"$LOGDIR/v5-$TODAY.log" 2>&1; then
-    touch "$LOGDIR/v5-done-$TODAY"
-  else
-    echo $((V5_FAILS + 1)) >"$LOGDIR/v5-fail-$TODAY"
-  fi
+  best_effort v5 "$V5_FAILS" "$LOGDIR/v5-$TODAY.log" "$UV" run lab v5-record
 fi
 
 # V6 forward record (record only; nothing reads it): after V5, same rules: own marker, 3 tries a
 # day, own log; a failure is not notified and touches nothing above.
 if [ "$V6_DUE" = 1 ] && [ -e "$LOGDIR/bot-done-$TODAY" ]; then
-  echo "== $(date) v6-record" >>"$LOGDIR/v6-$TODAY.log"
-  if "$UV" run lab v6-record >>"$LOGDIR/v6-$TODAY.log" 2>&1; then
-    touch "$LOGDIR/v6-done-$TODAY"
-  else
-    echo $((V6_FAILS + 1)) >"$LOGDIR/v6-fail-$TODAY"
-  fi
+  best_effort v6 "$V6_FAILS" "$LOGDIR/v6-$TODAY.log" "$UV" run lab v6-record
 fi

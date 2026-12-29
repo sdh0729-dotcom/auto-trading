@@ -956,7 +956,7 @@ def register(app: FastAPI, clock: Callable[[], float]) -> None:
             if ok:
                 return RedirectResponse("/auto?saved=sell", status_code=303)
             rows = [{"name": _name(s), "label": autosell.RULE_LABELS[r]} for s, r in pairs]
-            hidden = {k: v for k, v in fields.items() if k not in ("csrf", "agreed")}
+            hidden = {k: v for k, v in fields.items() if k not in ("csrf", "agreed", "pin")}
             return render(request, "auto_confirm.html", tab="auto", rows=rows, hidden=hidden,
                           agreed=seller.signature(pairs))
 

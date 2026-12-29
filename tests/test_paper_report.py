@@ -591,3 +591,35 @@ def test_releasing_the_stop_leaves_auto_buying_off(env):
     assert out.exit_code == 0 and not control.stop_active()
     settings, error = auto_buy.load(auto_buy.default_path())
     assert error is None and not settings.master and settings.golden
+
+
+def _live_stopped():
+    from autotrade.data.store import use_mode
+    with use_mode("live"):
+        return control.stop_active()
+
+
+def test_stop_by_default_stops_both_apps_and_a_mode_can_be_chosen():
+    r = cli("stop")
+    assert r.exit_code == 0, r.output
+    assert control.stop_active() and _live_stopped()
+
+
+def test_stop_of_one_mode_leaves_the_other_alone():
+    r = cli("stop", "--mode", "live")
+    assert r.exit_code == 0, r.output
+    assert _live_stopped() and not control.stop_active()
+    r = cli("stop", "--mode", "nonsense")
+    assert r.exit_code != 0
+
+
+def test_resume_needs_a_mode_when_both_are_stopped_and_lifts_only_that_one():
+    from autotrade.bot import account as ai_account
+    cli("stop")
+    r = cli("resume", text="해제\n")
+    assert r.exit_code != 0 and "--mode" in r.output
+    ai_account.save(ai_account.Settings(on=True, from_day="2026-12-30"), "ai4")
+    r = cli("resume", "--mode", "live", text="해제\n")
+    assert r.exit_code == 0, r.output
+    assert not _live_stopped() and control.stop_active()
+    assert ai_account.load("ai4")[0].on is True            # the paper AI is not the live app's

@@ -90,3 +90,13 @@ def test_write_adds_the_structure_comparison_and_survives_its_failure(monkeypatc
     monkeypatch.setattr(ladder, "section", boom)
     text = weekly.write(date(2026, 12, 11)).read_text(encoding="utf-8")
     assert "AI-1" in text and "구조 비교(기록)를 만들지 못했습니다" in text
+
+
+def test_ai4_base_and_liquidation_show_in_the_scorecard():
+    from datetime import date
+    from autotrade.bot import weekly
+    row = weekly.Row("ai4", "AI-4", start=date(2026, 12, 1), sessions=20, value=6_000_000.0,
+                     rate=0.2, index_rate=0.0, excess=0.2, drawdown=0.0, buys=3, sells=1,
+                     base=5_500_000, liquidate="전량 매도 중")
+    text = weekly.render([row], date(2026, 12, 29))
+    assert "기준 5,500,000원" in text and "전량 매도 중" in text

@@ -39,6 +39,8 @@ class Row:
     sells: int = 0
     missed: int = 0
     broken: str | None = None
+    base: int | None = None            # AI-4: the value its +25% is counted from
+    liquidate: str | None = None       # AI-4: selling everything now
 
 
 def measure(name: str, title: str, state, settings: account.Settings,
@@ -46,8 +48,9 @@ def measure(name: str, title: str, state, settings: account.Settings,
             today: date) -> Row:
     missed = sum(1 for t in settings.days.values() if str(t).startswith("놓침"))
     fills = sorted(state.fill_ids.values(), key=lambda f: f[5])
+    extra = {"base": settings.base, "liquidate": settings.liquidate}
     if not fills:
-        return Row(name, title, missed=missed)
+        return Row(name, title, missed=missed, **extra)
     first = kst_day(fills[0][5])
     buys = sum(1 for f in fills if state.orders[f[0]].side == "BUY")
     sells = len(fills) - buys
@@ -69,7 +72,7 @@ def measure(name: str, title: str, state, settings: account.Settings,
     return Row(name, title, start=first, sessions=len(days), value=value, rate=rate,
                index_rate=index_rate,
                excess=None if index_rate is None else rate - index_rate,
-               drawdown=account.drawdown(series), buys=buys, sells=sells, missed=missed)
+               drawdown=account.drawdown(series), buys=buys, sells=sells, missed=missed, **extra)
 
 
 def collect(today: date, closes: Callable[[str], pd.Series | None] = stored_closes,
@@ -111,7 +114,9 @@ def render(rows: list[Row], today: date) -> str:
                 f"  평가 {r.value:,.0f}원 · 수익 {_pct(r.rate, True)} · "
                 f"KODEX200 {_pct(r.index_rate, True)} · 차이 {_pp(r.excess)} · "
                 f"최대 낙폭 {_pct(r.drawdown)}\n"
-                f"  매수 {r.buys}건 · 매도 {r.sells}건 · 놓친 날 {r.missed}")
+                f"  매수 {r.buys}건 · 매도 {r.sells}건 · 놓친 날 {r.missed}"
+                + (f"\n  수익 달성 기준 {r.base:,}원" if r.base else "")
+                + (f" · {r.liquidate}" if r.liquidate else ""))
     return "\n".join(lines) + "\n"
 
 

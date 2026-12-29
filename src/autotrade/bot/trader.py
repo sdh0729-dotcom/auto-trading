@@ -34,6 +34,7 @@ PER_NAME = 2_000_000                  # won spent on one position, commission in
 DAILY_BUYS = 3
 HOLD_DAYS = 20
 DRAWDOWN = 0.25
+LIQUIDATE_PATIENCE = 3              # sessions a liquidation may wait on a name that cannot be sold
 TAKE_PROFIT = 0.25                  # AI-4 sells everything when the account is this far up
 BUY_AFTER = timedelta(minutes=1)    # after the open: the validation bought at the open
 BUY_FOR = timedelta(minutes=60)
@@ -291,7 +292,12 @@ class AiTrader:
         state = self.ledger.state()
         if not settings.liquidate:
             held = sorted(state.positions)
-            if not held:
+            if not held:                    # flat: the cash is the value; above the line, move the base
+                base = settings.base or account.START
+                if float(state.cash) >= base * (1 + TAKE_PROFIT):
+                    self._record("", "profit", f"쉬는 동안 현금 {int(state.cash):,}원이 기준을 넘어 "
+                                 "이 금액을 새 기준으로 삼습니다")
+                    return self._note(base=int(state.cash))
                 return settings
             try:
                 quotes = feed.prices(self.client.get_prices(held), held)
@@ -306,7 +312,7 @@ class AiTrader:
                 return settings
             text = (f"계좌가 기준 {base:,}원보다 {current / base - 1:.0%} 올라 "
                     f"{TAKE_PROFIT:.0%}를 넘어 전량 매도합니다")
-            settings = self._note(liquidate=text)
+            settings = self._note(liquidate=text, liquidate_from=today.isoformat())
             self._record("", "profit", text)
         if not settings.liquidate:
             return settings
@@ -314,10 +320,26 @@ class AiTrader:
             self._sell_one(self.ledger.state(), symbol, today, "수익 달성 전량 매도")
         state = self.ledger.state()
         if state.positions:
+            if self._sessions_since(settings.liquidate_from or today.isoformat(), today) \
+                    > LIQUIDATE_PATIENCE:       # a halted name: stop waiting, keep it, move on
+                stuck = ", ".join(sorted(state.positions))
+                cost = sum(int(p.cost) for p in state.positions.values())
+                self._record("", "profit", f"{stuck}은 {LIQUIDATE_PATIENCE}거래일이 지나도 팔지 "
+                             "못해 전량 매도를 멈추고, 현금과 이 종목의 매수 원가를 새 기준으로 삼습니다")
+                return self._note(liquidate=None, liquidate_from=None,
+                                  base=int(state.cash) + cost)
             return settings
         cash = int(state.cash)
         self._record("", "profit", f"전량 매도를 마쳤습니다. 현금 {cash:,}원을 새 기준으로 다시 시작합니다")
-        return self._note(liquidate=None, base=cash)
+        return self._note(liquidate=None, liquidate_from=None, base=cash)
+
+    def _sessions_since(self, since: str, today: date) -> int:
+        n, day = 0, date.fromisoformat(since)
+        while day < today:
+            day += timedelta(days=1)
+            if self.session.for_day(day) is not None:
+                n += 1
+        return n
 
     def _stop_sells(self, state: State, today: date) -> None:
         """AI-5: sell what is worth STOP_LOSS less than it cost. No price: nothing is sold on

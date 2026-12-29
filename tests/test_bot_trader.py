@@ -690,3 +690,36 @@ def test_other_accounts_ignore_the_profit_rule(world):
     world.at(9, 2, day=DAY2)
     bot.step()
     assert not texts(bot, "profit")
+
+
+def test_ai4_moves_its_base_up_when_it_is_flat_and_already_25_percent_up(world):
+    surge_file([SYMBOLS[9], SYMBOLS[4], SYMBOLS[6]])
+    bot = fourth(world)
+    account.save(replace(account.load("ai4")[0], base=1_000_000), "ai4")   # cash 5M is far above
+    bot.step()
+    got = account.load("ai4")[0]
+    assert got.base is not None and got.base != 1_000_000 and not got.liquidate
+    assert len(held(bot)) == 3                                   # and it buys, not sells at once
+    world.open_day(DAY2)
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    assert not texts(bot, "sell")
+
+
+def test_ai4_gives_up_a_liquidation_that_a_halted_name_blocks(world, monkeypatch):
+    monkeypatch.setattr(trader, "LIQUIDATE_PATIENCE", 0)        # no day of patience
+    surge_file([SYMBOLS[9], SYMBOLS[4], SYMBOLS[6]])
+    bot = fourth(world)
+    bot.step()
+    halted = held(bot)[0]
+    account.save(replace(account.load("ai4")[0], liquidate="전량 정리",
+                         liquidate_from=DAY.isoformat()), "ai4")
+    real = bot._sell_one
+    bot._sell_one = lambda state, symbol, today, label, note="": (
+        False if symbol == halted else real(state, symbol, today, label, note))
+    world.open_day(DAY2)
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    got = account.load("ai4")[0]
+    assert got.liquidate is None and halted in held(bot)
+    assert texts(bot, "profit")

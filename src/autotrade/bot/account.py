@@ -45,6 +45,7 @@ class Settings:
     days: dict = field(default_factory=dict)    # session -> what the day's buying did
     base: int | None = None                 # AI-4: the value its profit is counted from (None: START)
     liquidate: str | None = None            # AI-4: why it is selling everything now
+    liquidate_from: str | None = None       # AI-4: the session that began it
 
 
 def _parse(body) -> Settings:
@@ -63,8 +64,11 @@ def _parse(body) -> Settings:
         raise ValueError("base")
     if liquidate is not None and not isinstance(liquidate, str):
         raise ValueError("liquidate")
+    since = body.get("liquidate_from")
+    if since is not None:
+        date.fromisoformat(since)
     return Settings(body["on"], body["from_day"], body["peak_from"], body["tripped"], dict(days),
-                    base, liquidate)
+                    base, liquidate, since)
 
 
 def load(name: str = "ai1") -> tuple[Settings, str | None]:

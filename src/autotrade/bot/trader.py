@@ -76,6 +76,7 @@ class AiTrader:
         self._lock = threading.RLock()          # a switch-off waits for a running step
         self._why: dict[date, str] = {}
         self._last_wait: dict[tuple, str] = {}
+        self._history: dict[tuple, pd.Series] = {}
 
     @classmethod
     def for_engine(cls, engine, **kwargs) -> "AiTrader":
@@ -403,12 +404,16 @@ class AiTrader:
                 self._wait(today, "", "보유 종목의 현재가를 받지 못해 아직 사지 않았습니다")
                 return None
         current = float(state.cash) + sum(state.positions[s].qty * quotes[s] for s in held)
-        days, day = [], date.fromisoformat(settings.peak_from or today.isoformat())
-        while day < today:
-            if self.session.for_day(day) is not None:
-                days.append(day)
-            day += timedelta(days=1)
-        history = account.values(state, days, self._closes)
+        key = (today, settings.peak_from)       # the days before today do not change today
+        history = self._history.get(key)
+        if history is None:
+            days, day = [], date.fromisoformat(settings.peak_from or today.isoformat())
+            while day < today:
+                if self.session.for_day(day) is not None:
+                    days.append(day)
+                day += timedelta(days=1)
+            history = account.values(state, days, self._closes)
+            self._history = {key: history}
         series = pd.concat([history, pd.Series([current], index=[pd.Timestamp(today)])])
         fall = account.drawdown(series)
         if fall < DRAWDOWN:

@@ -739,3 +739,17 @@ def test_a_name_is_not_looked_up_when_there_is_no_cash_left(world, monkeypatch):
     world.client.get_warnings = lambda s: (asked.append(s), original(s))[1]
     bot.step()
     assert asked == [] and "현금" in account.load("ai4")[0].days[DAY2.isoformat()]
+
+
+def test_the_drawdown_history_is_worked_out_once_a_day(world, monkeypatch):
+    bot = bought(world)
+    world.score(asof=DAY)
+    world.open_day(DAY2)
+    calls = []
+    real = account.values
+    monkeypatch.setattr(account, "values", lambda *a, **k: calls.append(1) or real(*a, **k))
+    world.at(9, 2, day=DAY2)
+    bot.step()
+    world.at(9, 5, day=DAY2)
+    bot.step()
+    assert len(calls) == 1

@@ -11,11 +11,11 @@ separately as `net_pnl`, so both numbers stay explainable."""
 from __future__ import annotations
 
 import json
-import os
 import threading
 from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 
+from autotrade.atomicio import atomic_write_json
 from autotrade.data.store import data_root
 
 UNCLASSIFIED = "기타"
@@ -64,12 +64,9 @@ def save_sectors(mapping: dict[str, str], updated: str | None = None) -> None:
     from datetime import date
 
     path = sectors_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     clean = {k: v.strip() for k, v in mapping.items() if v and v.strip()}
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps({"updated": updated or date.today().isoformat(),
-                               "sectors": clean}, ensure_ascii=False, indent=1), "utf-8")
-    os.replace(tmp, path)
+    atomic_write_json(path, {"updated": updated or date.today().isoformat(), "sectors": clean},
+                      mode=0o644, ensure_ascii=False, indent=1)
 
 
 # ---------------------------------------------------------------- calculations

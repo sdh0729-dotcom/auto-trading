@@ -14,7 +14,6 @@ import json
 import math
 import os
 import secrets
-import tempfile
 import threading
 import time
 import unicodedata
@@ -23,6 +22,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Literal
 
+from autotrade.atomicio import atomic_write_json
 from autotrade.data.store import auth_dir
 
 MIN_PASSWORD = 8
@@ -65,17 +65,7 @@ def _write(auth: _Auth) -> None:
     """Replace the file at once (never half written), readable by this user only."""
     content = {"salt": auth.salt.hex(), "hash": auth.hash.hex(),
                "session_key": auth.session_key.hex(), "generation": auth.generation}
-    path = _path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            os.fchmod(f.fileno(), 0o600)
-            json.dump(content, f)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    atomic_write_json(_path(), content)
 
 
 @contextmanager

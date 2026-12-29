@@ -6,10 +6,9 @@ Limits have no defaults: all five must be given, as whole won (or a count), abov
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from pathlib import Path
 
+from autotrade.atomicio import atomic_write_json
 from autotrade.app.paper.limits import LIMIT_KEYS, limits_path
 from autotrade.data.store import app_dir
 
@@ -19,18 +18,7 @@ def _state_path() -> Path:
 
 
 def _atomic(path: Path, content: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            os.fchmod(f.fileno(), 0o600)
-            json.dump(content, f, ensure_ascii=False, indent=1, sort_keys=True)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    atomic_write_json(path, content, ensure_ascii=False, indent=1, sort_keys=True)
 
 
 def load_state() -> dict:

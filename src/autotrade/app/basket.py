@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import threading
 from pathlib import Path
 
+from autotrade.atomicio import atomic_write_json
 from autotrade.app import stocks
 from autotrade.data.store import app_dir
 
@@ -35,16 +34,7 @@ def load() -> list[str] | None:
 
 
 def _write(items: list[str]) -> None:
-    p = path()
-    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")   # 0600
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(items, f)
-        os.replace(tmp, p)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    atomic_write_json(path(), items, dir_mode=0o700)
 
 
 def add(symbol: str) -> str | None:

@@ -7,13 +7,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import os
 import re
 import secrets
-import tempfile
 from pathlib import Path
 from typing import Literal
 
+from autotrade.atomicio import atomic_write_json
 from autotrade.app.security import KEY_BYTES, SALT_BYTES, SCRYPT, LoginLimiter
 from autotrade.data.store import app_dir
 
@@ -45,17 +44,7 @@ def set_pin(pin: str) -> None:
     if not isinstance(pin, str) or not PIN_RE.fullmatch(pin):
         raise ValueError("PIN은 숫자 6자리여야 합니다")
     salt = secrets.token_bytes(SALT_BYTES)
-    path = _path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".pin.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            os.fchmod(f.fileno(), 0o600)
-            json.dump({"salt": salt.hex(), "hash": _hash(pin, salt).hex()}, f)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    atomic_write_json(_path(), {"salt": salt.hex(), "hash": _hash(pin, salt).hex()})
 
 
 def _stamp():

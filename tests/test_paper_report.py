@@ -627,7 +627,7 @@ def test_resume_needs_a_mode_when_both_are_stopped_and_lifts_only_that_one():
 
 def test_worker_threads_are_started_in_their_mode_and_joined_at_shutdown():
     import threading
-    from autotrade import cli
+    from autotrade.app import runtime as cli
     from autotrade.data.store import app_mode
 
     seen, stop = [], threading.Event()

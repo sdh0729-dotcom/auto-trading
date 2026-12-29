@@ -28,9 +28,7 @@ NOT_RUNNING = "AI 계좌 실행기가 없어 바꾸지 않았습니다(앱의 �
 log = logging.getLogger(__name__)
 
 
-def _name(symbol: str) -> str:
-    stock = stocks.lookup(symbol)
-    return stock["name"] if stock else symbol
+_name = stocks.display_name
 
 
 def _sessions(session, first: date, last: date) -> list[date]:

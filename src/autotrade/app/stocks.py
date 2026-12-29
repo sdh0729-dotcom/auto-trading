@@ -435,3 +435,9 @@ def detail(symbol: str, client, calls: TossCalls | None = None) -> dict | None:
                                             "price_at": None}
     return {**stock, **price, "warnings": toss.get(("warnings", symbol)),
             "closes": _closes(symbol), "filings": _filings(symbol)}
+
+
+def display_name(symbol: str) -> str:
+    """The stock's Korean name, or the code itself when it is not in the list."""
+    stock = lookup(symbol)
+    return stock["name"] if stock else symbol

@@ -85,9 +85,7 @@ def _keep(store: dict, key: str, value, most: int) -> None:
         del store[old]
 
 
-def _name(symbol: str) -> str:
-    stock = stocks.lookup(symbol)
-    return stock["name"] if stock else symbol
+_name = stocks.display_name
 
 
 def _percent(fraction: Decimal) -> str:

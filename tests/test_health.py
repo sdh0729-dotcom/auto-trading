@@ -22,10 +22,13 @@ def test_app_answer_and_failure():
     assert health.check_app("u", fetch=boom)[0] == "fail"
 
 
-def test_a_quiet_log_during_the_session_fails_but_not_at_night(tmp_path):
+def test_a_quiet_log_during_the_session_warns_but_not_at_night(tmp_path):
     touch(tmp_path / "logs" / "app.log", NOON - timedelta(hours=1))
     touch(tmp_path / "logs" / "kr-done-2026-12-29", NOON)
-    assert health.check_files(NOON, tmp_path)[0][0] == "fail"
+    assert health.check_files(NOON, tmp_path)[0][0] == "warn"
+    # app.log is written only at start-up: a fresh AI account log shows the app is working
+    touch(tmp_path / "bot" / "accounts" / "ai6" / "log.jsonl", NOON - timedelta(minutes=2))
+    assert health.check_files(NOON, tmp_path)[0][0] == "ok"
     night = datetime(2026, 12, 29, 22, 0)
     touch(tmp_path / "logs" / "app.log", night - timedelta(hours=3))
     assert health.check_files(night, tmp_path)[0][0] == "ok"

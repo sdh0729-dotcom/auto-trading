@@ -85,9 +85,12 @@ def last_seq(path: Path) -> int:
     return seq
 
 
+SHARE = 5     # one name may cost a fifth of the account (was a tenth until 2026-12-30)
+
+
 def buy_amount(total: int, cash: int, per_order: int) -> int:
-    """What one name may cost: a tenth of the account, never above the per-order cap or the cash."""
-    return min(total // 10, per_order, cash)
+    """What one name may cost: a fifth of the account, never above the per-order cap or the cash."""
+    return min(total // SHARE, per_order, cash)
 
 
 def buy_quantity(cost: Callable[[int, int], int], price: int, amount: int, cash: int) -> int:
@@ -210,9 +213,9 @@ def auto_orders(path: Path | str | None = None) -> set[str]:
 def derived_limits(total: int, one_share: int = 0) -> Limits:
     """The limits a mirrored buy is checked against: nothing is set by hand, they follow the
     account (spec 2026-12-29, section 5). `one_share` is the cost of the single share bought
-    when a name costs more than a tenth of the account: the cap must let that one through. A
+    when a name costs more than a fifth of the account: the cap must let that one through. A
     5% margin covers a price that moved a tick between sizing and the engine's own quote."""
-    per_order = int(max(total // 10, one_share) * 1.05)
+    per_order = int(max(total // SHARE, one_share) * 1.05)
     return Limits(total_invested=total, per_order=per_order, daily_buys=total,
                   max_positions=10, daily_loss=total // 5)
 
@@ -537,7 +540,7 @@ class AiMirror:
         rates = self.engine._rates
         unit = Decimal(price) + rates.slippage(symbol, Decimal(price))
         cost = lambda q, p: int(rates.buy_amount(symbol, q, unit))   # noqa: E731
-        amount = buy_amount(total, cash, total // 10)
+        amount = buy_amount(total, cash, total // SHARE)
         qty = buy_quantity(cost, price, amount, cash)
         if qty < 1:
             self._record(symbol, "남은 현금으로 1주를 살 수 없어 따라 사지 않았습니다")

@@ -53,10 +53,17 @@ def test_read_fills_ignores_a_half_written_last_line_and_a_missing_file(tmp_path
     assert mirror.last_seq(gone) == 0
 
 
-def test_buy_amount_is_the_smallest_of_ten_percent_limit_and_cash():
+def test_buy_amount_is_the_smallest_of_a_fifth_limit_and_cash():
+    assert mirror.SHARE == 5
     assert mirror.buy_amount(1_000_000, 500_000, 50_000) == 50_000
-    assert mirror.buy_amount(1_000_000, 500_000, 300_000) == 100_000
+    assert mirror.buy_amount(1_000_000, 500_000, 300_000) == 200_000
     assert mirror.buy_amount(1_000_000, 30_000, 300_000) == 30_000
+    assert mirror.buy_amount(100_000, 100_000, 100_000) == 20_000      # the 100,000 won account
+
+
+def test_the_derived_limit_follows_a_fifth_of_the_account():
+    assert mirror.derived_limits(100_000).per_order == 21_000
+    assert mirror.derived_limits(100_000, one_share=30_000).per_order == 31_500
 
 
 def test_one_share_is_bought_when_price_exceeds_amount_but_cash_covers_it():
@@ -263,6 +270,7 @@ class World:
 @pytest.fixture
 def w(tmp_path, monkeypatch):
     monkeypatch.setattr(mirror.control, "stop_active", lambda: False)
+    monkeypatch.setattr(mirror, "SHARE", 10)    # these cases were written for a tenth of the account
     return World(tmp_path)
 
 

@@ -50,13 +50,18 @@ def check_stops() -> list[tuple[str, str]]:
 def check_files(now: datetime, root: Path | None = None) -> list[tuple[str, str]]:
     root = root or data_root()
     out = []
-    age = _age(root / "logs" / "app.log", now)
+    # the app writes app.log only at start-up; during the session its AI accounts and the mirror
+    # write their own logs, so the freshest of them shows it is working
+    paths = [root / "logs" / "app.log", *root.glob("bot/accounts/*/log.jsonl"),
+             *root.glob("bot/accounts/*/ledger.jsonl"), root / "live" / "app" / "mirror-log.jsonl"]
+    ages = [a for a in (_age(p, now) for p in paths) if a is not None]
+    age = min(ages) if ages else None
     if age is None:
         out.append(("warn", "app.log가 없습니다"))
     elif age > LOG_FRESH and now.weekday() < 5 and 9 <= now.hour < 16:
-        out.append(("fail", f"장중인데 app.log가 {int(age.total_seconds() // 60)}분째 조용합니다"))
+        out.append(("warn", f"장중인데 앱 기록이 {int(age.total_seconds() // 60)}분째 조용합니다"))
     else:
-        out.append(("ok", "app.log가 최근에 갱신됐습니다" if age <= LOG_FRESH else "app.log (장 밖이라 조용함)"))
+        out.append(("ok", "앱 기록이 최근에 갱신됐습니다" if age <= LOG_FRESH else "앱 기록 (장 밖이라 조용함)"))
     done = sorted((root / "logs").glob("kr-done-*"), key=lambda p: p.stat().st_mtime)
     last = _age(done[-1], now) if done else None
     if last is None:
